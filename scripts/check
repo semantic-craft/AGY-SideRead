@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+
+printf '%s\n' '==> go vet ./...'
+go vet ./...
+printf '%s\n' '==> go test -race -count=1 ./...'
+go test -race -count=1 ./...
+
+if [[ -f ui/package.json ]]; then
+  printf '%s\n' '==> UI typecheck and build'
+  (
+    cd ui
+    if [[ -f package-lock.json && ! -d node_modules ]]; then
+      npm ci
+    fi
+    if [[ ! -d node_modules ]]; then
+      npm install
+    fi
+    npm run typecheck
+    npm test
+    npm run build
+  )
+else
+  printf '%s\n' '==> UI build skipped (ui/package.json is absent)'
+fi
+
+printf '%s\n' '==> go build ./bin/agy-sideread'
+mkdir -p bin
+CGO_ENABLED=0 go build -trimpath -o ./bin/agy-sideread ./cmd/agy-sideread
+
+printf '%s\n' '==> MCP stdio smoke'
+AGY_SIDEREAD_TEST_BINARY="$PWD/bin/agy-sideread" go test -count=1 -v -run '^TestStdioBinarySmoke$' ./internal/mcpapp

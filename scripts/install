@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+PLUGIN_DIR="${AGY_PLUGIN_DIR:-$HOME/.gemini/config/plugins/agy-sideread}"
+DRY_RUN=0
+UNINSTALL=0
+
+for arg in "$@"; do
+  case "$arg" in
+    --dry-run) DRY_RUN=1 ;;
+    --uninstall) UNINSTALL=1 ;;
+    -h|--help)
+      printf 'Usage: %s [--dry-run] [--uninstall]\n' "$0"
+      exit 0
+      ;;
+    *)
+      printf 'Unknown option: %s\n' "$arg" >&2
+      exit 1
+      ;;
+  esac
+done
+
+if [[ "$UNINSTALL" -eq 1 ]]; then
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    printf '[dry-run] would remove %s (preserves plugin_data/agy-sideread)\n' "$PLUGIN_DIR"
+    exit 0
+  fi
+  rm -rf "$PLUGIN_DIR"
+  printf 'Uninstalled SideRead plugin from %s\n' "$PLUGIN_DIR"
+  printf 'Your reading progress and highlights in ~/.gemini/antigravity/plugin_data/agy-sideread were preserved.\n'
+  exit 0
+fi
+
+if [[ "$DRY_RUN" -eq 1 ]]; then
+  printf '[dry-run] would build %s/bin/agy-sideread and install into %s\n' "$REPO_ROOT" "$PLUGIN_DIR"
+  printf '  - %s/plugin.json\n' "$PLUGIN_DIR"
+  printf '  - %s/mcp_config.json\n' "$PLUGIN_DIR"
+  printf '  - %s/assets/logo.svg\n' "$PLUGIN_DIR"
+  printf '  - %s/bin/agy-sideread\n' "$PLUGIN_DIR"
+  exit 0
+fi
+
+cd "$REPO_ROOT"
+mkdir -p bin
+CGO_ENABLED=0 go build -trimpath -o ./bin/agy-sideread ./cmd/agy-sideread
+
+mkdir -p "$PLUGIN_DIR/bin" "$PLUGIN_DIR/assets"
+cp ./plugin.json "$PLUGIN_DIR/plugin.json"
+cp ./mcp_config.json "$PLUGIN_DIR/mcp_config.json"
+cp ./assets/logo.svg "$PLUGIN_DIR/assets/logo.svg"
+cp ./bin/agy-sideread "$PLUGIN_DIR/bin/agy-sideread.tmp"
+chmod 755 "$PLUGIN_DIR/bin/agy-sideread.tmp"
+mv -f "$PLUGIN_DIR/bin/agy-sideread.tmp" "$PLUGIN_DIR/bin/agy-sideread"
+
+printf 'Installed SideRead plugin into %s\n' "$PLUGIN_DIR"
+printf 'Restart Antigravity or refresh MCP servers, then open Plugins -> SideRead.\n'

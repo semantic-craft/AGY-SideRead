@@ -1,0 +1,13 @@
+# Build outputs
+/bin/
+/dist/
+/agy-sideread
+/ui/dist/
+/ui/node_modules/
+
+# Local runtime & scratch
+/.scratch/
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+.DS_Store

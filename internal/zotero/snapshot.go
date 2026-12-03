@@ -1,0 +1,171 @@
+package zotero
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"path/filepath"
+	"sync"
+
+	_ "modernc.org/sqlite"
+)
+
+const dbName = "zotero.sqlite"
+
+type fileState struct {
+	MTime  int64
+	Size   int64
+	Exists bool
+}
+
+type sourceState [2]fileState
+
+var errSourceChanged = errors.New("Zotero database changed while taking a snapshot")
+
+type Library struct {
+	dir, cacheDir       string
+	mu                  sync.Mutex
+	workspace, snapshot string
+	state               sourceState
+	catalog             *Catalog
+}
+
+func New(dir, dataDir string) *Library {
+	return &Library{dir: dir, cacheDir: filepath.Join(dataDir, "zotero-cache")}
+}
+
+func (l *Library) Close() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.workspace == "" {
+		return nil
+	}
+	err := os.RemoveAll(l.workspace)
+	l.workspace, l.snapshot, l.catalog = "", "", nil
+	return err
+}
+
+func (l *Library) Load(ctx context.Context) (*Catalog, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	for range 4 {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		state, err := l.sourceState()
+		if err != nil {
+			return nil, err
+		}
+		if l.catalog != nil && l.state == state {
+			return l.catalog, nil
+		}
+		path, catalog, err := l.refresh(ctx, state)
+		if errors.Is(err, errSourceChanged) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if l.snapshot != "" {
+			os.RemoveAll(l.snapshot)
+		}
+		l.snapshot, l.state, l.catalog = path, state, catalog
+		return catalog, nil
+	}
+	return nil, errSourceChanged
+}
+
+func (l *Library) sourceState() (sourceState, error) {
+	var state sourceState
+	for i, suffix := range []string{"", "-wal"} {
+		info, err := os.Stat(filepath.Join(l.dir, dbName+suffix))
+		if i != 0 && os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return state, err
+		}
+		state[i] = fileState{info.ModTime().UnixNano(), info.Size(), true}
+	}
+	return state, nil
+}
+
+func (l *Library) refresh(ctx context.Context, state sourceState) (string, *Catalog, error) {
+	if l.workspace == "" {
+		if err := os.MkdirAll(l.cacheDir, 0700); err != nil {
+			return "", nil, err
+		}
+		workspace, err := os.MkdirTemp(l.cacheDir, "reader-")
+		if err != nil {
+			return "", nil, err
+		}
+		l.workspace = workspace
+	}
+	stage, err := os.MkdirTemp(l.workspace, "staging-")
+	if err != nil {
+		return "", nil, err
+	}
+	defer os.RemoveAll(stage)
+	for i, suffix := range []string{"", "-wal", "-shm"} {
+		if i == 1 && !state[1].Exists {
+			continue
+		}
+		name := dbName + suffix
+		if err := copyFile(filepath.Join(l.dir, name), filepath.Join(stage, name)); err != nil {
+			if os.IsNotExist(err) && i == 2 {
+				continue
+			}
+			if os.IsNotExist(err) && i == 1 {
+				return "", nil, errSourceChanged
+			}
+			return "", nil, err
+		}
+	}
+	after, err := l.sourceState()
+	if err != nil {
+		return "", nil, err
+	}
+	if state != after {
+		return "", nil, errSourceChanged
+	}
+
+	// SQLite must only map and lock the private copy of the WAL index.
+	path, err := filepath.Abs(filepath.Join(stage, dbName))
+	if err != nil {
+		return "", nil, err
+	}
+	dsn := url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro&_pragma=query_only(ON)"}
+	db, err := sql.Open("sqlite", dsn.String())
+	if err != nil {
+		return "", nil, err
+	}
+	catalog, err := readCatalog(ctx, db, l.dir)
+	closeErr := db.Close()
+	if err != nil || closeErr != nil {
+		return "", nil, fmt.Errorf("read Zotero snapshot: %w", errors.Join(err, closeErr))
+	}
+	snapshot := stage + "-ready"
+	if err := os.Rename(stage, snapshot); err != nil {
+		return "", nil, err
+	}
+	return snapshot, catalog, nil
+}
+
+func copyFile(from, to string) error {
+	src, err := os.Open(from)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	dst, err := os.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(dst, src)
+	return errors.Join(err, dst.Close())
+}

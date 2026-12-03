@@ -1,0 +1,21 @@
+{
+  "name": "agy-sideread-ui",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --test",
+    "build": "vite build"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/ext-apps": "1.7.5",
+    "@modelcontextprotocol/sdk": "1.32.2"
+  },
+  "devDependencies": {
+    "rollup": "^4.59.0",
+    "typescript": "6.0.3",
+    "vite": "8.1.5",
+    "vite-plugin-singlefile": "2.3.4"
+  }
+}

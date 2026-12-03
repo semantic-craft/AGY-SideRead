@@ -1,0 +1,244 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"time"
+
+	_ "modernc.org/sqlite"
+)
+
+type Store struct {
+	db *sql.DB
+}
+
+type SourceStamp struct {
+	MTime int64
+	Size  int64
+}
+
+func Stamp(path string) (SourceStamp, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return SourceStamp{}, err
+	}
+	if !info.Mode().IsRegular() {
+		return SourceStamp{}, fmt.Errorf("not a regular file: %s", path)
+	}
+	return SourceStamp{info.ModTime().UnixNano(), info.Size()}, nil
+}
+
+const schema = `
+CREATE TABLE IF NOT EXISTS recent_docs (
+	doc_id TEXT PRIMARY KEY, kind TEXT NOT NULL, source_path TEXT NOT NULL,
+	title TEXT NOT NULL, authors TEXT NOT NULL, parent_item_key TEXT NOT NULL,
+	attachment_key TEXT NOT NULL, last_opened_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS reading_progress (
+	doc_id TEXT PRIMARY KEY, chapter_href TEXT NOT NULL, spine_index INTEGER NOT NULL,
+	block_id TEXT NOT NULL, offset_ratio REAL NOT NULL, percent REAL NOT NULL, updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS highlights (
+	id TEXT PRIMARY KEY, doc_id TEXT NOT NULL, item_key TEXT NOT NULL, chapter_href TEXT NOT NULL,
+	block_id TEXT NOT NULL, exact TEXT NOT NULL, prefix TEXT NOT NULL, suffix TEXT NOT NULL,
+	color TEXT NOT NULL, note TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS highlights_doc_chapter ON highlights(doc_id, chapter_href);
+CREATE TABLE IF NOT EXISTS prefs (
+	key TEXT PRIMARY KEY, value_json TEXT NOT NULL, updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS cover_cache (
+	doc_id TEXT PRIMARY KEY, source_mtime INTEGER NOT NULL, source_size INTEGER NOT NULL, data_uri TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS chapter_index_meta (
+	doc_id TEXT PRIMARY KEY, source_mtime INTEGER NOT NULL, source_size INTEGER NOT NULL, indexed_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS chapter_blocks (
+	doc_id TEXT NOT NULL, chapter_href TEXT NOT NULL, chapter_title TEXT NOT NULL,
+	block_id TEXT NOT NULL, text TEXT NOT NULL, PRIMARY KEY(doc_id, chapter_href, block_id)
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS chapter_fts USING fts5(
+	doc_id UNINDEXED, chapter_href UNINDEXED, block_id UNINDEXED, text, tokenize='trigram'
+);
+`
+
+func Open(dir string) (*Store, error) {
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return nil, err
+	}
+	path := filepath.Join(dir, "sideread.sqlite")
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDONLY, 0600)
+	if err != nil {
+		return nil, err
+	}
+	if err := file.Close(); err != nil {
+		return nil, err
+	}
+	dsn := url.URL{Scheme: "file", Path: path, RawQuery: "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(ON)"}
+	db, err := sql.Open("sqlite", dsn.String())
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec(schema); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("initialize reader database: %w", err)
+	}
+	return &Store{db: db}, nil
+}
+
+func (s *Store) Close() error { return s.db.Close() }
+
+type RecentDoc struct {
+	DocID, Kind, SourcePath, Title, Authors, ParentItemKey, AttachmentKey string
+	LastOpenedAt                                                          int64
+}
+
+const recentColumns = "doc_id,kind,source_path,title,authors,parent_item_key,attachment_key,last_opened_at"
+
+func (s *Store) TouchDoc(ctx context.Context, d RecentDoc) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO recent_docs(`+recentColumns+`) VALUES(?,?,?,?,?,?,?,MAX(?,COALESCE((SELECT MAX(last_opened_at)+1 FROM recent_docs),0)))
+	ON CONFLICT(doc_id) DO UPDATE SET kind=excluded.kind,source_path=excluded.source_path,title=excluded.title,
+	authors=excluded.authors,parent_item_key=excluded.parent_item_key,attachment_key=excluded.attachment_key,
+	last_opened_at=excluded.last_opened_at`, d.DocID, d.Kind, d.SourcePath, d.Title, d.Authors, d.ParentItemKey, d.AttachmentKey, time.Now().UnixMilli())
+	return err
+}
+
+func (s *Store) Recent(ctx context.Context) ([]RecentDoc, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT "+recentColumns+" FROM recent_docs ORDER BY last_opened_at DESC, rowid DESC")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	docs := []RecentDoc{}
+	for rows.Next() {
+		var d RecentDoc
+		if err := rows.Scan(&d.DocID, &d.Kind, &d.SourcePath, &d.Title, &d.Authors, &d.ParentItemKey, &d.AttachmentKey, &d.LastOpenedAt); err != nil {
+			return nil, err
+		}
+		docs = append(docs, d)
+	}
+	return docs, rows.Err()
+}
+
+func (s *Store) Document(ctx context.Context, id string) (RecentDoc, error) {
+	var d RecentDoc
+	err := s.db.QueryRowContext(ctx, "SELECT "+recentColumns+" FROM recent_docs WHERE doc_id=?", id).
+		Scan(&d.DocID, &d.Kind, &d.SourcePath, &d.Title, &d.Authors, &d.ParentItemKey, &d.AttachmentKey, &d.LastOpenedAt)
+	return d, err
+}
+
+type ReadingProgress struct {
+	DocID       string  `json:"docId"`
+	ChapterHref string  `json:"chapterHref"`
+	SpineIndex  int     `json:"spineIndex"`
+	BlockID     string  `json:"blockId"`
+	OffsetRatio float64 `json:"offsetRatio"`
+	Percent     float64 `json:"percent"`
+	UpdatedAt   int64   `json:"updatedAt,omitempty"`
+}
+
+func (s *Store) SaveProgress(ctx context.Context, p ReadingProgress) error {
+	if p.DocID == "" || p.ChapterHref == "" || p.SpineIndex < 0 || p.OffsetRatio < 0 ||
+		p.OffsetRatio > 1 || p.Percent < 0 || p.Percent > 100 || p.UpdatedAt < 0 {
+		return errors.New("invalid reading progress")
+	}
+	if p.UpdatedAt == 0 {
+		p.UpdatedAt = time.Now().UnixMilli()
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO reading_progress VALUES(?,?,?,?,?,?,?)
+	ON CONFLICT(doc_id) DO UPDATE SET chapter_href=excluded.chapter_href,spine_index=excluded.spine_index,
+	block_id=excluded.block_id,offset_ratio=excluded.offset_ratio,percent=excluded.percent,updated_at=excluded.updated_at
+	WHERE excluded.updated_at >= reading_progress.updated_at`,
+		p.DocID, p.ChapterHref, p.SpineIndex, p.BlockID, p.OffsetRatio, p.Percent, p.UpdatedAt)
+	return err
+}
+
+func (s *Store) Progress(ctx context.Context, id string) (ReadingProgress, error) {
+	p := ReadingProgress{DocID: id}
+	err := s.db.QueryRowContext(ctx, `SELECT chapter_href,spine_index,block_id,offset_ratio,percent,updated_at
+	FROM reading_progress WHERE doc_id=?`, id).Scan(&p.ChapterHref, &p.SpineIndex, &p.BlockID, &p.OffsetRatio, &p.Percent, &p.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = nil
+	}
+	return p, err
+}
+
+func (s *Store) AllProgress(ctx context.Context) (map[string]ReadingProgress, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT doc_id,percent,updated_at FROM reading_progress")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := make(map[string]ReadingProgress)
+	for rows.Next() {
+		var p ReadingProgress
+		if err := rows.Scan(&p.DocID, &p.Percent, &p.UpdatedAt); err != nil {
+			return nil, err
+		}
+		result[p.DocID] = p
+	}
+	return result, rows.Err()
+}
+
+type ReaderPrefs struct {
+	FontFamily string  `json:"fontFamily"`
+	FontSize   int     `json:"fontSize"`
+	LineHeight float64 `json:"lineHeight"`
+	ThemeMode  string  `json:"themeMode"`
+}
+
+func (s *Store) Prefs(ctx context.Context) (ReaderPrefs, error) {
+	prefs := ReaderPrefs{"serif", 15, 1.82, "host"}
+	var data []byte
+	err := s.db.QueryRowContext(ctx, "SELECT value_json FROM prefs WHERE key='reader'").Scan(&data)
+	if errors.Is(err, sql.ErrNoRows) {
+		return prefs, nil
+	}
+	if err != nil {
+		return prefs, err
+	}
+	err = json.Unmarshal(data, &prefs)
+	return prefs, err
+}
+
+func (s *Store) SavePrefs(ctx context.Context, prefs ReaderPrefs) error {
+	if (prefs.FontFamily != "serif" && prefs.FontFamily != "sans") || prefs.FontSize < 13 || prefs.FontSize > 20 ||
+		prefs.LineHeight < 1.5 || prefs.LineHeight > 2 || (prefs.ThemeMode != "host" && prefs.ThemeMode != "light" && prefs.ThemeMode != "dark") {
+		return errors.New("invalid reader preferences")
+	}
+	data, err := json.Marshal(prefs)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `INSERT INTO prefs VALUES('reader',?,?)
+	ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at`, string(data), time.Now().UnixMilli())
+	return err
+}
+
+func (s *Store) Cover(ctx context.Context, id string, stamp SourceStamp) (string, bool, error) {
+	var uri string
+	err := s.db.QueryRowContext(ctx, `SELECT data_uri FROM cover_cache WHERE doc_id=? AND source_mtime=? AND source_size=?`,
+		id, stamp.MTime, stamp.Size).Scan(&uri)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	return uri, err == nil, err
+}
+
+func (s *Store) SaveCover(ctx context.Context, id string, stamp SourceStamp, uri string) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO cover_cache VALUES(?,?,?,?)
+	ON CONFLICT(doc_id) DO UPDATE SET source_mtime=excluded.source_mtime,source_size=excluded.source_size,data_uri=excluded.data_uri`,
+		id, stamp.MTime, stamp.Size, uri)
+	return err
+}

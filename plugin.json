@@ -1,0 +1,13 @@
+{
+  "name": "agy-sideread",
+  "displayName": "SideRead",
+  "version": "0.1.0",
+  "description": "Local-first Antigravity MCP App side-pane reader for Zotero EPUB libraries and Markdown files. Read-only Zotero WAL snapshots, inline footnote previews, CSS Custom Highlights, FTS5 search, and one-click chat citations.",
+  "logo": "assets/logo.svg",
+  "repository": "https://github.com/semantic-craft/AGY-SideRead",
+  "suggestedPrompts": [
+    "Open my SideRead shelf in the side pane",
+    "Search my Zotero EPUB library and open a book in SideRead",
+    "Open this repository's README.md in SideRead"
+  ]
+}
