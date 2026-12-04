@@ -110,6 +110,16 @@ export function flattenTOC(nodes: TOCNode[]): TOCNode[] {
   return nodes.flatMap(node => [node, ...flattenTOC(node.children ?? [])])
 }
 
+export function shouldFlushProgress(state: { aborted: boolean; restoring: boolean; viewportHeight: number }): boolean {
+  return !state.aborted && !state.restoring && state.viewportHeight > 0
+}
+
+export function isRestoringSavedProgress(initialRender: boolean, progress: Progress, chapterHref: string, target: Jump): boolean {
+  return initialRender && (progress.updatedAt ?? 0) > 0 &&
+    progress.chapterHref === chapterHref &&
+    (!target.blockId || target.blockId === progress.blockId) && !target.fragment
+}
+
 export const defaults: Prefs = { fontFamily: 'serif', fontSize: 15, lineHeight: 1.82, themeMode: 'host' }
 
 export const state = {

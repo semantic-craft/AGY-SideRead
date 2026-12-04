@@ -28,23 +28,11 @@ func run() (err error) {
 	if flag.NArg() != 0 {
 		return errors.New("unexpected positional arguments")
 	}
-	zoteroDir := envOrFlag("AGY_SIDEREAD_ZOTERO_DIR", *zoteroFlag)
-	if zoteroDir == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return err
-		}
-		zoteroDir = filepath.Join(home, "Zotero")
+	zoteroDir, dataDir, htmlPath, err := resolveConfig(*zoteroFlag, *dataFlag, *htmlFlag)
+	if err != nil {
+		return err
 	}
-	dataDir := envOrFlag("AGY_SIDEREAD_DATA_DIR", *dataFlag)
-	if dataDir == "" {
-		config, err := os.UserConfigDir()
-		if err != nil {
-			return err
-		}
-		dataDir = filepath.Join(config, "agy-sideread")
-	}
-	app, err := mcpapp.New(zoteroDir, dataDir, envOrFlag("AGY_SIDEREAD_HTML_PATH", *htmlFlag))
+	app, err := mcpapp.New(zoteroDir, dataDir, htmlPath)
 	if err != nil {
 		return err
 	}
@@ -52,6 +40,27 @@ func run() (err error) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	return app.Run(ctx)
+}
+
+func resolveConfig(zoteroFlag, dataFlag, htmlFlag string) (zoteroDir, dataDir, htmlPath string, err error) {
+	zoteroDir = envOrFlag("AGY_SIDEREAD_ZOTERO_DIR", zoteroFlag)
+	if zoteroDir == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", "", "", err
+		}
+		zoteroDir = filepath.Join(home, "Zotero")
+	}
+	dataDir = envOrFlag("AGY_SIDEREAD_DATA_DIR", dataFlag)
+	if dataDir == "" {
+		config, err := os.UserConfigDir()
+		if err != nil {
+			return "", "", "", err
+		}
+		dataDir = filepath.Join(config, "agy-sideread")
+	}
+	htmlPath = envOrFlag("AGY_SIDEREAD_HTML_PATH", htmlFlag)
+	return zoteroDir, dataDir, htmlPath, nil
 }
 
 func envOrFlag(name, value string) string {

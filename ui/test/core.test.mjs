@@ -131,3 +131,128 @@ test('a new open can clear the old path error and its banner content', async () 
     delete globalThis.matchMedia
   }
 })
+
+test('progress flush guard rejects aborted, restoring, and zero-height viewports', () => {
+  assert.equal(state.shouldFlushProgress({ aborted: true, restoring: false, viewportHeight: 600 }), false)
+  assert.equal(state.shouldFlushProgress({ aborted: false, restoring: true, viewportHeight: 600 }), false)
+  assert.equal(state.shouldFlushProgress({ aborted: false, restoring: false, viewportHeight: 0 }), false)
+  assert.equal(state.shouldFlushProgress({ aborted: false, restoring: false, viewportHeight: -1 }), false)
+  assert.equal(state.shouldFlushProgress({ aborted: false, restoring: false, viewportHeight: 600 }), true)
+})
+
+test('saved progress restore detection only holds on initial matching chapter/block without fragment', () => {
+  const saved = { docId: 'zotero:K', chapterHref: 'ch011.xhtml', spineIndex: 11, blockId: 'b48', offsetRatio: 0.4, percent: 86.6, updatedAt: 1700000000 }
+  assert.equal(state.isRestoringSavedProgress(true, saved, 'ch011.xhtml', { blockId: 'b48', offsetRatio: 0.4 }), true)
+  assert.equal(state.isRestoringSavedProgress(true, saved, 'ch011.xhtml', {}), true)
+  assert.equal(state.isRestoringSavedProgress(false, saved, 'ch011.xhtml', { blockId: 'b48' }), false)
+  assert.equal(state.isRestoringSavedProgress(true, saved, 'ch012.xhtml', { blockId: 'b48' }), false)
+  assert.equal(state.isRestoringSavedProgress(true, saved, 'ch011.xhtml', { blockId: 'b0' }), false)
+  assert.equal(state.isRestoringSavedProgress(true, saved, 'ch011.xhtml', { blockId: 'b48', fragment: 'fn1' }), false)
+  assert.equal(state.isRestoringSavedProgress(true, { ...saved, updatedAt: 0 }, 'ch011.xhtml', { blockId: 'b48' }), false)
+  assert.equal(state.isRestoringSavedProgress(true, { ...saved, updatedAt: undefined }, 'ch011.xhtml', { blockId: 'b48' }), false)
+})
+
+test('copyFallback mounts inside open modal dialog, restores focus, falls back to body, and cleans up on failure', async () => {
+  class FakeHTMLElement {
+    focusCalls = []
+    focus(options) { this.focusCalls.push(options) }
+  }
+  const makeContainer = () => {
+    const appended = []
+    const removed = []
+    return {
+      appended,
+      removed,
+      append(node) {
+        appended.push(node)
+        node.remove = () => { removed.push(node) }
+      },
+    }
+  }
+  const createField = events => ({
+    value: '',
+    style: { cssText: '' },
+    selected: false,
+    select() { this.selected = true; events.push('select') },
+    remove() {},
+  })
+
+  globalThis.matchMedia = () => ({ matches: false })
+  globalThis.HTMLElement = FakeHTMLElement
+  try {
+    const { copyFallback } = await import('../src/reader.ts')
+
+    const dialog = makeContainer()
+    const body = makeContainer()
+    const trigger = new FakeHTMLElement()
+    const events = []
+    let created
+    globalThis.document = {
+      body,
+      activeElement: trigger,
+      querySelector: selector => selector === 'dialog[open]' ? dialog : null,
+      createElement(tag) {
+        assert.equal(tag, 'textarea')
+        created = createField(events)
+        return created
+      },
+      execCommand(command) {
+        events.push(`exec:${command}`)
+        return true
+      },
+    }
+    copyFallback('quoted text')
+    assert.deepEqual(dialog.appended, [created])
+    assert.deepEqual(dialog.removed, [created])
+    assert.deepEqual(body.appended, [])
+    assert.equal(created.value, 'quoted text')
+    assert.equal(created.selected, true)
+    assert.deepEqual(events, ['select', 'exec:copy'])
+    assert.deepEqual(trigger.focusCalls, [{ preventScroll: true }])
+
+    const fallbackBody = makeContainer()
+    const pageTrigger = new FakeHTMLElement()
+    const fallbackEvents = []
+    let fallbackField
+    globalThis.document = {
+      body: fallbackBody,
+      activeElement: pageTrigger,
+      querySelector: () => null,
+      createElement() {
+        fallbackField = createField(fallbackEvents)
+        return fallbackField
+      },
+      execCommand(command) {
+        fallbackEvents.push(`exec:${command}`)
+        return true
+      },
+    }
+    copyFallback('body copy')
+    assert.deepEqual(fallbackBody.appended, [fallbackField])
+    assert.deepEqual(fallbackBody.removed, [fallbackField])
+    assert.deepEqual(fallbackEvents, ['select', 'exec:copy'])
+    assert.deepEqual(pageTrigger.focusCalls, [{ preventScroll: true }])
+
+    const failDialog = makeContainer()
+    const failTrigger = new FakeHTMLElement()
+    let failField
+    globalThis.document = {
+      body: makeContainer(),
+      activeElement: failTrigger,
+      querySelector: selector => selector === 'dialog[open]' ? failDialog : null,
+      createElement() {
+        failField = createField([])
+        return failField
+      },
+      execCommand: () => false,
+    }
+    assert.throws(() => copyFallback('blocked'), /无法写入剪贴板/)
+    assert.deepEqual(failDialog.appended, [failField])
+    assert.deepEqual(failDialog.removed, [failField])
+    assert.deepEqual(failTrigger.focusCalls, [{ preventScroll: true }])
+  } finally {
+    delete globalThis.document
+    delete globalThis.HTMLElement
+    delete globalThis.matchMedia
+  }
+})

@@ -4,14 +4,14 @@ import type { DrawerTab } from './drawer.ts'
 import { anchorAt, extractPreview } from './footnotes.ts'
 import { blockAt, mountHighlights } from './highlights.ts'
 import { icon } from './icons.ts'
-import { bookTitle, flattenTOC, percent, recordJump, state } from './state.ts'
+import { bookTitle, flattenTOC, isRestoringSavedProgress, percent, recordJump, shouldFlushProgress, state } from './state.ts'
 import type { BookOpening, Chapter, ContextInput, HighlightInput, Jump, JumpOrigin, Prefs, Progress } from './state.ts'
 
 const ratio = (value: number) => Math.max(0, Math.min(1, value))
 const navButton = (action: string, label: string, glyph: Parameters<typeof icon>[0]) =>
   `<button type="button" class="icon-btn" data-${action} title="${label}" aria-label="${label}">${icon(glyph, 15)}</button>`
 
-function copyFallback(text: string) {
+export function copyFallback(text: string) {
   const field = document.createElement('textarea')
   field.value = text
   field.style.cssText = 'position:fixed;top:0;left:0;opacity:0;pointer-events:none'
@@ -161,7 +161,9 @@ export function mountReader(view: HTMLElement, opening: BookOpening, firstChapte
 
   function flush() {
     clearTimeout(progressTimer)
-    if (lifetime.aborted || restoringProgrammatically || viewport.clientHeight <= 0) return progressWrites
+    if (!shouldFlushProgress({ aborted: lifetime.aborted, restoring: restoringProgrammatically, viewportHeight: viewport.clientHeight })) {
+      return progressWrites
+    }
     const progress = snapshot()
     paintProgress(progress)
     const key = JSON.stringify(progress)
@@ -378,9 +380,7 @@ export function mountReader(view: HTMLElement, opening: BookOpening, firstChapte
     scheduleRestore(target, fallbackScrollTop)
     hydrate()
     clearTimeout(progressTimer)
-    const isRestoringSaved = initialRender && (opening.progress.updatedAt ?? 0) > 0 &&
-      opening.progress.chapterHref === chapter.chapterHref &&
-      (!target.blockId || target.blockId === opening.progress.blockId) && !target.fragment
+    const isRestoringSaved = isRestoringSavedProgress(initialRender, opening.progress, chapter.chapterHref, target)
     initialRender = false
     if (!isRestoringSaved) {
       progressTimer = window.setTimeout(() => void flush(), 400)
