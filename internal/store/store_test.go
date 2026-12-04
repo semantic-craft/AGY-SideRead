@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"math"
 	"testing"
 )
 
@@ -131,5 +132,58 @@ func TestSearchLiteralAndScoped(t *testing.T) {
 	}
 	if matches, _, err := s.Search(ctx, "zotero:a", "", "Pragmatic"); err != nil || len(matches) != 0 {
 		t.Fatalf("stale index results: %v %v", matches, err)
+	}
+}
+
+func TestValidationBoundariesAndCrossDocIsolation(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	baseProgress := ReadingProgress{DocID: "md:a", ChapterHref: "document.md", BlockID: "b1", OffsetRatio: 0.5, Percent: 50}
+	for _, bad := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
+		p := baseProgress
+		p.OffsetRatio = bad
+		if err := s.SaveProgress(ctx, p); err == nil {
+			t.Errorf("SaveProgress accepted OffsetRatio=%v", bad)
+		}
+		p = baseProgress
+		p.Percent = bad
+		if err := s.SaveProgress(ctx, p); err == nil {
+			t.Errorf("SaveProgress accepted Percent=%v", bad)
+		}
+	}
+
+	for _, bad := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
+		prefs := ReaderPrefs{FontFamily: "serif", FontSize: 15, LineHeight: bad, ThemeMode: "host"}
+		if err := s.SavePrefs(ctx, prefs); err == nil {
+			t.Errorf("SavePrefs accepted LineHeight=%v", bad)
+		}
+	}
+
+	orig, err := s.UpsertHighlight(ctx, Highlight{
+		DocID: "md:a", ChapterHref: "document.md", BlockID: "b1",
+		Quote: TextQuote{Exact: "original"}, Color: "amber", Note: "keep",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hijack := orig
+	hijack.DocID = "md:b"
+	hijack.Quote = TextQuote{Exact: "tampered"}
+	hijack.Note = "overwritten"
+	if _, err := s.UpsertHighlight(ctx, hijack); err == nil {
+		t.Fatal("UpsertHighlight accepted cross-document highlight ID update")
+	}
+	got, err := s.Highlights(ctx, "md:a", "")
+	if err != nil || len(got) != 1 || got[0] != orig {
+		t.Fatalf("original highlight altered: %+v %v (want %+v)", got, err, orig)
+	}
+	other, err := s.Highlights(ctx, "md:b", "")
+	if err != nil || len(other) != 0 {
+		t.Fatalf("unexpected highlight on second doc: %+v %v", other, err)
 	}
 }

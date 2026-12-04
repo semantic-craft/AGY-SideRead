@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -149,8 +150,9 @@ type ReadingProgress struct {
 }
 
 func (s *Store) SaveProgress(ctx context.Context, p ReadingProgress) error {
-	if p.DocID == "" || p.ChapterHref == "" || p.SpineIndex < 0 || p.OffsetRatio < 0 ||
-		p.OffsetRatio > 1 || p.Percent < 0 || p.Percent > 100 || p.UpdatedAt < 0 {
+	if p.DocID == "" || p.ChapterHref == "" || p.SpineIndex < 0 ||
+		math.IsNaN(p.OffsetRatio) || math.IsInf(p.OffsetRatio, 0) || p.OffsetRatio < 0 || p.OffsetRatio > 1 ||
+		math.IsNaN(p.Percent) || math.IsInf(p.Percent, 0) || p.Percent < 0 || p.Percent > 100 || p.UpdatedAt < 0 {
 		return errors.New("invalid reading progress")
 	}
 	if p.UpdatedAt == 0 {
@@ -214,7 +216,8 @@ func (s *Store) Prefs(ctx context.Context) (ReaderPrefs, error) {
 
 func (s *Store) SavePrefs(ctx context.Context, prefs ReaderPrefs) error {
 	if (prefs.FontFamily != "serif" && prefs.FontFamily != "sans") || prefs.FontSize < 13 || prefs.FontSize > 20 ||
-		prefs.LineHeight < 1.5 || prefs.LineHeight > 2 || (prefs.ThemeMode != "host" && prefs.ThemeMode != "light" && prefs.ThemeMode != "dark") {
+		math.IsNaN(prefs.LineHeight) || math.IsInf(prefs.LineHeight, 0) || prefs.LineHeight < 1.5 || prefs.LineHeight > 2 ||
+		(prefs.ThemeMode != "host" && prefs.ThemeMode != "light" && prefs.ThemeMode != "dark") {
 		return errors.New("invalid reader preferences")
 	}
 	data, err := json.Marshal(prefs)

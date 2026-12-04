@@ -184,13 +184,8 @@ func (a *App) listHighlights(ctx context.Context, in HighlightsInput) (Highlight
 	if err != nil {
 		return HighlightsOutput{}, err
 	}
-	highlights = highlights[min(max(0, in.Offset), len(highlights)):]
-	count := len(highlights)
-	if in.Limit > 0 {
-		count = min(count, in.Limit)
-	}
-	n := min(count, max(1, highlightsFit(highlights[:count], (512<<10)-len(`{"highlights":[],"hasMore":true}`))))
-	return HighlightsOutput{Highlights: highlights[:n], HasMore: n < len(highlights)}, nil
+	page, hasMore := paginateItems(highlights, in.Offset, in.Limit, (512<<10)-len(`{"highlights":[],"hasMore":true}`))
+	return HighlightsOutput{Highlights: page, HasMore: hasMore}, nil
 }
 
 func (a *App) inlineHighlights(ctx context.Context, chapter *epub.ChapterContent, base any) error {
@@ -202,21 +197,34 @@ func (a *App) inlineHighlights(ctx context.Context, chapter *epub.ChapterContent
 	if err != nil {
 		return err
 	}
-	n := highlightsFit(highlights, min(256<<10, max(0, maxPayload-len(payload)-(32<<10))))
+	n := fitItems(highlights, min(256<<10, max(0, maxPayload-len(payload)-(32<<10))))
 	chapter.Highlights = highlights[:n]
 	chapter.HighlightsTruncated = n < len(highlights)
 	return nil
 }
 
-func highlightsFit(highlights []store.Highlight, budget int) int {
-	for i, highlight := range highlights {
-		payload, _ := json.Marshal(highlight)
+func paginateItems[T any](items []T, offset, limit, budget int) ([]T, bool) {
+	items = items[min(max(0, offset), len(items)):]
+	count := len(items)
+	if limit > 0 {
+		count = min(count, limit)
+	}
+	if count == 0 {
+		return []T{}, false
+	}
+	n := min(count, max(1, fitItems(items[:count], budget)))
+	return items[:n], n < len(items)
+}
+
+func fitItems[T any](items []T, budget int) int {
+	for i, item := range items {
+		payload, _ := json.Marshal(item)
 		budget -= len(payload) + 1
 		if budget < 0 {
 			return i
 		}
 	}
-	return len(highlights)
+	return len(items)
 }
 
 func chapterEntry(chapter epub.ChapterContent, blocks []epub.BlockText) store.IndexedChapter {
