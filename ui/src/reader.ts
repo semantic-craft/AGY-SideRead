@@ -6,18 +6,22 @@ import { blockAt, blockText, mountHighlights, rangeInBlock } from './highlights.
 import type { SelectedAnchorDraft } from './highlights.ts'
 import { icon } from './icons.ts'
 import type { IconName } from './icons.ts'
+import { effectivePDFMode, mountPDFPageStage } from './pdf-view.ts'
+import type { PDFZoom } from './pdf-view.ts'
 import { mountPinLayer } from './pin-layer.ts'
 import {
-  blocksBetween, bookTitle, cardToUpsertInput, computeVisibleBlocks, defaultReaderState, dogEarSlots,
-  flattenTOC, foldsBetweenAnchors, getDogEar, isRestoringSavedProgress, mergeChapterCards, percent,
-  recordJump, removeDogEar, shouldFlushProgress, state, toAnchorInput, upsertDogEar,
+  blocksBetween, bookTitle, cardToUpsertInput, computeVisibleBlocks, defaultPinGeometry, defaultReaderState,
+  dogEarSlots, flattenTOC, foldsBetweenAnchors, getDogEar, isRestoringSavedProgress, mergeChapterCards,
+  percent, recordJump, removeDogEar, shouldFlushProgress, state, toAnchorInput, upsertDogEar,
 } from './state.ts'
 import type {
-  BookOpening, Chapter, CollapseRange, Color, ContextInput, DocReaderState, FlowCardAnchorInput,
-  Jump, JumpOrigin, OpenTarget, Prefs, Progress, ReadingCard, UpsertCardInput,
+  BookOpening, CardGroup, Chapter, CollapseRange, Color, ContextInput, DocReaderState, FlowCardAnchorInput,
+  Jump, JumpOrigin, OpenTarget, PDFRectCardAnchorInput, Prefs, Progress, ReadingCard, UpsertCardInput,
 } from './state.ts'
+import { mountWorkbench, orderCardGroups } from './workbench.ts'
 
 const ratio = (value: number) => Math.max(0, Math.min(1, value))
+const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value))
 const navButton = (action: string, label: string, glyph: IconName) =>
   `<button type="button" class="icon-btn" data-${action} title="${label}" aria-label="${label}">${icon(glyph, 15)}</button>`
 
@@ -79,17 +83,24 @@ export function mountReader(
   let readerState: DocReaderState = opening.readerState ?? defaultReaderState(book.docId)
   readerState.folds ??= []
   readerState.dogEars ??= []
-  readerState.groups ??= []
+  readerState.groups = orderCardGroups(readerState.groups ?? [])
   if (typeof readerState.contextWindow !== 'number') readerState.contextWindow = 2
 
   const jumpHistory: JumpOrigin[] = []
   const previewCache = new Map<string, { root: HTMLElement; title: string }>()
   const tempExpandedSqueezeBlocks = new Set<string>()
+  const allBookCardsById = new Map<string, ReadingCard>()
+  let fullBookCardsLoaded = false
+
   let pendingFoldStart: { chapterHref: string; blockId: string } | undefined
   let previewRequest: AbortController | undefined
   let previewLink: HTMLAnchorElement | undefined
   let cardsCount = opening.cardsCount ?? opening.highlightsCount
   let chapterCards: ReadingCard[] = mergeChapterCards(chapter.cards, chapter.highlights)
+  for (const initialCard of chapterCards) {
+    allBookCardsById.set(initialCard.id, initialCard)
+  }
+
   let chapterLifetime: AbortController | undefined
   let assets: AbortController | undefined
   let transition: AbortController | undefined
@@ -105,6 +116,9 @@ export function mountReader(
   let contextWrites = Promise.resolve()
   let contextLabel = ''
   let highlights: ReturnType<typeof mountHighlights> | undefined
+  let pdfStage: ReturnType<typeof mountPDFPageStage> | undefined
+  let pdfZoom: PDFZoom = 'fit'
+  let pdfCropMode = false
   let blockPositions: HTMLElement[] = []
   let chapterFragment: string | undefined
   let pendingRestore: Jump | undefined
@@ -116,6 +130,12 @@ export function mountReader(
   let findHits: { blockId: string; range: Range }[] = []
   let findActiveIndex = 0
 
+  const paneRoot = view.closest<HTMLElement>('.pane') ?? view
+  let workbenchPref: 'auto' | 'open' | 'closed' = 'auto'
+  let isWideContainer = (paneRoot.getBoundingClientRect().width || view.getBoundingClientRect().width) >= 860
+  let workbenchWidthPx = 360
+  let workbenchTrayHeightPx: number | undefined
+
   view.onclick = null
   view.innerHTML = `<header class="top-rail"><div class="rail-left">
       ${navButton('back', '返回书架', 'back')}<span class="rail-title" title="${html(title)}">${html(title)}</span>
@@ -125,32 +145,42 @@ export function mountReader(
       ${canAttach() ? `<button type="button" class="icon-btn is-subtle" data-attach-chapter>${icon('clip', 13)}附本章</button>` : ''}
     </div></header>
     <div class="reading-bar" role="toolbar" aria-label="主动阅读控制栏"></div>
-    <div class="find-bar" hidden>
-      <div class="find-input-wrap">${icon('search', 13)}
-        <input type="search" class="find-input" placeholder="页内查找…" aria-label="页内查找" spellcheck="false">
+    <div class="reader-workspace">
+      <div class="reader-main-col">
+        <div class="find-bar" hidden>
+          <div class="find-input-wrap">${icon('search', 13)}
+            <input type="search" class="find-input" placeholder="页内查找…" aria-label="页内查找" spellcheck="false">
+          </div>
+          <span class="find-count" data-find-count aria-live="polite"></span>
+          <button type="button" class="icon-btn find-ctl" data-find-prev title="上一处 (Shift+Enter)" aria-label="上一处">${icon('up', 13)}</button>
+          <button type="button" class="icon-btn find-ctl" data-find-next title="下一处 (Enter)" aria-label="下一处">${icon('down', 13)}</button>
+          <button type="button" class="icon-btn find-ctl" data-find-close title="关闭页内查找 (Esc)" aria-label="关闭页内查找">${icon('close', 13)}</button>
+        </div>
+        <div class="typo-dock" hidden></div>
+        <main class="pane-body reader-scroll"><article class="prose"></article></main>
+        <div class="preview-dock"></div>
+        <div class="context-bar" hidden><div class="context-bar-label">${icon('clip', 13)}<span></span></div>
+          <button type="button" class="context-bar-clear">清除</button></div>
+        <div class="progress-track"><div class="progress-fill"></div></div>
+        <footer class="bottom-rail">
+          <button type="button" class="nav-btn" data-prev>${icon('left', 13)}${book.kind === 'pdf' ? '上一页' : '上一章'}</button>
+          <div class="rail-center">
+            <button type="button" class="nav-btn is-jump-back" data-jump-back hidden>${icon('back', 12)}返回原处</button>
+            <div class="dog-ear-bar" role="group" aria-label="折角书签"></div>
+            <span class="rail-meta" data-progress></span>
+          </div>
+          <button type="button" class="nav-btn" data-next>${book.kind === 'pdf' ? '下一页' : '下一章'}${icon('right', 13)}</button>
+        </footer>
       </div>
-      <span class="find-count" data-find-count aria-live="polite"></span>
-      <button type="button" class="icon-btn find-ctl" data-find-prev title="上一处 (Shift+Enter)" aria-label="上一处">${icon('up', 13)}</button>
-      <button type="button" class="icon-btn find-ctl" data-find-next title="下一处 (Enter)" aria-label="下一处">${icon('down', 13)}</button>
-      <button type="button" class="icon-btn find-ctl" data-find-close title="关闭页内查找 (Esc)" aria-label="关闭页内查找">${icon('close', 13)}</button>
-    </div>
-    <div class="typo-dock" hidden></div>
-    <main class="pane-body reader-scroll"><article class="prose"></article></main>
-    <div class="preview-dock"></div>
-    <div class="context-bar" hidden><div class="context-bar-label">${icon('clip', 13)}<span></span></div>
-      <button type="button" class="context-bar-clear">清除</button></div>
-    <div class="progress-track"><div class="progress-fill"></div></div>
-    <footer class="bottom-rail">
-      <button type="button" class="nav-btn" data-prev>${icon('left', 13)}${book.kind === 'pdf' ? '上一页' : '上一章'}</button>
-      <div class="rail-center">
-        <button type="button" class="nav-btn is-jump-back" data-jump-back hidden>${icon('back', 12)}返回原处</button>
-        <div class="dog-ear-bar" role="group" aria-label="折角书签"></div>
-        <span class="rail-meta" data-progress></span>
-      </div>
-      <button type="button" class="nav-btn" data-next>${book.kind === 'pdf' ? '下一页' : '下一章'}${icon('right', 13)}</button>
-    </footer>`
+      <div class="workbench-splitter" role="separator" aria-label="调整编排台尺寸" tabindex="0" hidden></div>
+      <aside class="workbench-pane" aria-label="卡片编排台" hidden></aside>
+    </div>`
 
   const readingBar = view.querySelector<HTMLElement>('.reading-bar')!
+  const workspaceEl = view.querySelector<HTMLElement>('.reader-workspace')!
+  const mainColEl = view.querySelector<HTMLElement>('.reader-main-col')!
+  const workbenchSplitter = view.querySelector<HTMLElement>('.workbench-splitter')!
+  const workbenchHost = view.querySelector<HTMLElement>('.workbench-pane')!
   const findBar = view.querySelector<HTMLElement>('.find-bar')!
   const findInput = findBar.querySelector<HTMLInputElement>('.find-input')!
   const findCountEl = findBar.querySelector<HTMLElement>('[data-find-count]')!
@@ -167,6 +197,46 @@ export function mountReader(
   const previewDock = view.querySelector<HTMLElement>('.preview-dock')!
   const bar = view.querySelector<HTMLElement>('.context-bar')!
   const clear = bar.querySelector<HTMLButtonElement>('button')!
+
+  function hasPDFPage(): boolean {
+    return book.kind === 'pdf' && Boolean(chapter.pdfPage)
+  }
+
+  function isPdfPageMode(): boolean {
+    return hasPDFPage() && effectivePDFMode(readerState.pdfMode) === 'page'
+  }
+
+  function activeContentRoot(): HTMLElement {
+    return pdfStage ? pdfStage.textLayer : prose
+  }
+
+  function isWorkbenchOpen(): boolean {
+    return workbenchPref === 'auto' ? isWideContainer : workbenchPref === 'open'
+  }
+
+  function syncWorkspaceLayout() {
+    const open = isWorkbenchOpen()
+    workbenchSplitter.hidden = !open
+    workbenchHost.hidden = !open
+    workspaceEl.classList.toggle('has-workbench', open)
+    workspaceEl.style.setProperty('--sr-wb-width', `${workbenchWidthPx}px`)
+    if (workbenchTrayHeightPx !== undefined) {
+      workspaceEl.style.setProperty('--sr-wb-tray-h', `${workbenchTrayHeightPx}px`)
+    } else {
+      workspaceEl.style.removeProperty('--sr-wb-tray-h')
+    }
+    workbenchSplitter.setAttribute('aria-orientation', isWideContainer ? 'vertical' : 'horizontal')
+  }
+
+  function recomputeBookCardCount(): number {
+    let count = 0
+    for (const card of allBookCardsById.values()) {
+      if (card.docId === book.docId || card.anchors.some(a => a.docId === book.docId)) {
+        count++
+      }
+    }
+    return fullBookCardsLoaded ? count : Math.max(cardsCount, count)
+  }
 
   function flushReaderState(): Promise<void> {
     window.clearTimeout(readerStateTimer)
@@ -202,13 +272,18 @@ export function mountReader(
     return task
   }
 
-  function syncChapterCardList(saved: ReadingCard) {
-    const wasKnown = chapterCards.some(item => item.id === saved.id) ||
-      pinLayer.allCards().some(item => item.id === saved.id)
-    if (!wasKnown && saved.docId === book.docId) {
+  function applyCardUpdateLocally(saved: ReadingCard) {
+    const wasKnown = allBookCardsById.has(saved.id)
+    allBookCardsById.set(saved.id, saved)
+    if (!fullBookCardsLoaded && !wasKnown && saved.docId === book.docId) {
       cardsCount++
+    } else {
+      cardsCount = recomputeBookCardCount()
     }
-    const belongsToChapter = saved.anchors.some(a => a.chapterHref === chapter.chapterHref && (a.docId || saved.docId) === book.docId)
+
+    const belongsToChapter = saved.anchors.some(a =>
+      a.chapterHref === chapter.chapterHref && (a.docId || saved.docId) === book.docId,
+    )
     if (belongsToChapter) {
       const idx = chapterCards.findIndex(item => item.id === saved.id)
       if (idx >= 0) chapterCards[idx] = saved
@@ -217,35 +292,50 @@ export function mountReader(
       chapterCards = chapterCards.filter(item => item.id !== saved.id)
     }
     chapter.cards = chapterCards
-    if (!lifetime.aborted) {
-      highlights?.draw(chapterCards)
-      if (readerState.highlightSqueeze) applyFolds()
-      renderReadingBar()
-    }
+  }
+
+  function refreshAllCardSurfaces() {
+    if (lifetime.aborted) return
+    const allCards = Array.from(allBookCardsById.values())
+    workbench.setCards(allCards)
+    highlights?.draw(chapterCards)
+    pdfStage?.setCards(chapterCards)
+    if (!isPdfPageMode() && readerState.highlightSqueeze) applyFolds()
+    renderReadingBar()
   }
 
   async function saveCardMutation(input: UpsertCardInput): Promise<ReadingCard> {
     return mutate(async () => {
       const { card } = await call('upsert_card', input)
-      syncChapterCardList(card)
+      applyCardUpdateLocally(card)
       pinLayer.upsertExternal(card)
+      refreshAllCardSurfaces()
       return card
+    })
+  }
+
+  async function saveCardsBatchMutation(inputs: UpsertCardInput[]): Promise<void> {
+    if (inputs.length === 0) return
+    return mutate(async () => {
+      for (const input of inputs) {
+        const { card } = await call('upsert_card', input)
+        applyCardUpdateLocally(card)
+        pinLayer.upsertExternal(card)
+      }
+      refreshAllCardSurfaces()
     })
   }
 
   async function deleteCardMutation(id: string): Promise<void> {
     return mutate(async () => {
       await call('delete_card', { id })
-      cardsCount = Math.max(0, cardsCount - 1)
+      allBookCardsById.delete(id)
+      cardsCount = fullBookCardsLoaded ? recomputeBookCardCount() : Math.max(0, cardsCount - 1)
       chapterCards = chapterCards.filter(item => item.id !== id)
       chapter.cards = chapterCards
       chapter.highlights = chapter.highlights.filter(item => item.id !== id)
       pinLayer.removeExternal(id)
-      if (!lifetime.aborted) {
-        highlights?.draw(chapterCards)
-        if (readerState.highlightSqueeze) applyFolds()
-        renderReadingBar()
-      }
+      refreshAllCardSurfaces()
     })
   }
 
@@ -271,10 +361,48 @@ export function mountReader(
     return writeContext(async () => ({ markdownText, pillLabel }))
   }
 
-  const pinLayer = mountPinLayer(view, chapterCards, {
+  function handleParallelView(card: ReadingCard, targetChapterHref: string, firstBlockId: string) {
+    void (async () => {
+      let switchedMode = false
+      if (hasPDFPage() && effectivePDFMode(readerState.pdfMode) !== 'flow') {
+        readerState.pdfMode = 'flow'
+        pdfCropMode = false
+        switchedMode = true
+      }
+      if (chapter.chapterHref !== targetChapterHref) {
+        await go({ href: targetChapterHref, blockId: firstBlockId, pulse: true })
+      } else if (switchedMode) {
+        render({ blockId: firstBlockId, pulse: true })
+      }
+      if (lifetime.aborted || chapter.chapterHref !== targetChapterHref) return
+      const blockIds = blockPositions.map(el => el.dataset.blockId!).filter(Boolean)
+      const autoFolds = foldsBetweenAnchors(blockIds, card.anchors, targetChapterHref)
+      readerState.folds = [
+        ...readerState.folds.filter(fold => fold.chapterHref !== targetChapterHref),
+        ...autoFolds,
+      ]
+      applyFolds()
+      renderReadingBar()
+      scheduleReaderStateSave()
+      restore({ blockId: firstBlockId, pulse: true })
+    })()
+  }
+
+  function handleCrossBookJump(anchor: { docId?: string; chapterHref: string; startBlockId?: string }) {
+    if (!openExternalTarget || !anchor.docId) return
+    openExternalTarget({
+      initialView: 'reader',
+      targetDocId: anchor.docId,
+      targetChapterHref: anchor.chapterHref,
+      targetBlockId: anchor.startBlockId,
+    })
+  }
+
+  const pinLayer = mountPinLayer(mainColEl, Array.from(allBookCardsById.values()), {
     book,
     canAttach: canAttach(),
     canMessage: canMessage(),
+    disableInitialLoad: true,
     saveCard: saveCardMutation,
     deleteCard: deleteCardMutation,
     attachCard: card => setContext({ docId: card.docId, mode: 'cards', cardIds: [card.id] }),
@@ -284,53 +412,118 @@ export function mountReader(
       await sendQuestion(`请结合这张阅读卡片帮我分析与展开。\n\n${markdownText}`)
     },
     onJump: target => { void go(target) },
-    onCrossBookJump: anchor => {
-      if (!openExternalTarget || !anchor.docId) return
-      openExternalTarget({
-        initialView: 'reader',
-        targetDocId: anchor.docId,
-        targetChapterHref: anchor.chapterHref,
-        targetBlockId: anchor.startBlockId,
-      })
-    },
-    onParallelView: (card, targetChapterHref, firstBlockId) => {
-      void (async () => {
-        if (chapter.chapterHref !== targetChapterHref) {
-          await go({ href: targetChapterHref, blockId: firstBlockId, pulse: true })
-        }
-        if (lifetime.aborted || chapter.chapterHref !== targetChapterHref) return
-        const blockIds = blockPositions.map(el => el.dataset.blockId!).filter(Boolean)
-        const autoFolds = foldsBetweenAnchors(blockIds, card.anchors, targetChapterHref)
-        readerState.folds = [
-          ...readerState.folds.filter(fold => fold.chapterHref !== targetChapterHref),
-          ...autoFolds,
-        ]
-        applyFolds()
-        renderReadingBar()
-        scheduleReaderStateSave()
-        restore({ blockId: firstBlockId, pulse: true })
-      })()
+    onCrossBookJump: handleCrossBookJump,
+    onParallelView: handleParallelView,
+    onPinStateChange: () => {
+      if (!lifetime.aborted) workbench.refreshPinStates()
     },
     onError: reportError,
   }, lifetime)
 
+  const workbench = mountWorkbench(
+    workbenchHost,
+    Array.from(allBookCardsById.values()),
+    readerState.groups,
+    {
+      book,
+      getTOC: () => toc ?? [],
+      canAttach: canAttach(),
+      isCardPinned: cardId => pinLayer.isCardPinned(cardId),
+      onTogglePin: card => pinLayer.toggleCardPin(card),
+      onSaveCard: saveCardMutation,
+      onSaveCardsBatch: saveCardsBatchMutation,
+      onDeleteCard: deleteCardMutation,
+      onUpdateGroups: (nextGroups: CardGroup[]) => {
+        readerState.groups = orderCardGroups(nextGroups)
+        scheduleReaderStateSave()
+      },
+      onFlushGroups: () => flushReaderState(),
+      onAttachOutline: cardIds => setContext({
+        docId: book.docId,
+        mode: 'cards',
+        ...(cardIds ? { cardIds } : {}),
+      }),
+      onCopyText: copyFeedback,
+      onJump: target => { void go(target) },
+      onCrossBookJump: handleCrossBookJump,
+      onParallelView: handleParallelView,
+      onClose: () => {
+        workbenchPref = 'closed'
+        syncWorkspaceLayout()
+        renderReadingBar()
+      },
+      onError: reportError,
+    },
+    lifetime,
+  )
+
+  async function loadAllBookCards(signal: AbortSignal) {
+    const loaded: ReadingCard[] = []
+    let offset = 0
+    while (!signal.aborted) {
+      const res = await call('list_cards', {
+        docId: book.docId,
+        includeGlobalPinned: true,
+        offset,
+      }, signal)
+      if (signal.aborted) return
+      loaded.push(...res.cards)
+      offset += res.cards.length
+      if (!res.hasMore || res.cards.length === 0) break
+    }
+    const legacy = await call('list_highlights', { docId: book.docId, limit: 200 }, signal)
+    if (signal.aborted) return
+    const merged = mergeChapterCards(loaded, legacy.highlights)
+    for (const card of merged) {
+      const existing = allBookCardsById.get(card.id)
+      if (!existing || card.updatedAt >= existing.updatedAt) {
+        allBookCardsById.set(card.id, card)
+      }
+    }
+    fullBookCardsLoaded = true
+    cardsCount = recomputeBookCardCount()
+    const allCards = Array.from(allBookCardsById.values())
+    pinLayer.replaceCards(allCards)
+    workbench.setCards(allCards)
+    renderReadingBar()
+  }
+
+  void loadAllBookCards(lifetime).catch(error => {
+    if (!lifetime.aborted) reportError(error)
+  })
+
   function renderReadingBar() {
+    const pdfHasLayout = hasPDFPage()
+    const pageMode = isPdfPageMode()
     const manualChapterFolds = readerState.folds.filter(fold => fold.chapterHref === chapter.chapterHref)
     const squeeze = readerState.highlightSqueeze
     const ctxWin = clampContextWin(readerState.contextWindow)
     const foldStartHere = pendingFoldStart?.chapterHref === chapter.chapterHref ? pendingFoldStart.blockId : undefined
+    const wbOpen = isWorkbenchOpen()
+
+    const pdfModeSegment = pdfHasLayout
+      ? `<div class="seg-group pdf-mode-group" role="group" aria-label="PDF 视图模式">
+           <button type="button" class="seg-btn${pageMode ? ' is-active' : ''}" data-pdf-mode="page" aria-pressed="${pageMode}">原版页</button>
+           <button type="button" class="seg-btn${!pageMode ? ' is-active' : ''}" data-pdf-mode="flow" aria-pressed="${!pageMode}">流式重排</button>
+         </div>`
+      : ''
+
+    const modeTools = pageMode
+      ? `<button type="button" class="seg-btn${pdfCropMode ? ' is-active' : ''}" data-crop-toggle aria-pressed="${pdfCropMode}" title="框选图表摘录（也可按住 Alt 拖拽框选）">${icon('crop', 12)}框选摘录</button>`
+      : `<button type="button" class="seg-btn${squeeze ? ' is-active' : ''}" data-squeeze-toggle aria-pressed="${squeeze}" title="仅看含标注或卡片的正文段落">${icon('fold', 12)}仅看标注</button>
+         <div class="seg-group ctx-win-group" role="group" aria-label="保留上下文段数">
+           ${[0, 1, 2].map(win => `<button type="button" class="seg-btn${ctxWin === win ? ' is-active' : ''}" data-ctx-win="${win}" aria-pressed="${ctxWin === win}" title="标注前后保留 ${win} 段上下文">${win}段</button>`).join('')}
+         </div>
+         ${manualChapterFolds.length > 0 ? `<button type="button" class="tb-btn is-active" data-unfold-chapter title="展开本章全部手动折叠">${icon('unfold', 11)}展开 (${manualChapterFolds.length})</button>` : ''}
+         ${foldStartHere ? `<span class="fold-anchor-pill">起点 ${html(foldStartHere)} · 点目标段折叠 <button type="button" class="fold-anchor-cancel" data-cancel-fold aria-label="取消折叠起点">×</button></span>` : ''}`
 
     readingBar.innerHTML = `<div class="reading-bar-left">
-        <button type="button" class="seg-btn${squeeze ? ' is-active' : ''}" data-squeeze-toggle aria-pressed="${squeeze}" title="仅看含标注或卡片的正文段落">${icon('fold', 12)}仅看标注</button>
-        <div class="seg-group ctx-win-group" role="group" aria-label="保留上下文段数">
-          ${[0, 1, 2].map(win => `<button type="button" class="seg-btn${ctxWin === win ? ' is-active' : ''}" data-ctx-win="${win}" aria-pressed="${ctxWin === win}" title="标注前后保留 ${win} 段上下文">${win}段</button>`).join('')}
-        </div>
-        ${manualChapterFolds.length > 0 ? `<button type="button" class="tb-btn is-active" data-unfold-chapter title="展开本章全部手动折叠">${icon('unfold', 11)}展开 (${manualChapterFolds.length})</button>` : ''}
-        ${foldStartHere ? `<span class="fold-anchor-pill">起点 ${html(foldStartHere)} · 点目标段折叠 <button type="button" class="fold-anchor-cancel" data-cancel-fold aria-label="取消折叠起点">×</button></span>` : ''}
+        ${pdfModeSegment}
+        ${modeTools}
       </div>
       <div class="reading-bar-right">
         <button type="button" class="icon-btn is-subtle" data-new-synthesis title="新建顶层写作综合卡">${icon('plus', 12)}写作卡</button>
-        <button type="button" class="icon-btn" data-open-cards title="打开标注与卡片列表">${icon('cards', 13)}<span>${cardsCount}</span></button>
+        <button type="button" class="icon-btn${wbOpen ? ' is-active' : ''}" data-workbench-toggle aria-expanded="${wbOpen}" title="展开或收起卡片编排台">${icon('layout', 13)}<span>编排台 (${cardsCount})</span></button>
         <button type="button" class="icon-btn${findOpen ? ' is-active' : ''}" data-find-toggle aria-pressed="${findOpen}" title="页内查找 (Cmd/Ctrl+F)" aria-label="页内查找">${icon('search', 13)}</button>
       </div>`
   }
@@ -382,6 +575,7 @@ export function mountReader(
   }
 
   function applyFolds() {
+    if (isPdfPageMode()) return
     for (const barEl of prose.querySelectorAll('.fold-bar')) barEl.remove()
     const blockIds = blockPositions.map(el => el.dataset.blockId!).filter(Boolean)
     const manualFolds = readerState.folds.filter(fold => fold.chapterHref === chapter.chapterHref)
@@ -435,7 +629,7 @@ export function mountReader(
   }
 
   function ensureBlockVisible(blockId: string | undefined) {
-    if (!blockId) return
+    if (!blockId || isPdfPageMode()) return
     const el = blockAt(prose, blockId)
     if (!el) return
     const visual = blockVisualTarget(el)
@@ -460,7 +654,7 @@ export function mountReader(
   }
 
   function handleFoldSelection(spannedBlockIds: string[]) {
-    if (spannedBlockIds.length === 0) return
+    if (spannedBlockIds.length === 0 || isPdfPageMode()) return
     const blockIds = blockPositions.map(el => el.dataset.blockId!).filter(Boolean)
     if (spannedBlockIds.length >= 3) {
       const fromBlockId = spannedBlockIds[0]
@@ -654,11 +848,12 @@ export function mountReader(
   }
 
   function restore(target: Jump, fallbackScrollTop = 0) {
-    const fragNode = target.fragment ? anchorAt(prose, target.fragment) : undefined
+    const root = activeContentRoot()
+    const fragNode = target.fragment ? anchorAt(root, target.fragment) : undefined
     const fragBlockId = fragNode?.closest<HTMLElement>('[data-block-id]')?.dataset.blockId ??
       fragNode?.querySelector<HTMLElement>('[data-block-id]')?.dataset.blockId
     ensureBlockVisible(target.blockId ?? fragBlockId)
-    const node = fragNode || (target.blockId ? blockAt(prose, target.blockId) : undefined)
+    const node = fragNode || (target.blockId ? blockAt(root, target.blockId) : undefined)
     restoringProgrammatically = true
     try {
       if (!node) {
@@ -698,6 +893,7 @@ export function mountReader(
 
   function hydrate() {
     assets?.abort()
+    if (isPdfPageMode()) return
     const controller = new AbortController()
     assets = controller
     const images = Array.from(prose.querySelectorAll<HTMLImageElement>('img[data-sr-asset]:not([src])'))
@@ -765,19 +961,27 @@ export function mountReader(
     }
     if (!signal.aborted && chapter === rendered) {
       chapterCards = mergeChapterCards(rendered.cards, rendered.highlights)
-      highlights?.draw(chapterCards)
-      if (readerState.highlightSqueeze) applyFolds()
+      for (const card of chapterCards) allBookCardsById.set(card.id, card)
+      refreshAllCardSurfaces()
     }
   }
 
   function render(target: Jump, fallbackScrollTop?: number) {
     dismissPreview()
     chapterLifetime?.abort()
+    pdfStage = undefined
     chapterLifetime = new AbortController()
     const signal = chapterLifetime.signal
     const rendered = chapter
     rendered.highlights ??= []
     chapterCards = mergeChapterCards(rendered.cards, rendered.highlights)
+    for (const card of chapterCards) {
+      const prevKnown = allBookCardsById.get(card.id)
+      if (!prevKnown || card.updatedAt >= prevKnown.updatedAt) {
+        allBookCardsById.set(card.id, card)
+      }
+    }
+
     tempExpandedSqueezeBlocks.clear()
     if (pendingFoldStart && pendingFoldStart.chapterHref !== rendered.chapterHref) {
       pendingFoldStart = undefined
@@ -791,38 +995,129 @@ export function mountReader(
         : attachment
           ? `Zotero · ${attachment}`
           : 'Zotero'
-    const kickerBadge = book.kind === 'markdown'
-      ? '<span class="tag is-accent">Markdown</span>'
-      : book.kind === 'pdf'
-        ? `<span class="tag is-pdf">PDF</span><span>第 ${html(chapter.pdfPage?.pageLabel || String(chapter.spineIndex + 1))} / ${chapter.spineCount} 页</span><span>·</span>`
-        : `<span>第 ${chapter.spineIndex + 1} / ${chapter.spineCount} 章</span><span>·</span>`
-    prose.innerHTML = `<div class="ch-kicker">
-      ${kickerBadge}
-      <span class="chapter-source${book.kind !== 'epub' && !book.docId.startsWith('zotero:') ? ' is-markdown' : ''}" title="${html(source)}">${html(source)}</span></div>${chapter.html}`
-    if (!prose.querySelector('h1')) {
-      const heading = document.createElement('h1')
-      heading.textContent = chapter.title
-      prose.querySelector('.ch-kicker')!.after(heading)
-    }
-    blockPositions = Array.from(prose.querySelectorAll<HTMLElement>('[data-block-id]'))
-    if (!canOpenLinks()) {
-      for (const link of prose.querySelectorAll('a[href^="http"]')) {
-        link.removeAttribute('href')
-        link.setAttribute('aria-disabled', 'true')
-        link.setAttribute('tabindex', '-1')
+
+    const pageMode = isPdfPageMode()
+    if (pageMode && chapter.pdfPage) {
+      prose.hidden = true
+      prose.replaceChildren()
+      pdfStage = mountPDFPageStage({
+        viewport,
+        book,
+        chapter,
+        pdfPage: chapter.pdfPage,
+        initialCards: chapterCards,
+        initialZoom: pdfZoom,
+        initialCropMode: pdfCropMode,
+        sourceLabel: source,
+        getActiveLinkTarget: () => pinLayer.activeEditableCard(),
+        onZoomChange: nextZoom => {
+          pdfZoom = nextZoom
+        },
+        onCropModeChange: active => {
+          pdfCropMode = active
+          renderReadingBar()
+        },
+        onFocusCard: card => {
+          pinLayer.promoteOrFocus(card)
+          if (isWorkbenchOpen()) workbench.focusCard(card.id)
+        },
+        onPinCropCard: async (anchor: PDFRectCardAnchorInput) => {
+          const pin = pinLayer.nextPinGeometry({
+            pinned: true,
+            minimized: false,
+            globalPin: false,
+            xRatio: 0.52,
+            yRatio: 0.12,
+            width: 300,
+            height: 240,
+          })
+          const saved = await saveCardMutation({
+            docId: book.docId,
+            role: 'excerpt',
+            color: 'amber',
+            anchors: [anchor],
+            pin,
+          })
+          pinLayer.upsertExternal(saved, { focusEditor: true, pulse: true })
+        },
+        onLinkCropToActive: async (anchor: PDFRectCardAnchorInput) => {
+          const active = pinLayer.activeEditableCard()
+          if (!active) throw new Error('请先在顶层钉住或激活一张可编辑卡片')
+          const duplicate = active.anchors.some(existing =>
+            existing.kind === 'pdf-rect' &&
+            existing.chapterHref === anchor.chapterHref &&
+            existing.cropAssetHref === anchor.cropAssetHref,
+          )
+          const nextAnchors = duplicate
+            ? active.anchors.map(item => toAnchorInput(item))
+            : [...active.anchors.map(item => toAnchorInput(item)), anchor]
+          const saved = await saveCardMutation(cardToUpsertInput(active, { anchors: nextAnchors }))
+          pinLayer.upsertExternal(saved, { pulse: true })
+        },
+        onSaveCropToWorkbench: async (anchor: PDFRectCardAnchorInput) => {
+          const existingLocal = Array.from(allBookCardsById.values()).filter(c => c.sourceOrigin === 'local')
+          const maxOrder = existingLocal.reduce((acc, c) => Math.max(acc, c.sortOrder), -10)
+          const saved = await saveCardMutation({
+            docId: book.docId,
+            sortOrder: maxOrder + 10,
+            role: 'excerpt',
+            color: 'amber',
+            anchors: [anchor],
+            pin: { ...defaultPinGeometry, pinned: false, minimized: false, globalPin: false },
+          })
+          if (!isWorkbenchOpen()) {
+            workbenchPref = 'open'
+            syncWorkspaceLayout()
+            renderReadingBar()
+          }
+          workbench.focusCard(saved.id)
+        },
+        onPageImageLoaded: () => {
+          if (pendingRestore) restore({ ...pendingRestore, pulse: false })
+          paintProgress(snapshot())
+        },
+        onError: reportError,
+        signal,
+      })
+      blockPositions = pdfStage.blockElements()
+    } else {
+      prose.hidden = false
+      const kickerBadge = book.kind === 'markdown'
+        ? '<span class="tag is-accent">Markdown</span>'
+        : book.kind === 'pdf'
+          ? `<span class="tag is-pdf">PDF</span><span>第 ${html(chapter.pdfPage?.pageLabel || String(chapter.spineIndex + 1))} / ${chapter.spineCount} 页</span><span>·</span>`
+          : `<span>第 ${chapter.spineIndex + 1} / ${chapter.spineCount} 章</span><span>·</span>`
+      prose.innerHTML = `<div class="ch-kicker">
+        ${kickerBadge}
+        <span class="chapter-source${book.kind !== 'epub' && !book.docId.startsWith('zotero:') ? ' is-markdown' : ''}" title="${html(source)}">${html(source)}</span></div>${chapter.html}`
+      if (!prose.querySelector('h1')) {
+        const heading = document.createElement('h1')
+        heading.textContent = chapter.title
+        prose.querySelector('.ch-kicker')!.after(heading)
+      }
+      blockPositions = Array.from(prose.querySelectorAll<HTMLElement>('[data-block-id]'))
+      if (!canOpenLinks()) {
+        for (const link of prose.querySelectorAll('a[href^="http"]')) {
+          link.removeAttribute('href')
+          link.setAttribute('aria-disabled', 'true')
+          link.setAttribute('tabindex', '-1')
+        }
       }
     }
+
     prev.disabled = !chapter.prevHref
     next.disabled = !chapter.nextHref
 
     const currentPageIndex = chapter.pdfPage?.pageIndex ?? chapter.spineIndex
     const currentPageLabel = chapter.pdfPage?.pageLabel
+    const contentRoot = activeContentRoot()
 
-    highlights = mountHighlights(prose, viewport, view, chapterCards, {
+    highlights = mountHighlights(contentRoot, viewport, view, chapterCards, {
       docId: book.docId,
       chapterHref: chapter.chapterHref,
       pageIndex: currentPageIndex,
       pageLabel: currentPageLabel,
+      surfaceMode: pageMode ? 'pdf-page' : 'flow',
       canAttach: canAttach(),
       canMessage: canMessage(),
       getActiveLinkTarget: () => pinLayer.activeEditableCard(),
@@ -888,7 +1183,10 @@ export function mountReader(
       },
       foldSelection: handleFoldSelection,
       removeCard: deleteCardMutation,
-      focusOrPromoteCard: card => pinLayer.promoteOrFocus(card),
+      focusOrPromoteCard: card => {
+        pinLayer.promoteOrFocus(card)
+        if (isWorkbenchOpen()) workbench.focusCard(card.id)
+      },
       attachSelection: (anchor, note) => setContext(selectionContext(anchor, note)),
       askSelection: async (anchor, note) => {
         const { markdownText } = await call('build_context', selectionContext(anchor, note))
@@ -911,12 +1209,13 @@ export function mountReader(
       })
     }
 
-    applyFolds()
+    if (!pageMode) applyFolds()
+    syncWorkspaceLayout()
     renderReadingBar()
     renderDogEars()
     if (findOpen && findQuery.trim()) runInPageFind(false)
 
-    const hasBlock = target.blockId && (fallbackScrollTop === undefined || blockAt(prose, target.blockId))
+    const hasBlock = target.blockId && (fallbackScrollTop === undefined || blockAt(contentRoot, target.blockId))
     pendingRestore = hasBlock || target.fragment ? target : undefined
     scheduleRestore(target, fallbackScrollTop)
     hydrate()
@@ -939,7 +1238,7 @@ export function mountReader(
     const current = snapshot()
     let blockId = target.blockId
     if ((target.href ?? current.chapterHref) === current.chapterHref && target.fragment) {
-      const anchor = anchorAt(prose, target.fragment)
+      const anchor = anchorAt(activeContentRoot(), target.fragment)
       blockId = anchor?.closest<HTMLElement>('[data-block-id]')?.dataset.blockId ??
         anchor?.querySelector<HTMLElement>('[data-block-id]')?.dataset.blockId ?? blockId
     }
@@ -990,6 +1289,7 @@ export function mountReader(
   }
 
   function activeFragment() {
+    if (isPdfPageMode()) return chapterFragment
     const top = viewport.getBoundingClientRect().top
     const fragments = new Set(tocNodes.filter(node => node.href === chapter.chapterHref).map(node => node.fragment))
     const anchors = Array.from(prose.querySelectorAll<HTMLElement>('[data-anchor]'))
@@ -1142,7 +1442,7 @@ export function mountReader(
     highlights?.dismissSelection()
     closeDrawer?.()
     try {
-      await Promise.all([flush(), flushReaderState(), pinLayer.flush(), mutations])
+      await Promise.all([flush(), flushReaderState(), pinLayer.flush(), workbench.flush(), mutations])
       if (controller.signal.aborted) return
       const refreshed = await call('open_book', { docId: book.docId }, controller.signal)
       if (controller.signal.aborted || lifetime.aborted) return
@@ -1154,6 +1454,8 @@ export function mountReader(
       const recent = state.boot?.recent?.find(item => item.docId === book.docId)
       if (recent) recent.title = book.title
       readerState = refreshed.readerState ?? readerState
+      readerState.groups = orderCardGroups(readerState.groups ?? [])
+      workbench.setGroups(readerState.groups)
       cardsCount = refreshed.cardsCount ?? refreshed.highlightsCount
       chapter = refreshed.initialChapter
       previewCache.clear()
@@ -1196,6 +1498,23 @@ export function mountReader(
   readingBar.onclick = event => {
     const btn = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('button') : null
     if (!btn || btn.disabled) return
+
+    if (btn.dataset.pdfMode === 'page' || btn.dataset.pdfMode === 'flow') {
+      const targetMode = btn.dataset.pdfMode
+      if (effectivePDFMode(readerState.pdfMode) === targetMode) return
+      const snap = snapshot()
+      readerState.pdfMode = targetMode
+      pdfCropMode = false
+      scheduleReaderStateSave()
+      render({ blockId: snap.blockId, offsetRatio: snap.offsetRatio })
+      return
+    }
+    if (btn.hasAttribute('data-crop-toggle')) {
+      pdfCropMode = !pdfCropMode
+      pdfStage?.setCropMode(pdfCropMode)
+      renderReadingBar()
+      return
+    }
     if (btn.hasAttribute('data-squeeze-toggle')) {
       readerState.highlightSqueeze = !readerState.highlightSqueeze
       tempExpandedSqueezeBlocks.clear()
@@ -1254,14 +1573,68 @@ export function mountReader(
       })
       return
     }
-    if (btn.hasAttribute('data-open-cards')) {
-      drawer('highlights')
+    if (btn.hasAttribute('data-workbench-toggle')) {
+      workbenchPref = isWorkbenchOpen() ? 'closed' : 'open'
+      syncWorkspaceLayout()
+      renderReadingBar()
       return
     }
     if (btn.hasAttribute('data-find-toggle')) {
       toggleFindBar()
     }
   }
+
+  workbenchSplitter.onpointerdown = event => {
+    if (event.button !== 0) return
+    event.preventDefault()
+    workbenchSplitter.setPointerCapture(event.pointerId)
+    workbenchSplitter.classList.add('is-dragging')
+    const wsRect = workspaceEl.getBoundingClientRect()
+    const wbRect = workbenchHost.getBoundingClientRect()
+    const startX = event.clientX
+    const startY = event.clientY
+    const origW = wbRect.width || workbenchWidthPx
+    const origH = wbRect.height || Math.round(wsRect.height * 0.42)
+
+    const onMove = (moveEvent: PointerEvent) => {
+      if (isWideContainer) {
+        const maxAllowedW = Math.min(520, Math.max(280, Math.round(wsRect.width - 320)))
+        workbenchWidthPx = Math.round(clamp(origW - (moveEvent.clientX - startX), 280, maxAllowedW))
+        workspaceEl.style.setProperty('--sr-wb-width', `${workbenchWidthPx}px`)
+      } else {
+        const maxAllowedH = Math.max(160, Math.round(wsRect.height * 0.65))
+        workbenchTrayHeightPx = Math.round(clamp(origH - (moveEvent.clientY - startY), 160, maxAllowedH))
+        workspaceEl.style.setProperty('--sr-wb-tray-h', `${workbenchTrayHeightPx}px`)
+      }
+    }
+    const onEnd = () => {
+      workbenchSplitter.classList.remove('is-dragging')
+      workbenchSplitter.removeEventListener('pointermove', onMove)
+      workbenchSplitter.removeEventListener('pointerup', onEnd)
+      workbenchSplitter.removeEventListener('pointercancel', onEnd)
+    }
+    workbenchSplitter.addEventListener('pointermove', onMove)
+    workbenchSplitter.addEventListener('pointerup', onEnd)
+    workbenchSplitter.addEventListener('pointercancel', onEnd)
+  }
+
+  workbenchSplitter.addEventListener('keydown', event => {
+    const wsRect = workspaceEl.getBoundingClientRect()
+    if (isWideContainer && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+      event.preventDefault()
+      const delta = event.key === 'ArrowLeft' ? 20 : -20
+      const maxAllowedW = Math.min(520, Math.max(280, Math.round(wsRect.width - 320)))
+      workbenchWidthPx = clamp(workbenchWidthPx + delta, 280, maxAllowedW)
+      syncWorkspaceLayout()
+    } else if (!isWideContainer && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
+      event.preventDefault()
+      const currentH = workbenchTrayHeightPx ?? Math.round(wsRect.height * 0.42)
+      const delta = event.key === 'ArrowUp' ? 20 : -20
+      const maxAllowedH = Math.max(160, Math.round(wsRect.height * 0.65))
+      workbenchTrayHeightPx = clamp(currentH + delta, 160, maxAllowedH)
+      syncWorkspaceLayout()
+    }
+  }, { signal: lifetime })
 
   findInput.addEventListener('input', () => {
     findQuery = findInput.value
@@ -1398,6 +1771,9 @@ export function mountReader(
       return
     }
     if (event.key === 'Escape') {
+      if (pdfStage?.cancelActiveInteraction()) {
+        return
+      }
       if (previewLink) {
         dismissPreview(true)
       } else if (pendingFoldStart) {
@@ -1419,6 +1795,19 @@ export function mountReader(
   }, { passive: true, signal: lifetime })
 
   if (typeof ResizeObserver !== 'undefined') {
+    const paneObserver = new ResizeObserver(entries => {
+      if (lifetime.aborted) return
+      const width = entries[0]?.contentRect.width ?? paneRoot.getBoundingClientRect().width
+      const nextWide = width >= 860
+      if (nextWide !== isWideContainer) {
+        isWideContainer = nextWide
+        syncWorkspaceLayout()
+        renderReadingBar()
+      }
+    })
+    paneObserver.observe(paneRoot)
+    lifetime.addEventListener('abort', () => paneObserver.disconnect(), { once: true })
+
     const resizeObserver = new ResizeObserver(() => {
       if (lifetime.aborted || !pendingRestore || viewport.clientHeight <= 0) return
       restore({ ...pendingRestore, pulse: false })
@@ -1435,12 +1824,14 @@ export function mountReader(
       void flush()
       void flushReaderState()
       void pinLayer.flush()
+      void workbench.flush()
     }
   }, { signal: lifetime })
   window.addEventListener('pagehide', () => {
     void flush()
     void flushReaderState()
     void pinLayer.flush()
+    void workbench.flush()
   }, { signal: lifetime })
   lifetime.addEventListener('abort', () => {
     abortNavigation()
@@ -1455,7 +1846,7 @@ export function mountReader(
     drawer,
     async finish() {
       abortNavigation()
-      await Promise.all([flush(), flushReaderState(), pinLayer.flush(), mutations, contextWrites])
+      await Promise.all([flush(), flushReaderState(), pinLayer.flush(), workbench.flush(), mutations, contextWrites])
       if (contextLabel) await setContext().catch(reportError)
     },
     resume: hydrate,

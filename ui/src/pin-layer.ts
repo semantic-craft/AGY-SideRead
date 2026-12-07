@@ -58,6 +58,7 @@ export type PinLayerOptions = {
   book: Book
   canAttach: boolean
   canMessage: boolean
+  disableInitialLoad?: boolean
   saveCard: (input: UpsertCardInput) => Promise<ReadingCard>
   deleteCard: (id: string) => Promise<void>
   attachCard: (card: ReadingCard) => Promise<void>
@@ -65,6 +66,7 @@ export type PinLayerOptions = {
   onJump: (jump: Jump) => void
   onCrossBookJump?: (anchor: CardAnchor) => void
   onParallelView: (card: ReadingCard, chapterHref: string, firstBlockId: string) => void
+  onPinStateChange?: () => void
   onError: (error: unknown) => void
 }
 
@@ -208,14 +210,19 @@ export function mountPinLayer(host: HTMLElement, initialCards: readonly ReadingC
     if (card.sourceOrigin === 'zotero-readonly') {
       sessionGeometry.set(card.id, nextPin)
       sync()
+      options.onPinStateChange?.()
       return
     }
     const updated: ReadingCard = { ...card, pin: nextPin }
     cardsById.set(card.id, updated)
     sync()
+    options.onPinStateChange?.()
     void options.saveCard(cardToUpsertInput(updated, { pin: nextPin })).then(saved => {
       cardsById.set(saved.id, saved)
-      if (!signal.aborted) sync()
+      if (!signal.aborted) {
+        sync()
+        options.onPinStateChange?.()
+      }
     }, error => {
       if (!signal.aborted) options.onError(error)
     })
@@ -503,6 +510,7 @@ export function mountPinLayer(host: HTMLElement, initialCards: readonly ReadingC
           sessionGeometry.delete(current.id)
           if (activeCardId === current.id) activeCardId = undefined
           sync()
+          options.onPinStateChange?.()
           return
         }
         const pending = pendingDraftTimers.get(current.id)
@@ -716,9 +724,11 @@ export function mountPinLayer(host: HTMLElement, initialCards: readonly ReadingC
     sync()
   }
 
-  void loadAllPinned().catch(error => {
-    if (!signal.aborted) options.onError(error)
-  })
+  if (!options.disableInitialLoad) {
+    void loadAllPinned().catch(error => {
+      if (!signal.aborted) options.onError(error)
+    })
+  }
 
   signal.addEventListener('abort', () => {
     for (const id of Array.from(pendingDraftTimers.keys())) clearPendingDraft(id)
@@ -769,6 +779,7 @@ export function mountPinLayer(host: HTMLElement, initialCards: readonly ReadingC
       if (card.sourceOrigin === 'zotero-readonly') {
         sessionGeometry.set(card.id, currentPin.pinned && !currentPin.minimized ? currentPin : nextCascadedPin())
         sync()
+        options.onPinStateChange?.()
         const el = cardEls.get(card.id)
         el?.focus({ preventScroll: true })
         return
@@ -808,6 +819,39 @@ export function mountPinLayer(host: HTMLElement, initialCards: readonly ReadingC
     },
     allCards(): ReadingCard[] {
       return Array.from(cardsById.values())
+    },
+    replaceCards(cards: readonly ReadingCard[]) {
+      cardsById.clear()
+      for (const card of cards) cardsById.set(card.id, card)
+      sync()
+    },
+    isCardPinned(id: string): boolean {
+      const card = cardsById.get(id)
+      return card ? effectivePin(card).pinned : false
+    },
+    toggleCardPin(card: ReadingCard) {
+      cardsById.set(card.id, card)
+      const currentPin = effectivePin(card)
+      if (!currentPin.pinned) {
+        this.promoteOrFocus(card)
+        return
+      }
+      if (card.sourceOrigin === 'zotero-readonly') {
+        sessionGeometry.delete(card.id)
+        if (activeCardId === card.id) activeCardId = undefined
+        sync()
+        options.onPinStateChange?.()
+        return
+      }
+      const pending = pendingDraftTimers.get(card.id)
+      void Promise.resolve(pending?.flushNow()).then(() => {
+        const refreshed = cardsById.get(card.id) ?? card
+        persistPinGeometry(refreshed, { ...effectivePin(refreshed), pinned: false, minimized: false, globalPin: false })
+        if (activeCardId === card.id) {
+          activeCardId = pinnedCards().find(item => item.id !== card.id && item.sourceOrigin === 'local')?.id
+          sync()
+        }
+      })
     },
   }
 }

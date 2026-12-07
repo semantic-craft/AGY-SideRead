@@ -258,6 +258,7 @@ export type HighlightSurfaceActions = {
   chapterHref: string
   pageIndex: number
   pageLabel?: string
+  surfaceMode?: 'flow' | 'pdf-page'
   canAttach: boolean
   canMessage: boolean
   getActiveLinkTarget: () => ReadingCard | undefined
@@ -396,7 +397,9 @@ export function mountHighlights(
       }
     }
 
-    renderBeacons(beaconMap)
+    if (actions.surfaceMode !== 'pdf-page') {
+      renderBeacons(beaconMap)
+    }
 
     if (typeof CSS !== 'undefined' && 'highlights' in CSS && typeof Highlight !== 'undefined') {
       for (const color of colors) {
@@ -596,6 +599,7 @@ export function mountHighlights(
       ? `将选区追加关联到卡片：${activeTarget.title?.trim() || roleLabels[activeTarget.role]}`
       : '先在顶层钉住或选中一张可编辑卡片以追加关联'
 
+    const isPdfPage = actions.surfaceMode === 'pdf-page'
     const menu = document.createElement('div')
     menu.className = 'sel-toolbar'
     menu.setAttribute('role', 'toolbar')
@@ -603,7 +607,7 @@ export function mountHighlights(
     menu.innerHTML = `<div class="swatches">${swatches(matchedCard?.color)}</div><span class="tb-sep"></span>
       <button type="button" class="tb-btn" data-pin-excerpt title="提取为顶层悬浮摘录卡">${icon('pin', 12)}Pin 提取</button>
       <button type="button" class="tb-btn${activeTarget ? ' is-active' : ''}" data-link-card title="${html(linkTitle)}"${activeTarget ? '' : ' disabled'}>${icon('link', 12)}+关联</button>
-      <button type="button" class="tb-btn" data-fold-sel>${icon('fold', 12)}${html(foldLabel)}</button>
+      ${isPdfPage ? '' : `<button type="button" class="tb-btn" data-fold-sel>${icon('fold', 12)}${html(foldLabel)}</button>`}
       <button type="button" class="tb-btn" data-note>${icon('note', 12)}笔记</button>
       ${actions.canAttach ? `<button type="button" class="tb-btn is-primary" data-attach>${icon('clip', 12)}附到对话</button>` : ''}
       <button type="button" class="tb-btn" data-copy>${icon('copy', 12)}复制</button>`
@@ -612,7 +616,7 @@ export function mountHighlights(
     menu.onclick = event => {
       const button = event.target instanceof Element ? event.target.closest('button') : null
       if (!button || button.disabled) return
-      if (button.hasAttribute('data-note')) {
+      if (button.hasAttribute('data-note') && !isPdfPage) {
         showInlineNote({ card: matchedCard, draft })
         return
       }
@@ -625,7 +629,7 @@ export function mountHighlights(
       const color = button.dataset.color
       const task = isColor(color)
         ? () => actions.saveHighlightCard(draft, color)
-        : button.hasAttribute('data-pin-excerpt')
+        : button.hasAttribute('data-pin-excerpt') || (button.hasAttribute('data-note') && isPdfPage)
           ? () => actions.pinExcerpt(draft)
           : button.hasAttribute('data-link-card')
             ? () => actions.linkToActiveCard(anchor)
@@ -680,6 +684,7 @@ export function mountHighlights(
       event.clientX >= rect.left && event.clientX <= rect.right && event.clientY >= rect.top && event.clientY <= rect.bottom))
     if (!hit) return
     if (
+      actions.surfaceMode === 'pdf-page' ||
       hit.card.pin.pinned ||
       hit.card.sourceOrigin === 'zotero-readonly' ||
       hit.card.role !== 'highlight' ||

@@ -501,3 +501,174 @@ test('formatCardsMarkdown and cardToUpsertInput preserve multi-anchor metadata, 
   assert.equal(upsert.groupId, 'grp1')
   assert.equal(upsert.anchors?.length, 2)
 })
+
+test('PDF crop helpers normalize coordinates, format crop asset hrefs, and extract overlapping text blocks', async () => {
+  globalThis.matchMedia = () => ({ matches: false })
+  try {
+    const pdfView = await import('../src/pdf-view.ts')
+
+    assert.equal(pdfView.effectivePDFMode('page'), 'page')
+    assert.equal(pdfView.effectivePDFMode('flow'), 'flow')
+    assert.equal(pdfView.effectivePDFMode('reflow'), 'flow')
+    assert.equal(pdfView.effectivePDFMode('split'), 'page')
+    assert.equal(pdfView.effectivePDFMode(undefined), 'page')
+
+    assert.deepEqual(
+      pdfView.normalizeCropRect(0.82, 0.65, -0.1, 0.12),
+      [0, 0.12, 0.82, 0.65],
+    )
+    assert.deepEqual(
+      pdfView.normalizeCropRect(0.123456, 0.2, 0.54321, 1.4),
+      [0.1235, 0.2, 0.5432, 1],
+    )
+    assert.equal(pdfView.normalizeCropRect(0.2, 0.2, 0.21, 0.5), undefined)
+    assert.equal(pdfView.normalizeCropRect(0.2, 0.2, 0.5, 0.214), undefined)
+    assert.equal(pdfView.normalizeCropRect(Number.NaN, 0.1, 0.5, 0.5), undefined)
+
+    assert.equal(
+      pdfView.formatCropAssetHref(3, [0.125, 0.2, 0.65, 0.48]),
+      'pdf:crop:3:0.1250,0.2000,0.6500,0.4800',
+    )
+
+    const blocks = [
+      { blockId: 'b0', text: 'Header outside box', rect: [0.1, 0.04, 0.9, 0.09] },
+      { blockId: 'b1', text: 'Figure 2: Latency curve', rect: [0.15, 0.22, 0.55, 0.27] },
+      { blockId: 'b2', text: 'Axis label with 35% area overlap', rect: [0.1, 0.4, 0.5, 0.5] },
+      { blockId: 'b3', text: 'Tiny corner touch (< 30%)', rect: [0.58, 0.48, 0.9, 0.68] },
+    ]
+    const cropBox = [0.12, 0.2, 0.62, 0.435]
+    const overlap = pdfView.extractOverlappingBlocks(blocks, cropBox)
+    assert.deepEqual(overlap.blockIds, ['b1', 'b2'])
+    assert.equal(overlap.startBlockId, 'b1')
+    assert.equal(overlap.endBlockId, 'b2')
+    assert.equal(overlap.text, 'Figure 2: Latency curve\n\nAxis label with 35% area overlap')
+
+    const anchorWithText = pdfView.buildPDFCropAnchor({
+      docId: 'zotero:PDF1',
+      chapterHref: 'page:4',
+      pageIndex: 3,
+      pageLabel: '14',
+      rect: cropBox,
+      blocks,
+    })
+    assert.equal(anchorWithText.kind, 'pdf-rect')
+    assert.equal(anchorWithText.startBlockId, 'b1')
+    assert.equal(anchorWithText.endBlockId, 'b2')
+    assert.equal(anchorWithText.quote?.exact, 'Figure 2: Latency curve\n\nAxis label with 35% area overlap')
+    assert.equal(anchorWithText.cropAssetHref, 'pdf:crop:3:0.1200,0.2000,0.6200,0.4350')
+
+    const pureGraphicAnchor = pdfView.buildPDFCropAnchor({
+      docId: 'zotero:PDF1',
+      chapterHref: 'page:4',
+      pageIndex: 3,
+      pageLabel: '14',
+      rect: [0.2, 0.75, 0.8, 0.92],
+      blocks,
+    })
+    assert.equal(pureGraphicAnchor.startBlockId, undefined)
+    assert.equal(pureGraphicAnchor.quote?.exact, '')
+    assert.equal(pureGraphicAnchor.cropAssetHref, 'pdf:crop:3:0.2000,0.7500,0.8000,0.9200')
+  } finally {
+    delete globalThis.matchMedia
+  }
+})
+
+test('workbench group ordering, card reordering, dissolution, and optional empty-title outline export', async () => {
+  globalThis.matchMedia = () => ({ matches: false })
+  try {
+    const wb = await import('../src/workbench.ts')
+
+    const gUntitled = wb.createCardGroup([], 'sage')
+    assert.equal(gUntitled.title, '')
+    assert.equal(gUntitled.color, 'sage')
+    assert.equal(gUntitled.sortOrder, 0)
+
+    const gTitled = { id: 'g-methods', title: '研究方法', color: 'sky', sortOrder: 20, collapsed: false }
+    const gFirst = { id: 'g-untitled', title: '', color: 'amber', sortOrder: 5, collapsed: false }
+
+    const orderedGroups = wb.orderCardGroups([gTitled, gFirst])
+    assert.deepEqual(orderedGroups.map(g => g.id), ['g-untitled', 'g-methods'])
+
+    const movedGroups = wb.reorderCardGroups(orderedGroups, 'g-methods', -1)
+    assert.deepEqual(movedGroups.map(g => [g.id, g.sortOrder]), [
+      ['g-methods', 0],
+      ['g-untitled', 10],
+    ])
+    assert.deepEqual(wb.reorderCardGroups(movedGroups, 'g-methods', -1).map(g => g.id), ['g-methods', 'g-untitled'])
+
+    const makeCard = (id, role, groupId, sortOrder, title, quote, origin = 'local', color = 'amber') => ({
+      id,
+      docId: 'zotero:DOC1',
+      groupId,
+      sortOrder,
+      role,
+      color,
+      title,
+      bodyMarkdown: `Note for ${id}`,
+      sourceOrigin: origin,
+      pin: { pinned: false, minimized: false, globalPin: false, xRatio: 0.5, yRatio: 0.1, width: 292, height: 220 },
+      createdAt: sortOrder,
+      updatedAt: sortOrder,
+      anchors: quote
+        ? [{ id: `${id}:0`, docId: 'zotero:DOC1', chapterHref: 'page:2', kind: 'flow', startBlockId: 'b4', endBlockId: 'b5', quote: { exact: quote }, pageIndex: 1, pageLabel: '2' }]
+        : [],
+    })
+
+    const c1 = makeCard('c1', 'excerpt', 'g-untitled', 0, '', 'Untitled cluster quote A')
+    const c2 = makeCard('c2', 'highlight', 'g-untitled', 10, 'Card Two', 'Untitled cluster quote B', 'local', 'rose')
+    const c3 = makeCard('c3', 'synthesis', 'g-methods', 0, 'Method Synthesis', '')
+    const cRo = makeCard('zotero-ann:1', 'highlight', '', 0, '', 'Zotero original highlight', 'zotero-readonly', 'sky')
+
+    assert.equal(wb.matchesWorkbenchFilter(cRo, 'zotero', 'all'), true)
+    assert.equal(wb.matchesWorkbenchFilter(c1, 'zotero', 'all'), false)
+    assert.equal(wb.matchesWorkbenchFilter(c3, 'synthesis', 'amber'), true)
+    assert.equal(wb.matchesWorkbenchFilter(c2, 'highlight', 'rose'), true)
+    assert.equal(wb.matchesWorkbenchFilter(c2, 'highlight', 'sky'), false)
+
+    const stepped = wb.moveCardInWorkbench([c1, c2, c3, cRo], movedGroups, { kind: 'step', cardId: 'c2', delta: -1 })
+    assert.deepEqual(stepped.map(c => [c.id, c.groupId, c.sortOrder]), [
+      ['c2', 'g-untitled', 0],
+      ['c1', 'g-untitled', 10],
+    ])
+    assert.deepEqual(wb.moveCardInWorkbench([cRo], movedGroups, { kind: 'step', cardId: 'zotero-ann:1', delta: -1 }), [])
+
+    const placed = wb.moveCardInWorkbench([c1, c2, c3, cRo], movedGroups, {
+      kind: 'place',
+      cardId: 'c1',
+      targetGroupId: 'g-methods',
+      targetCardId: 'c3',
+      placement: 'before',
+    })
+    assert.deepEqual(placed.map(c => [c.id, c.groupId, c.sortOrder]), [
+      ['c1', 'g-methods', 0],
+      ['c3', 'g-methods', 10],
+      ['c2', 'g-untitled', 0],
+    ])
+
+    const book = {
+      kind: 'pdf',
+      docId: 'zotero:DOC1',
+      title: 'Liquid Active Reading',
+      authors: 'Tashman',
+      parentItemKey: 'ITEM9',
+      hasProgress: true,
+      progressPct: 40,
+    }
+    const outline = wb.formatWorkbenchOutlineMarkdown(book, [], movedGroups, [c1, c2, c3, cRo])
+    assert.match(outline, /# 《Liquid Active Reading》卡片提纲（4 张）/)
+    assert.match(outline, /## 研究方法/)
+    assert.match(outline, /\n---\n\n- \*\*\[摘录\]\*\*/)
+    assert.doesNotMatch(outline, /Group 1|Group 2/)
+    assert.match(outline, /## 未分组/)
+    assert.match(outline, /\*\*\[划线 · Zotero\]\*\*/)
+
+    const dissolved = wb.dissolveCardGroup(movedGroups, [c1, c2, c3, cRo], 'g-untitled')
+    assert.deepEqual(dissolved.groups.map(g => [g.id, g.sortOrder]), [['g-methods', 0]])
+    assert.deepEqual(dissolved.updatedCards.map(c => [c.id, c.groupId, c.sortOrder]), [
+      ['c1', '', 0],
+      ['c2', '', 10],
+    ])
+  } finally {
+    delete globalThis.matchMedia
+  }
+})
