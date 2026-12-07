@@ -269,6 +269,9 @@ func buildBookInfo(inst pdfium.Pdfium, ref references.FPDF_DOCUMENT) (BookInfo, 
 				}
 				pageIdx := resolveBookmarkPage(inst, ref, bm, pc.PageCount)
 				title := strings.TrimSpace(bm.Title)
+				if runes := []rune(title); len(runes) > 240 {
+					title = string(runes[:240]) + "…"
+				}
 				if title == "" {
 					if pageIdx >= 0 {
 						title = fmt.Sprintf("Page %d", pageIdx+1)

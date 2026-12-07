@@ -90,6 +90,7 @@ export function mountReader(
   const previewCache = new Map<string, { root: HTMLElement; title: string }>()
   const tempExpandedSqueezeBlocks = new Set<string>()
   const allBookCardsById = new Map<string, ReadingCard>()
+  const deletedCardIds = new Set<string>()
   let fullBookCardsLoaded = false
 
   let pendingFoldStart: { chapterHref: string; blockId: string } | undefined
@@ -273,6 +274,7 @@ export function mountReader(
   }
 
   function applyCardUpdateLocally(saved: ReadingCard) {
+    deletedCardIds.delete(saved.id)
     const wasKnown = allBookCardsById.has(saved.id)
     allBookCardsById.set(saved.id, saved)
     if (!fullBookCardsLoaded && !wasKnown && saved.docId === book.docId) {
@@ -328,7 +330,13 @@ export function mountReader(
 
   async function deleteCardMutation(id: string): Promise<void> {
     return mutate(async () => {
-      await call('delete_card', { id })
+      deletedCardIds.add(id)
+      try {
+        await call('delete_card', { id })
+      } catch (error) {
+        deletedCardIds.delete(id)
+        throw error
+      }
       allBookCardsById.delete(id)
       cardsCount = fullBookCardsLoaded ? recomputeBookCardCount() : Math.max(0, cardsCount - 1)
       chapterCards = chapterCards.filter(item => item.id !== id)
@@ -376,7 +384,7 @@ export function mountReader(
       }
       if (lifetime.aborted || chapter.chapterHref !== targetChapterHref) return
       const blockIds = blockPositions.map(el => el.dataset.blockId!).filter(Boolean)
-      const autoFolds = foldsBetweenAnchors(blockIds, card.anchors, targetChapterHref)
+      const autoFolds = foldsBetweenAnchors(blockIds, card.anchors, targetChapterHref, book.docId)
       readerState.folds = [
         ...readerState.folds.filter(fold => fold.chapterHref !== targetChapterHref),
         ...autoFolds,
@@ -402,7 +410,6 @@ export function mountReader(
     book,
     canAttach: canAttach(),
     canMessage: canMessage(),
-    disableInitialLoad: true,
     saveCard: saveCardMutation,
     deleteCard: deleteCardMutation,
     attachCard: card => setContext({ docId: card.docId, mode: 'cards', cardIds: [card.id] }),
@@ -475,8 +482,9 @@ export function mountReader(
     if (signal.aborted) return
     const merged = mergeChapterCards(loaded, legacy.highlights)
     for (const card of merged) {
+      if (deletedCardIds.has(card.id)) continue
       const existing = allBookCardsById.get(card.id)
-      if (!existing || card.updatedAt >= existing.updatedAt) {
+      if (!existing || card.updatedAt > existing.updatedAt) {
         allBookCardsById.set(card.id, card)
       }
     }
@@ -488,7 +496,7 @@ export function mountReader(
     renderReadingBar()
   }
 
-  void loadAllBookCards(lifetime).catch(error => {
+  loadingCards = loadAllBookCards(lifetime).catch(error => {
     if (!lifetime.aborted) reportError(error)
   })
 
@@ -552,7 +560,7 @@ export function mountReader(
     const anchored = new Set<string>()
     for (const card of chapterCards) {
       for (const anchor of card.anchors) {
-        if (anchor.chapterHref !== chapter.chapterHref) continue
+        if ((anchor.docId || card.docId) !== book.docId || anchor.chapterHref !== chapter.chapterHref) continue
         if (anchor.startBlockId) {
           for (const id of blocksBetween(blockIds, anchor.startBlockId, anchor.endBlockId || anchor.startBlockId)) {
             anchored.add(id)
@@ -952,6 +960,7 @@ export function mountReader(
       const data = await call('list_cards', {
         docId: book.docId,
         chapterHref: rendered.chapterHref,
+        includeGlobalPinned: true,
         offset,
       }, signal)
       if (signal.aborted) return
@@ -960,8 +969,16 @@ export function mountReader(
       if (!data.hasMore || data.cards.length === 0) break
     }
     if (!signal.aborted && chapter === rendered) {
-      chapterCards = mergeChapterCards(rendered.cards, rendered.highlights)
-      for (const card of chapterCards) allBookCardsById.set(card.id, card)
+      const merged = mergeChapterCards(rendered.cards, rendered.highlights)
+        .filter(card => !deletedCardIds.has(card.id))
+      for (const card of merged) {
+        const existing = allBookCardsById.get(card.id)
+        if (!existing || card.updatedAt > existing.updatedAt) {
+          allBookCardsById.set(card.id, card)
+        }
+      }
+      chapterCards = merged.map(card => allBookCardsById.get(card.id) ?? card)
+      rendered.cards = chapterCards
       refreshAllCardSurfaces()
     }
   }
@@ -974,13 +991,15 @@ export function mountReader(
     const signal = chapterLifetime.signal
     const rendered = chapter
     rendered.highlights ??= []
-    chapterCards = mergeChapterCards(rendered.cards, rendered.highlights)
-    for (const card of chapterCards) {
+    const mergedChapterCards = mergeChapterCards(rendered.cards, rendered.highlights)
+      .filter(card => !deletedCardIds.has(card.id))
+    for (const card of mergedChapterCards) {
       const prevKnown = allBookCardsById.get(card.id)
-      if (!prevKnown || card.updatedAt >= prevKnown.updatedAt) {
+      if (!prevKnown || card.updatedAt > prevKnown.updatedAt) {
         allBookCardsById.set(card.id, card)
       }
     }
+    chapterCards = mergedChapterCards.map(card => allBookCardsById.get(card.id) ?? card)
 
     tempExpandedSqueezeBlocks.clear()
     if (pendingFoldStart && pendingFoldStart.chapterHref !== rendered.chapterHref) {
@@ -1045,6 +1064,7 @@ export function mountReader(
           if (!active) throw new Error('请先在顶层钉住或激活一张可编辑卡片')
           const duplicate = active.anchors.some(existing =>
             existing.kind === 'pdf-rect' &&
+            (existing.docId || active.docId) === (anchor.docId || book.docId) &&
             existing.chapterHref === anchor.chapterHref &&
             existing.cropAssetHref === anchor.cropAssetHref,
           )
@@ -1085,7 +1105,7 @@ export function mountReader(
       const kickerBadge = book.kind === 'markdown'
         ? '<span class="tag is-accent">Markdown</span>'
         : book.kind === 'pdf'
-          ? `<span class="tag is-pdf">PDF</span><span>第 ${html(chapter.pdfPage?.pageLabel || String(chapter.spineIndex + 1))} / ${chapter.spineCount} 页</span><span>·</span>`
+          ? `<span class="tag is-pdf">PDF</span><span class="pdf-page-count">第 ${html(chapter.pdfPage?.pageLabel || String(chapter.spineIndex + 1))} / ${chapter.spineCount} 页</span><span>·</span>`
           : `<span>第 ${chapter.spineIndex + 1} / ${chapter.spineCount} 章</span><span>·</span>`
       prose.innerHTML = `<div class="ch-kicker">
         ${kickerBadge}
@@ -1169,6 +1189,7 @@ export function mountReader(
         if (!active) throw new Error('请先在顶层选中一张可编辑卡片')
         const duplicate = active.anchors.some(existing =>
           existing.kind === 'flow' &&
+          (existing.docId || active.docId) === (anchor.docId || book.docId) &&
           existing.chapterHref === anchor.chapterHref &&
           existing.startBlockId === anchor.startBlockId &&
           (existing.endBlockId ?? existing.startBlockId) === (anchor.endBlockId ?? anchor.startBlockId) &&
@@ -1204,9 +1225,10 @@ export function mountReader(
     }, signal)
 
     if (rendered.cardsTruncated) {
-      loadingCards = loadTruncatedChapterCards(rendered, signal).catch(error => {
+      const truncatedLoad = loadTruncatedChapterCards(rendered, signal).catch(error => {
         if (!signal.aborted) reportError(error)
       })
+      loadingCards = Promise.all([loadingCards, truncatedLoad]).then(() => {})
     }
 
     if (!pageMode) applyFolds()

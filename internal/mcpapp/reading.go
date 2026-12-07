@@ -116,7 +116,7 @@ func (a *App) getChapter(ctx context.Context, in ChapterInput) (epub.ChapterCont
 	if err != nil {
 		return chapter, err
 	}
-	if err := a.inlineAnnotations(ctx, book, &chapter, chapter); err != nil {
+	if err := a.inlineAnnotations(ctx, &chapter, chapter); err != nil {
 		return chapter, err
 	}
 	return chapter, a.indexChapter(ctx, book, stamp, chapter, blocks)

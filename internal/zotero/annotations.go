@@ -39,9 +39,9 @@ func MapAnnotationColor(raw string) string {
 }
 
 type zoteroPosition struct {
-	PageIndex int          `json:"pageIndex"`
-	Rects     [][]float64  `json:"rects"`
-	Paths     [][][]float64 `json:"paths"`
+	PageIndex int             `json:"pageIndex"`
+	Rects     [][]float64     `json:"rects"`
+	Paths     json.RawMessage `json:"paths"`
 }
 
 func parsePosition(raw string) (int, [][4]float64) {
@@ -70,26 +70,49 @@ func parsePosition(raw string) (int, [][4]float64) {
 		}
 	}
 	if len(rects) == 0 && len(pos.Paths) > 0 {
-		minX, minY := math.Inf(1), math.Inf(1)
-		maxX, maxY := math.Inf(-1), math.Inf(-1)
-		hasPoint := false
-		for _, stroke := range pos.Paths {
-			for i := 0; i+1 < len(stroke); i += 2 {
-				for _, pt := range stroke {
-					if len(pt) >= 2 && !math.IsNaN(pt[0]) && !math.IsNaN(pt[1]) && !math.IsInf(pt[0], 0) && !math.IsInf(pt[1], 0) {
-						minX, maxX = min(minX, pt[0]), max(maxX, pt[0])
-						minY, maxY = min(minY, pt[1]), max(maxY, pt[1])
-						hasPoint = true
-					}
-				}
-				break
-			}
-		}
-		if hasPoint && maxX >= minX && maxY >= minY {
-			rects = append(rects, [4]float64{minX, minY, maxX, maxY})
+		if bounds, ok := parsePathsBounds(pos.Paths); ok {
+			rects = append(rects, bounds)
 		}
 	}
 	return pageIndex, rects
+}
+
+func parsePathsBounds(raw json.RawMessage) ([4]float64, bool) {
+	minX, minY := math.Inf(1), math.Inf(1)
+	maxX, maxY := math.Inf(-1), math.Inf(-1)
+	hasPoint := false
+	addPoint := func(x, y float64) {
+		if math.IsNaN(x) || math.IsNaN(y) || math.IsInf(x, 0) || math.IsInf(y, 0) {
+			return
+		}
+		minX, maxX = min(minX, x), max(maxX, x)
+		minY, maxY = min(minY, y), max(maxY, y)
+		hasPoint = true
+	}
+
+	var paths2D [][]float64
+	if err := json.Unmarshal(raw, &paths2D); err == nil {
+		for _, stroke := range paths2D {
+			for j := 0; j+1 < len(stroke); j += 2 {
+				addPoint(stroke[j], stroke[j+1])
+			}
+		}
+	} else {
+		var paths3D [][][]float64
+		if err := json.Unmarshal(raw, &paths3D); err == nil {
+			for _, stroke := range paths3D {
+				for _, pt := range stroke {
+					if len(pt) >= 2 {
+						addPoint(pt[0], pt[1])
+					}
+				}
+			}
+		}
+	}
+	if !hasPoint || maxX < minX || maxY < minY {
+		return [4]float64{}, false
+	}
+	return [4]float64{minX, minY, maxX, maxY}, true
 }
 
 const annotationsQuery = `

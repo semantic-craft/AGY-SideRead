@@ -19,7 +19,7 @@ import (
 const (
 	scannedEmptyNote = "(扫描页或无文本层，请在原版页视图查看或框选摘录)"
 	maxBlockRunes    = 900
-	maxPageHTMLBytes = 512 << 10
+	maxPageHTMLBytes = 380 << 10
 )
 
 type pdfRun struct {
@@ -47,7 +47,11 @@ func extractPageContent(inst pdfium.Pdfium, doc references.FPDF_DOCUMENT, meta P
 	runs := collectRuns(structured)
 	lines := coalesceLines(runs)
 	paras := coalesceParagraphs(lines)
+	flowHTML, layout, blocks := buildPageContent(paras, meta)
+	return flowHTML, layout, blocks, nil
+}
 
+func buildPageContent(paras []pdfRun, meta PageMeta) (string, *epub.PDFPageLayout, []epub.BlockText) {
 	layout := &epub.PDFPageLayout{
 		PageIndex: meta.Index,
 		PageLabel: meta.PageLabel,
@@ -59,18 +63,37 @@ func extractPageContent(inst pdfium.Pdfium, doc references.FPDF_DOCUMENT, meta P
 
 	if len(paras) == 0 {
 		emptyHTML := `<article class="pdf-flow"><p class="pdf-empty-note" data-block-id="b0">` + html.EscapeString(scannedEmptyNote) + `</p></article>`
-		return emptyHTML, layout, []epub.BlockText{}, nil
+		return emptyHTML, layout, []epub.BlockText{}
 	}
 
 	var b strings.Builder
 	b.WriteString(`<article class="pdf-flow">`)
 	blocks := make([]epub.BlockText, 0, len(paras))
+	totalBlocksJSONBytes := 0
 	for i, p := range paras {
 		id := fmt.Sprintf("b%d", i)
-		escaped := html.EscapeString(p.text)
-		if b.Len()+len(escaped)+64 > maxPageHTMLBytes {
+		text := p.text
+		escaped := html.EscapeString(text)
+		htmlBytes := len(escaped) + 56
+		blockJSONBytes := max(len(text), len(escaped)) + 96
+		if i == 0 && b.Len()+htmlBytes+blockJSONBytes > maxPageHTMLBytes {
+			runes := []rune(text)
+			limit := min(len(runes), 96000)
+			for limit > 0 {
+				text = string(runes[:limit]) + "…"
+				escaped = html.EscapeString(text)
+				htmlBytes = len(escaped) + 56
+				blockJSONBytes = max(len(text), len(escaped)) + 96
+				if b.Len()+htmlBytes+blockJSONBytes <= maxPageHTMLBytes {
+					break
+				}
+				limit /= 2
+			}
+		}
+		if b.Len()+htmlBytes+totalBlocksJSONBytes+blockJSONBytes > maxPageHTMLBytes {
 			break
 		}
+		totalBlocksJSONBytes += blockJSONBytes
 		b.WriteString(`<p data-block-id="`)
 		b.WriteString(id)
 		b.WriteString(`">`)
@@ -80,16 +103,16 @@ func extractPageContent(inst pdfium.Pdfium, doc references.FPDF_DOCUMENT, meta P
 		rect := normalizePDFRect(p.left, p.top, p.right, p.bottom, meta.WidthPt, meta.HeightPt)
 		layout.Blocks = append(layout.Blocks, epub.PDFTextBlock{
 			BlockID: id,
-			Text:    p.text,
+			Text:    text,
 			Rect:    rect,
 		})
 		blocks = append(blocks, epub.BlockText{
 			BlockID: id,
-			Text:    p.text,
+			Text:    text,
 		})
 	}
 	b.WriteString(`</article>`)
-	return b.String(), layout, blocks, nil
+	return b.String(), layout, blocks
 }
 
 func collectRuns(s *responses.GetPageTextStructured) []pdfRun {
@@ -179,12 +202,35 @@ func validBox(p responses.CharPosition) bool {
 }
 
 func cleanRunText(raw string) string {
+	runes := []rune(raw)
 	var b strings.Builder
 	b.Grow(len(raw))
+	var lastRune rune
 	lastSpace := false
-	for _, r := range raw {
+	for i := 0; i < len(runes); i++ {
+		r := runes[i]
 		if r == 0 || r == '\uFFFE' || r == '\uFFFF' {
 			continue
+		}
+		if r == '\u00AD' {
+			for i+1 < len(runes) && unicode.IsSpace(runes[i+1]) {
+				i++
+			}
+			continue
+		}
+		if r == '-' && !lastSpace && unicode.IsLetter(lastRune) {
+			j := i + 1
+			hasNewline := false
+			for j < len(runes) && unicode.IsSpace(runes[j]) {
+				if runes[j] == '\r' || runes[j] == '\n' {
+					hasNewline = true
+				}
+				j++
+			}
+			if hasNewline && j < len(runes) && unicode.IsLower(runes[j]) {
+				i = j - 1
+				continue
+			}
 		}
 		if unicode.IsSpace(r) {
 			if !lastSpace {
@@ -197,6 +243,7 @@ func cleanRunText(raw string) string {
 			continue
 		}
 		b.WriteRune(r)
+		lastRune = r
 		lastSpace = false
 	}
 	return strings.TrimSpace(b.String())

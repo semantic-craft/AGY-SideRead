@@ -672,3 +672,295 @@ test('workbench group ordering, card reordering, dissolution, and optional empty
     delete globalThis.matchMedia
   }
 })
+
+test('resolveFlowQuoteSpan resolves cross-block quotes captured across folded intermediate blocks', () => {
+  const blocks = [
+    { blockId: 'b0', text: 'Opening context: start of folded selection.' },
+    { blockId: 'b1', text: 'Hidden intermediate paragraph omitted while folded.' },
+    { blockId: 'b2', text: 'Visible bridge paragraph included in selection.' },
+    { blockId: 'b3', text: 'Another folded paragraph omitted.' },
+    { blockId: 'b4', text: 'End of folded selection. Trailing remarks.' },
+  ]
+
+  const startB0 = blocks[0].text.indexOf('start of folded')
+  const endB2 = blocks[2].text.indexOf(' included')
+  const quoteAcrossOneFold = highlights.buildCrossBlockQuote([blocks[0], blocks[2]], startB0, endB2)
+  assert.deepEqual(highlights.resolveFlowQuoteSpan(blocks.slice(0, 3), 'b0', 'b2', quoteAcrossOneFold), [
+    { blockId: 'b0', start: startB0, end: blocks[0].text.length },
+    { blockId: 'b2', start: 0, end: endB2 },
+  ])
+
+  const endB4 = blocks[4].text.indexOf(' Trailing')
+  const quoteWithBridgeAndFolds = highlights.buildCrossBlockQuote([blocks[0], blocks[2], blocks[4]], startB0, endB4)
+  assert.deepEqual(highlights.resolveFlowQuoteSpan(blocks, 'b0', 'b4', quoteWithBridgeAndFolds), [
+    { blockId: 'b0', start: startB0, end: blocks[0].text.length },
+    { blockId: 'b2', start: 0, end: blocks[2].text.length },
+    { blockId: 'b4', start: 0, end: endB4 },
+  ])
+
+  assert.equal(
+    highlights.resolveFlowQuoteSpan(blocks.slice(0, 3), 'b0', 'b2', { exact: 'wrong start\n\nwrong end' }),
+    undefined,
+  )
+})
+
+test('mountHighlights and mountPDFPageStage isolate cross-book anchors and preserve nowrap PDF page count', async () => {
+  class FakeText {
+    constructor(data) {
+      this.data = data
+      this.length = data.length
+      this.parentElement = { closest: () => null }
+    }
+  }
+  class FakeRange {
+    setStart(node, offset) { this.startContainer = node; this.startOffset = offset }
+    setEnd(node, offset) { this.endContainer = node; this.endOffset = offset }
+    getClientRects() { return [] }
+  }
+  class FakeHighlight {
+    ranges = []
+    add(range) { this.ranges.push(range) }
+  }
+
+  const makeBlock = (id, text) => {
+    const textNode = new FakeText(text)
+    const rails = []
+    return {
+      dataset: { blockId: id },
+      textNode,
+      rails,
+      append(rail) {
+        rail.remove = () => {
+          const idx = rails.indexOf(rail)
+          if (idx >= 0) rails.splice(idx, 1)
+        }
+        rails.push(rail)
+      },
+    }
+  }
+
+  const b0 = makeBlock('b0', 'Shared opening sentence in both Markdown files.')
+  const b1 = makeBlock('b1', 'Second paragraph.')
+  const blockList = [b0, b1]
+
+  const prose = {
+    querySelectorAll(sel) {
+      if (sel === '[data-block-id]') return blockList
+      if (sel === '.card-beacon-rail') return blockList.flatMap(b => [...b.rails])
+      return []
+    },
+    querySelector(sel) {
+      const m = sel.match(/^\[data-block-id="(.+)"\]$/)
+      return m ? blockList.find(b => b.dataset.blockId === m[1]) ?? null : null
+    },
+    addEventListener() {},
+  }
+  const viewport = {
+    addEventListener() {},
+    append(child) { this.lastChild = child },
+    classList: { add() {}, remove() {}, toggle() {} },
+  }
+  const view = { append() {}, getBoundingClientRect: () => ({ left: 0, top: 0, width: 430, bottom: 800 }) }
+  const highlightMap = new Map()
+
+  const createMockElement = () => {
+    const el = {
+      className: '',
+      contentEditable: '',
+      innerHTML: '',
+      hidden: false,
+      style: {},
+      dataset: {},
+      classList: { add() {}, remove() {}, toggle() {} },
+      setAttribute() {},
+      addEventListener() {},
+      remove() {},
+      replaceChildren() { this.innerHTML = '' },
+      append() {},
+      querySelector(sel) {
+        if (sel === '.pdf-rect-layer') return this._rectLayer ??= createMockElement()
+        if (sel === '.pdf-text-layer') return this._textLayer ??= createMockElement()
+        if (sel === '.pdf-crop-layer') return this._cropLayer ??= createMockElement()
+        if (sel === '.pdf-zoom-group') return this._zoomGroup ??= createMockElement()
+        if (sel === '.pdf-stage') return this._stage ??= createMockElement()
+        if (sel === '[data-pdf-loading]') return this._loading ??= createMockElement()
+        if (sel === '.pdf-page-img') return this._img ??= createMockElement()
+        return null
+      },
+      querySelectorAll() { return [] },
+    }
+    return el
+  }
+
+  globalThis.matchMedia = () => ({ matches: false })
+  globalThis.Text = FakeText
+  globalThis.Range = FakeRange
+  globalThis.Highlight = FakeHighlight
+  globalThis.NodeFilter = { SHOW_TEXT: 4 }
+  globalThis.CSS = { escape: s => s, highlights: highlightMap }
+  globalThis.IntersectionObserver = class { observe() {} unobserve() {} disconnect() {} }
+  globalThis.document = {
+    addEventListener() {},
+    createElement: () => createMockElement(),
+    createTreeWalker(block) {
+      let yielded = false
+      return {
+        nextNode() {
+          if (yielded) return null
+          yielded = true
+          return block.textNode
+        },
+      }
+    },
+  }
+
+  try {
+    const basePin = { pinned: true, minimized: false, globalPin: true, xRatio: 0.5, yRatio: 0.1, width: 292, height: 220 }
+    const foreignCard = {
+      id: 'card-docA',
+      docId: 'md:docA',
+      sortOrder: 0,
+      role: 'excerpt',
+      color: 'amber',
+      title: 'Global pinned from docA',
+      bodyMarkdown: 'Should never paint on docB',
+      sourceOrigin: 'local',
+      pin: basePin,
+      createdAt: 1,
+      updatedAt: 1,
+      anchors: [{
+        id: 'a-docA',
+        docId: 'md:docA',
+        chapterHref: 'document.md',
+        kind: 'flow',
+        startBlockId: 'b0',
+        endBlockId: 'b0',
+        quote: { exact: 'Shared opening sentence' },
+        pageIndex: 0,
+      }],
+    }
+    const crossAnchorCard = {
+      ...foreignCard,
+      id: 'card-mixed',
+      docId: 'md:docB',
+      anchors: [{ ...foreignCard.anchors[0], id: 'a-foreign-on-local-card', docId: 'md:docA' }],
+    }
+
+    const controller = new AbortController()
+    const surface = highlights.mountHighlights(prose, viewport, view, [foreignCard, crossAnchorCard], {
+      docId: 'md:docB',
+      chapterHref: 'document.md',
+      pageIndex: 0,
+      canAttach: false,
+      canMessage: false,
+      getActiveLinkTarget: () => undefined,
+      getPendingFoldStart: () => undefined,
+      saveHighlightCard: async () => foreignCard,
+      updateCardColorOrNote: async () => foreignCard,
+      pinExcerpt: async () => foreignCard,
+      linkToActiveCard: async () => foreignCard,
+      foldSelection: () => {},
+      removeCard: async () => {},
+      focusOrPromoteCard: () => {},
+      attachSelection: async () => {},
+      askSelection: async () => {},
+      copySelection: async () => {},
+      onError: () => {},
+    }, controller.signal)
+
+    assert.equal(b0.rails.length, 0)
+    assert.equal(highlightMap.get('sr-hl-amber').ranges.length, 0)
+
+    const localCard = {
+      ...foreignCard,
+      id: 'card-docB',
+      docId: 'md:docB',
+      anchors: [{ ...foreignCard.anchors[0], id: 'a-docB', docId: 'md:docB' }],
+    }
+    surface.draw([foreignCard, localCard])
+    assert.equal(b0.rails.length, 1)
+    assert.match(b0.rails[0].innerHTML, /data-beacon-card="card-docB"/)
+    assert.equal(highlightMap.get('sr-hl-amber').ranges.length, 1)
+    controller.abort()
+
+    const { mountPDFPageStage } = await import('../src/pdf-view.ts')
+    const pdfAbort = new AbortController()
+    const foreignRectCard = {
+      ...foreignCard,
+      id: 'pdf-foreign',
+      docId: 'pdf:A',
+      anchors: [{
+        id: 'pa-foreign',
+        docId: 'pdf:A',
+        chapterHref: 'page:1',
+        kind: 'pdf-rect',
+        quote: { exact: '' },
+        pageIndex: 0,
+        rects: [[0.1, 0.1, 0.5, 0.3]],
+      }],
+    }
+    const otherPageRectCard = {
+      ...foreignCard,
+      id: 'pdf-page2',
+      docId: 'pdf:B',
+      anchors: [{
+        id: 'pa-page2',
+        docId: 'pdf:B',
+        chapterHref: 'page:2',
+        kind: 'pdf-rect',
+        quote: { exact: '' },
+        pageIndex: 0,
+        rects: [[0.2, 0.2, 0.6, 0.4]],
+      }],
+    }
+    const localRectCard = {
+      ...foreignCard,
+      id: 'pdf-local',
+      docId: 'pdf:B',
+      anchors: [{
+        id: 'pa-local',
+        docId: 'pdf:B',
+        chapterHref: 'page:1',
+        kind: 'pdf-rect',
+        quote: { exact: '' },
+        pageIndex: 0,
+        rects: [[0.15, 0.2, 0.45, 0.35]],
+      }],
+    }
+    const stage = mountPDFPageStage({
+      viewport,
+      book: { docId: 'pdf:B', kind: 'pdf', title: 'Doc B', hasProgress: false, progressPct: 0 },
+      chapter: { docId: 'pdf:B', chapterHref: 'page:1', spineIndex: 0, spineCount: 12, title: 'Page 1', html: '', highlights: [] },
+      pdfPage: { pageIndex: 0, pageLabel: '1', widthPt: 612, heightPt: 792, assetHref: 'pdf:page:0', blocks: [] },
+      initialCards: [foreignRectCard, otherPageRectCard],
+      initialZoom: 'fit',
+      initialCropMode: false,
+      sourceLabel: '/tmp/docB.pdf',
+      getActiveLinkTarget: () => undefined,
+      onZoomChange: () => {},
+      onCropModeChange: () => {},
+      onFocusCard: () => {},
+      onPinCropCard: async () => {},
+      onLinkCropToActive: async () => {},
+      onSaveCropToWorkbench: async () => {},
+      onError: () => {},
+      signal: pdfAbort.signal,
+    })
+    assert.match(viewport.lastChild.innerHTML, /<span class="pdf-page-count">第 1 \/ 12 页<\/span>/)
+    assert.equal(viewport.lastChild._rectLayer.innerHTML, '')
+
+    stage.setCards([foreignRectCard, otherPageRectCard, localRectCard])
+    assert.match(viewport.lastChild._rectLayer.innerHTML, /data-rect-hit="0"/)
+    assert.doesNotMatch(viewport.lastChild._rectLayer.innerHTML, /data-rect-hit="1"/)
+    pdfAbort.abort()
+  } finally {
+    delete globalThis.document
+    delete globalThis.IntersectionObserver
+    delete globalThis.CSS
+    delete globalThis.NodeFilter
+    delete globalThis.Highlight
+    delete globalThis.Range
+    delete globalThis.Text
+    delete globalThis.matchMedia
+  }
+})

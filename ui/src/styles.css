@@ -1908,6 +1908,17 @@ button:focus-visible, select:focus-visible, textarea:focus-visible, .prose a:foc
   gap: 6px;
   min-width: 0;
 }
+.pdf-page-count {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.pdf-stage-kicker .chapter-source {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .pdf-stage-canvas {
   display: flex;
   justify-content: center;

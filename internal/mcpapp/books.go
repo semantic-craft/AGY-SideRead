@@ -505,7 +505,7 @@ func (a *App) openBook(ctx context.Context, in OpenBookInput) (OpenBookOutput, e
 	if err != nil {
 		return out, err
 	}
-	if err := a.inlineAnnotations(ctx, book, &out.InitialChapter, out); err != nil {
+	if err := a.inlineAnnotations(ctx, &out.InitialChapter, out); err != nil {
 		return out, err
 	}
 	if err := a.indexChapter(ctx, book, stamp, out.InitialChapter, blocks); err != nil {

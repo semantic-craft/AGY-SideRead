@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"image"
 	_ "image/jpeg"
@@ -11,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"agy-sideread/internal/epub"
 )
 
 func buildTestPDF(t *testing.T) []byte {
@@ -161,5 +164,72 @@ func TestPDFPipelineStructuredTextBookmarksAndAssets(t *testing.T) {
 	}
 	if _, _, err := c.Asset(ctx, resolved, "pdf:crop:0:0.8,0.2,0.4,0.5"); err == nil {
 		t.Fatal("accepted inverted crop coordinates")
+	}
+}
+
+func TestCleanRunTextDehyphenation(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{in: "meta-\r\nphors", want: "metaphors"},
+		{in: "bi\u00AD\nmanual", want: "bimanual"},
+		{in: "meta\u00AD\r\n  phors", want: "metaphors"},
+		{in: "ar-\n ranging", want: "arranging"},
+		{in: "pen-plus-touch", want: "pen-plus-touch"},
+		{in: "self-\r\nGovernment", want: "self- Government"},
+		{in: "a - \n b", want: "a - b"},
+	}
+	for _, tc := range cases {
+		if got := cleanRunText(tc.in); got != tc.want {
+			t.Errorf("cleanRunText(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestBuildPageContentCombinedPayloadCap(t *testing.T) {
+	meta := PageMeta{Index: 0, Href: "page:1", PageLabel: "1", Title: "Dense Page", WidthPt: 612, HeightPt: 792}
+	chunk := strings.Repeat("Dense technical prose with <escaped> & \"quoted\" tokens. ", 14)
+	paras := make([]pdfRun, 2200)
+	for i := range paras {
+		paras[i] = pdfRun{text: chunk, left: 36, right: 576, bottom: 100, top: 112}
+	}
+
+	flowHTML, layout, blocks := buildPageContent(paras, meta)
+	if len(blocks) == 0 || len(blocks) >= len(paras) {
+		t.Fatalf("expected partial block truncation on dense page, got %d / %d blocks", len(blocks), len(paras))
+	}
+	blocksJSON, err := json.Marshal(layout.Blocks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(flowHTML)+len(blocksJSON) > maxPageHTMLBytes {
+		t.Fatalf("combined HTML (%d) + blocks JSON (%d) = %d exceeds %d", len(flowHTML), len(blocksJSON), len(flowHTML)+len(blocksJSON), maxPageHTMLBytes)
+	}
+	chapterJSON, err := json.Marshal(epub.ChapterContent{
+		DocID:       "pdf:dense",
+		ChapterHref: "page:1",
+		SpineIndex:  0,
+		SpineCount:  1,
+		Title:       meta.Title,
+		HTML:        flowHTML,
+		PDFPage:     layout,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const maxMCPPayload = (1 << 20) - 1024
+	if len(chapterJSON) > maxMCPPayload/2 {
+		t.Fatalf("marshaled dense ChapterContent (%d bytes) leaves insufficient headroom under %d", len(chapterJSON), maxMCPPayload)
+	}
+
+	giant := []pdfRun{{text: strings.Repeat("monolith ", 80000), left: 36, right: 576, bottom: 100, top: 700}}
+	giantHTML, giantLayout, giantBlocks := buildPageContent(giant, meta)
+	if len(giantBlocks) != 1 || len(giantLayout.Blocks) != 1 {
+		t.Fatalf("expected truncated single block for monolith run, got %d", len(giantBlocks))
+	}
+	giantChapterJSON, err := json.Marshal(epub.ChapterContent{HTML: giantHTML, PDFPage: giantLayout})
+	if err != nil || len(giantChapterJSON) > maxMCPPayload/2 {
+		t.Fatalf("monolith ChapterContent bytes=%d err=%v", len(giantChapterJSON), err)
 	}
 }

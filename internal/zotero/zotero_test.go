@@ -191,6 +191,28 @@ func TestPDFCatalogEditionsAndAnnotations(t *testing.T) {
 	}
 }
 
+func TestParsePositionInkPaths2DAnd3D(t *testing.T) {
+	page2D, rects2D := parsePosition(`{"pageIndex":2,"paths":[[10,20,40,60]]}`)
+	if page2D != 2 || !slices.Equal(rects2D, [][4]float64{{10, 20, 40, 60}}) {
+		t.Fatalf("2D paths: page=%d rects=%+v", page2D, rects2D)
+	}
+
+	pageMulti2D, rectsMulti2D := parsePosition(`{"pageIndex":1,"paths":[[30,40,10,80],[5,25,35,50]]}`)
+	if pageMulti2D != 1 || !slices.Equal(rectsMulti2D, [][4]float64{{5, 25, 35, 80}}) {
+		t.Fatalf("multi-stroke 2D paths: page=%d rects=%+v", pageMulti2D, rectsMulti2D)
+	}
+
+	page3D, rects3D := parsePosition(`{"pageIndex":5,"paths":[[[15,25]]]}`)
+	if page3D != 5 || !slices.Equal(rects3D, [][4]float64{{15, 25, 15, 25}}) {
+		t.Fatalf("1-point 3D paths: page=%d rects=%+v", page3D, rects3D)
+	}
+
+	pageFallback, rectsFallback := parsePosition(`{"pageIndex":6,"rects":[[1,2,3,4]],"paths":"unexpected-shape"}`)
+	if pageFallback != 6 || !slices.Equal(rectsFallback, [][4]float64{{1, 2, 3, 4}}) {
+		t.Fatalf("unexpected paths shape broke position unmarshal: page=%d rects=%+v", pageFallback, rectsFallback)
+	}
+}
+
 func sourceTimes(t *testing.T, file string) [3]int64 {
 	t.Helper()
 	var result [3]int64

@@ -552,13 +552,14 @@ export function foldsBetweenAnchors(
   blockIds: readonly string[],
   anchors: readonly CardAnchor[],
   chapterHref: string,
+  docId?: string,
 ): CollapseRange[] {
   const indexById = new Map<string, number>()
   for (let idx = 0; idx < blockIds.length; idx++) indexById.set(blockIds[idx], idx)
 
   const spans: [number, number][] = []
   for (const anchor of anchors) {
-    if (anchor.chapterHref !== chapterHref || !anchor.startBlockId) continue
+    if ((docId && anchor.docId && anchor.docId !== docId) || anchor.chapterHref !== chapterHref || !anchor.startBlockId) continue
     const s = indexById.get(anchor.startBlockId)
     const e = indexById.get(anchor.endBlockId || anchor.startBlockId)
     if (s === undefined || e === undefined) continue

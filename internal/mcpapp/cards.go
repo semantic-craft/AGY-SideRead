@@ -402,7 +402,7 @@ func convertZoteroPDFRect(r [4]float64, widthPt, heightPt float64) [4]float64 {
 	}
 }
 
-func (a *App) inlineAnnotations(ctx context.Context, book zotero.BookItem, chapter *epub.ChapterContent, base any) error {
+func (a *App) inlineAnnotations(ctx context.Context, chapter *epub.ChapterContent, base any) error {
 	highlights, err := a.store.Highlights(ctx, chapter.DocID, chapter.ChapterHref)
 	if err != nil {
 		return err

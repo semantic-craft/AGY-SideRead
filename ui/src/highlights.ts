@@ -175,6 +175,27 @@ export function resolveFlowQuoteSpan(
     }
     if (result.length > 0) return result
   }
+
+  if (hi > lo && quote.exact.includes('\n\n')) {
+    const parts = quote.exact.split('\n\n')
+    const firstPart = parts[0]
+    const lastPart = parts[parts.length - 1]
+    const firstBlock = span[0]
+    const lastBlock = span[span.length - 1]
+    if (firstPart && lastPart && firstBlock.text.endsWith(firstPart) && lastBlock.text.startsWith(lastPart)) {
+      const middleTexts = new Set(parts.slice(1, -1))
+      const result: BlockCharSpan[] = [
+        { blockId: firstBlock.blockId, start: firstBlock.text.length - firstPart.length, end: firstBlock.text.length },
+      ]
+      for (const mid of span.slice(1, -1)) {
+        if (mid.text && middleTexts.has(mid.text)) {
+          result.push({ blockId: mid.blockId, start: 0, end: mid.text.length })
+        }
+      }
+      result.push({ blockId: lastBlock.blockId, start: 0, end: lastPart.length })
+      return result
+    }
+  }
   return undefined
 }
 
@@ -310,6 +331,10 @@ export function mountHighlights(
     noteCardId = undefined
   }
 
+  function matchesSurface(card: ReadingCard, anchor: CardAnchor): boolean {
+    return (anchor.docId || card.docId) === actions.docId && anchor.chapterHref === actions.chapterHref
+  }
+
   function renderBeacons(beaconMap: Map<string, ReadingCard[]>) {
     for (const old of prose.querySelectorAll('.card-beacon-rail')) old.remove()
     for (const [blockId, cards] of beaconMap) {
@@ -364,7 +389,7 @@ export function mountHighlights(
 
     for (const card of currentCards) {
       for (const anchor of card.anchors) {
-        if (anchor.chapterHref !== actions.chapterHref) continue
+        if (!matchesSurface(card, anchor)) continue
         if (anchor.kind === 'flow') {
           const charSpans = resolveFlowQuoteSpan(slices, anchor.startBlockId, anchor.endBlockId, anchor.quote)
           if (charSpans?.length) {
@@ -416,7 +441,7 @@ export function mountHighlights(
     clearToolbar()
     getSelection()?.removeAllRanges()
     const existingCard = target.card
-    const primaryAnchor = existingCard?.anchors.find(a => a.chapterHref === actions.chapterHref) ?? target.draft?.anchor
+    const primaryAnchor = existingCard?.anchors.find(a => matchesSurface(existingCard, a)) ?? target.draft?.anchor
     const blockId = primaryAnchor?.startBlockId
     if (!blockId) return
     const block = blockAt(prose, blockId)
@@ -581,7 +606,7 @@ export function mountHighlights(
       card.sourceOrigin === 'local' &&
       card.anchors.length === 1 &&
       card.anchors[0].kind === 'flow' &&
-      card.anchors[0].chapterHref === actions.chapterHref &&
+      matchesSurface(card, card.anchors[0]) &&
       card.anchors[0].startBlockId === startBlockId &&
       (card.anchors[0].endBlockId ?? card.anchors[0].startBlockId) === endBlockId &&
       card.anchors[0].quote.exact === quote.exact,

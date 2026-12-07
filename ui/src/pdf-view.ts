@@ -188,7 +188,7 @@ export function mountPDFPageStage(options: PDFStageOptions) {
   wrap.innerHTML = `<div class="pdf-stage-bar">
       <div class="ch-kicker pdf-stage-kicker">
         <span class="tag is-pdf">PDF</span>
-        <span>第 ${html(pageLabel)} / ${chapter.spineCount} 页</span>
+        <span class="pdf-page-count">第 ${html(pageLabel)} / ${chapter.spineCount} 页</span>
         <span>·</span>
         <span class="chapter-source${isLocalSource ? ' is-markdown' : ''}" title="${html(options.sourceLabel)}">${html(options.sourceLabel)}</span>
       </div>
@@ -260,7 +260,11 @@ export function mountPDFPageStage(options: PDFStageOptions) {
     for (const card of currentCards) {
       for (const anchor of card.anchors) {
         if (anchor.kind !== 'pdf-rect') continue
-        if (anchor.chapterHref !== chapter.chapterHref && anchor.pageIndex !== pdfPage.pageIndex) continue
+        if ((anchor.docId || card.docId) !== book.docId) continue
+        const onPage = anchor.chapterHref
+          ? anchor.chapterHref === chapter.chapterHref
+          : anchor.pageIndex === pdfPage.pageIndex
+        if (!onPage) continue
         const isCrop = Boolean(anchor.cropAssetHref)
         for (const r of anchor.rects ?? []) {
           const x0 = clamp01(r[0])

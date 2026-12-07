@@ -58,7 +58,6 @@ export type PinLayerOptions = {
   book: Book
   canAttach: boolean
   canMessage: boolean
-  disableInitialLoad?: boolean
   saveCard: (input: UpsertCardInput) => Promise<ReadingCard>
   deleteCard: (id: string) => Promise<void>
   attachCard: (card: ReadingCard) => Promise<void>
@@ -506,22 +505,7 @@ export function mountPinLayer(host: HTMLElement, initialCards: readonly ReadingC
         return
       }
       if (button.hasAttribute('data-unpin')) {
-        if (current.sourceOrigin === 'zotero-readonly') {
-          sessionGeometry.delete(current.id)
-          if (activeCardId === current.id) activeCardId = undefined
-          sync()
-          options.onPinStateChange?.()
-          return
-        }
-        const pending = pendingDraftTimers.get(current.id)
-        void Promise.resolve(pending?.flushNow()).then(() => {
-          const refreshed = cardsById.get(current.id) ?? current
-          persistPinGeometry(refreshed, { ...effectivePin(refreshed), pinned: false, minimized: false, globalPin: false })
-          if (activeCardId === current.id) {
-            activeCardId = pinnedCards().find(item => item.id !== current.id && item.sourceOrigin === 'local')?.id
-            sync()
-          }
-        })
+        unpinCard(current)
         return
       }
       if (button.hasAttribute('data-global-pin') && current.sourceOrigin === 'local') {
@@ -706,27 +690,22 @@ export function mountPinLayer(host: HTMLElement, initialCards: readonly ReadingC
     signal.addEventListener('abort', () => observer.disconnect(), { once: true })
   }
 
-  async function loadAllPinned() {
-    let offset = 0
-    while (!signal.aborted) {
-      const res = await call('list_cards', {
-        docId: options.book.docId,
-        includeGlobalPinned: true,
-        offset,
-      }, signal)
-      if (signal.aborted) return
-      for (const card of res.cards) {
-        cardsById.set(card.id, card)
-      }
-      offset += res.cards.length
-      if (!res.hasMore || res.cards.length === 0) break
+  function unpinCard(card: ReadingCard) {
+    if (card.sourceOrigin === 'zotero-readonly') {
+      sessionGeometry.delete(card.id)
+      if (activeCardId === card.id) activeCardId = undefined
+      sync()
+      options.onPinStateChange?.()
+      return
     }
-    sync()
-  }
-
-  if (!options.disableInitialLoad) {
-    void loadAllPinned().catch(error => {
-      if (!signal.aborted) options.onError(error)
+    const pending = pendingDraftTimers.get(card.id)
+    void Promise.resolve(pending?.flushNow()).then(() => {
+      const refreshed = cardsById.get(card.id) ?? card
+      persistPinGeometry(refreshed, { ...effectivePin(refreshed), pinned: false, minimized: false, globalPin: false })
+      if (activeCardId === card.id) {
+        activeCardId = pinnedCards().find(item => item.id !== card.id && item.sourceOrigin === 'local')?.id
+        sync()
+      }
     })
   }
 
@@ -817,9 +796,6 @@ export function mountPinLayer(host: HTMLElement, initialCards: readonly ReadingC
       pendingDraftTimers.clear()
       await Promise.all(tasks)
     },
-    allCards(): ReadingCard[] {
-      return Array.from(cardsById.values())
-    },
     replaceCards(cards: readonly ReadingCard[]) {
       cardsById.clear()
       for (const card of cards) cardsById.set(card.id, card)
@@ -831,27 +807,11 @@ export function mountPinLayer(host: HTMLElement, initialCards: readonly ReadingC
     },
     toggleCardPin(card: ReadingCard) {
       cardsById.set(card.id, card)
-      const currentPin = effectivePin(card)
-      if (!currentPin.pinned) {
+      if (!effectivePin(card).pinned) {
         this.promoteOrFocus(card)
         return
       }
-      if (card.sourceOrigin === 'zotero-readonly') {
-        sessionGeometry.delete(card.id)
-        if (activeCardId === card.id) activeCardId = undefined
-        sync()
-        options.onPinStateChange?.()
-        return
-      }
-      const pending = pendingDraftTimers.get(card.id)
-      void Promise.resolve(pending?.flushNow()).then(() => {
-        const refreshed = cardsById.get(card.id) ?? card
-        persistPinGeometry(refreshed, { ...effectivePin(refreshed), pinned: false, minimized: false, globalPin: false })
-        if (activeCardId === card.id) {
-          activeCardId = pinnedCards().find(item => item.id !== card.id && item.sourceOrigin === 'local')?.id
-          sync()
-        }
-      })
+      unpinCard(card)
     },
   }
 }
