@@ -7,11 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"path/filepath"
 	"slices"
 	"strings"
 
 	"agy-sideread/internal/epub"
 	"agy-sideread/internal/markdown"
+	"agy-sideread/internal/pdf"
 	"agy-sideread/internal/store"
 	"agy-sideread/internal/zotero"
 )
@@ -20,6 +22,7 @@ type OpenSideReadInput struct {
 	DocID        string `json:"docId,omitempty"`
 	ZoteroKey    string `json:"zoteroKey,omitempty"`
 	MarkdownPath string `json:"markdownPath,omitempty"`
+	PDFPath      string `json:"pdfPath,omitempty"`
 	ChapterHref  string `json:"chapterHref,omitempty"`
 	BlockID      string `json:"blockId,omitempty"`
 	Query        string `json:"query,omitempty"`
@@ -62,6 +65,7 @@ type BootstrapOutput struct {
 type OpenBookInput struct {
 	DocID        string `json:"docId,omitempty"`
 	MarkdownPath string `json:"markdownPath,omitempty"`
+	PDFPath      string `json:"pdfPath,omitempty"`
 }
 
 type OpenBookOutput struct {
@@ -69,13 +73,24 @@ type OpenBookOutput struct {
 	TOC             []epub.TOCNode        `json:"toc"`
 	SpineCount      int                   `json:"spineCount"`
 	Progress        store.ReadingProgress `json:"progress"`
+	ReaderState     store.DocReaderState  `json:"readerState"`
 	HighlightsCount int                   `json:"highlightsCount"`
+	CardsCount      int                   `json:"cardsCount"`
 	InitialChapter  epub.ChapterContent   `json:"initialChapter"`
 }
 
 func markdownItem(doc *markdown.Document) zotero.BookItem {
 	return zotero.BookItem{DocID: doc.Chapter.DocID, Kind: "markdown", Title: doc.Chapter.Title,
 		FilePath: doc.Path, SourcePath: doc.Path}
+}
+
+func pdfItem(absPath string) zotero.BookItem {
+	title := strings.TrimSuffix(filepath.Base(absPath), filepath.Ext(absPath))
+	if title == "" {
+		title = filepath.Base(absPath)
+	}
+	return zotero.BookItem{DocID: pdf.DocID(absPath), Kind: "pdf", Title: title,
+		FilePath: absPath, SourcePath: absPath}
 }
 
 func checkMarkdownPayload(out OpenBookOutput) error {
@@ -110,7 +125,7 @@ func (a *App) lookup(ctx context.Context, id string) (zotero.BookItem, error) {
 		if book, ok := catalog.Lookup(id); ok {
 			return book, nil
 		}
-	case strings.HasPrefix(id, "md:"):
+	case strings.HasPrefix(id, "md:"), strings.HasPrefix(id, "pdf:"):
 		doc, err := a.store.Document(ctx, id)
 		if err == nil {
 			return itemFromRecent(doc), nil
@@ -140,6 +155,19 @@ func (a *App) openSideRead(ctx context.Context, in OpenSideReadInput) (OpenSideR
 		if err := a.remember(ctx, book); err != nil {
 			return out, err
 		}
+	case in.PDFPath != "":
+		absPath, err := pdf.ResolvePath(in.PDFPath)
+		if err != nil {
+			return out, err
+		}
+		if _, err := a.pdfs.Info(ctx, absPath); err != nil {
+			return out, err
+		}
+		book := pdfItem(absPath)
+		id = book.DocID
+		if err := a.remember(ctx, book); err != nil {
+			return out, err
+		}
 	case in.ZoteroKey != "":
 		catalog, err := a.library.Load(ctx)
 		if err != nil {
@@ -147,7 +175,7 @@ func (a *App) openSideRead(ctx context.Context, in OpenSideReadInput) (OpenSideR
 		}
 		book, ok := catalog.Lookup(in.ZoteroKey)
 		if !ok {
-			return out, fmt.Errorf("Zotero item %q has no active EPUB", in.ZoteroKey)
+			return out, fmt.Errorf("Zotero item %q has no active EPUB or PDF", in.ZoteroKey)
 		}
 		id = book.DocID
 	case id != "":
@@ -188,7 +216,7 @@ func (a *App) recentBooks(ctx context.Context, catalog *zotero.Catalog) ([]zoter
 	recent := make([]zotero.BookItem, 0, len(docs))
 	for _, doc := range docs {
 		b := itemFromRecent(doc)
-		if doc.Kind == "epub" {
+		if strings.HasPrefix(doc.DocID, "zotero:") {
 			if catalog == nil {
 				continue
 			}
@@ -198,7 +226,7 @@ func (a *App) recentBooks(ctx context.Context, catalog *zotero.Catalog) ([]zoter
 				continue
 			}
 			b.LastOpenedAt = doc.LastOpenedAt
-		} else if doc.Kind == "markdown" {
+		} else {
 			if _, err := store.Stamp(b.SourcePath); err != nil {
 				continue
 			}
@@ -271,8 +299,10 @@ func (a *App) listBooks(ctx context.Context, in ListBooksInput) (ListBooksOutput
 
 func (a *App) books(ctx context.Context, in ListBooksInput, covers bool) (ListBooksOutput, error) {
 	out := ListBooksOutput{Items: []zotero.BookItem{}}
-	if in.Filter != "" && in.Filter != "all" && in.Filter != "recent" && in.Filter != "markdown" {
-		return out, errors.New("filter must be all, recent or markdown")
+	switch in.Filter {
+	case "", "all", "recent", "epub", "pdf", "markdown":
+	default:
+		return out, errors.New("filter must be all, recent, epub, pdf or markdown")
 	}
 	if in.Limit < 0 || in.Offset < 0 {
 		return out, errors.New("limit and offset must be nonnegative")
@@ -291,8 +321,17 @@ func (a *App) books(ctx context.Context, in ListBooksInput, covers bool) (ListBo
 	if err != nil {
 		return out, err
 	}
-	candidates := recent
-	if in.Filter == "" || in.Filter == "all" {
+	var candidates []zotero.BookItem
+	switch in.Filter {
+	case "recent":
+		candidates = recent
+	case "markdown":
+		for _, b := range recent {
+			if b.Kind == "markdown" {
+				candidates = append(candidates, b)
+			}
+		}
+	default:
 		items := make(map[string]zotero.BookItem)
 		if catalog != nil {
 			for _, b := range catalog.Books {
@@ -302,13 +341,22 @@ func (a *App) books(ctx context.Context, in ListBooksInput, covers bool) (ListBo
 		for _, b := range recent {
 			items[b.DocID] = b
 		}
-		candidates = slices.Collect(maps.Values(items))
-		slices.SortFunc(candidates, func(a, b zotero.BookItem) int {
+		merged := slices.Collect(maps.Values(items))
+		slices.SortFunc(merged, func(a, b zotero.BookItem) int {
 			if result := strings.Compare(strings.ToLower(a.Title), strings.ToLower(b.Title)); result != 0 {
 				return result
 			}
 			return strings.Compare(a.DocID, b.DocID)
 		})
+		if in.Filter == "epub" || in.Filter == "pdf" {
+			for _, b := range merged {
+				if b.Kind == in.Filter {
+					candidates = append(candidates, b)
+				}
+			}
+		} else {
+			candidates = merged
+		}
 	}
 	var matched []zotero.BookItem
 	terms := strings.Fields(strings.ToLower(in.Query))
@@ -339,7 +387,7 @@ func (a *App) attachCovers(ctx context.Context, books []zotero.BookItem) {
 	budget := 640 << 10
 	for i := range books {
 		b := &books[i]
-		if b.Kind != "epub" || budget < 17<<10 || ctx.Err() != nil {
+		if (b.Kind != "epub" && b.Kind != "pdf") || budget < 17<<10 || ctx.Err() != nil {
 			continue
 		}
 		stamp, err := store.Stamp(b.SourcePath)
@@ -348,7 +396,11 @@ func (a *App) attachCovers(ctx context.Context, books []zotero.BookItem) {
 		}
 		uri, found, err := a.store.Cover(ctx, b.DocID, stamp)
 		if err == nil && !found {
-			uri, err = a.epubs.Cover(ctx, b.SourcePath)
+			if b.Kind == "pdf" {
+				uri, err = a.pdfs.Cover(ctx, b.SourcePath)
+			} else {
+				uri, err = a.epubs.Cover(ctx, b.SourcePath)
+			}
 			if err == nil {
 				err = a.store.SaveCover(ctx, b.DocID, stamp, uri)
 			}
@@ -364,12 +416,19 @@ func (a *App) openBook(ctx context.Context, in OpenBookInput) (OpenBookOutput, e
 	var out OpenBookOutput
 	var doc *markdown.Document
 	var err error
-	if in.MarkdownPath != "" {
+	switch {
+	case in.MarkdownPath != "":
 		doc, err = markdown.Open(in.MarkdownPath)
 		if err == nil {
 			out.Book = markdownItem(doc)
 		}
-	} else {
+	case in.PDFPath != "":
+		var absPath string
+		absPath, err = pdf.ResolvePath(in.PDFPath)
+		if err == nil {
+			out.Book = pdfItem(absPath)
+		}
+	default:
 		out.Book, err = a.lookup(ctx, in.DocID)
 		if err == nil && out.Book.Kind == "markdown" {
 			doc, err = markdown.Open(out.Book.SourcePath)
@@ -386,13 +445,33 @@ func (a *App) openBook(ctx context.Context, in OpenBookInput) (OpenBookOutput, e
 	if err != nil {
 		return out, err
 	}
+	out.ReaderState, err = a.store.ReaderState(ctx, book.DocID)
+	if err != nil {
+		return out, err
+	}
 	out.TOC = []epub.TOCNode{}
 	var stamp store.SourceStamp
 	var blocks []epub.BlockText
-	if doc != nil {
+	switch {
+	case doc != nil:
 		stamp = doc.Stamp
 		out.TOC, out.InitialChapter, blocks = doc.TOC, doc.Chapter, doc.Blocks
-	} else {
+	case book.Kind == "pdf":
+		stamp, err = store.Stamp(book.SourcePath)
+		if err != nil {
+			return out, err
+		}
+		info, err := a.pdfs.Info(ctx, book.SourcePath)
+		if err != nil {
+			return out, err
+		}
+		out.TOC = info.TOC
+		href, index := resumePDFPage(out.Progress, info)
+		out.InitialChapter, blocks, err = a.pdfs.Chapter(ctx, book.SourcePath, book.DocID, href, index)
+		if err != nil {
+			return out, err
+		}
+	default:
 		stamp, err = store.Stamp(book.SourcePath)
 		if err != nil {
 			return out, err
@@ -422,7 +501,11 @@ func (a *App) openBook(ctx context.Context, in OpenBookInput) (OpenBookOutput, e
 	if err != nil {
 		return out, err
 	}
-	if err := a.inlineHighlights(ctx, &out.InitialChapter, out); err != nil {
+	out.CardsCount, err = a.totalCardCount(ctx, book)
+	if err != nil {
+		return out, err
+	}
+	if err := a.inlineAnnotations(ctx, &out.InitialChapter, out); err != nil {
 		return out, err
 	}
 	if err := a.indexChapter(ctx, book, stamp, out.InitialChapter, blocks); err != nil {
@@ -438,6 +521,16 @@ func (a *App) openBook(ctx context.Context, in OpenBookInput) (OpenBookOutput, e
 	out.Book.LastOpenedAt = recent.LastOpenedAt
 	out.Book.HasProgress, out.Book.ProgressPct = out.Progress.UpdatedAt != 0, out.Progress.Percent
 	return out, nil
+}
+
+func resumePDFPage(p store.ReadingProgress, info pdf.BookInfo) (string, *int) {
+	if p.ChapterHref != "" && slices.ContainsFunc(info.Pages, func(item pdf.PageMeta) bool { return item.Href == p.ChapterHref }) {
+		return p.ChapterHref, nil
+	}
+	if p.SpineIndex >= 0 && p.SpineIndex < len(info.Pages) {
+		return "", &p.SpineIndex
+	}
+	return "", nil
 }
 
 func resumeChapter(p store.ReadingProgress, info epub.BookInfo) (string, *int) {

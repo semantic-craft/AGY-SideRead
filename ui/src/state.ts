@@ -5,9 +5,10 @@ export type Prefs = {
   lineHeight: number
   themeMode: 'host' | Appearance
 }
+export type BookKind = 'epub' | 'markdown' | 'pdf'
 export type Book = {
   docId: string
-  kind: 'epub' | 'markdown'
+  kind: BookKind
   title: string
   authors?: string
   attachmentKey?: string
@@ -35,6 +36,11 @@ export type Progress = {
 export type TextQuote = { exact: string; prefix?: string; suffix?: string }
 export const colors = ['amber', 'sage', 'sky', 'rose'] as const
 export type Color = typeof colors[number]
+
+export function isColor(value: string | undefined): value is Color {
+  return value === 'amber' || value === 'sage' || value === 'sky' || value === 'rose'
+}
+
 export type HighlightInput = {
   id?: string
   docId: string
@@ -46,6 +52,197 @@ export type HighlightInput = {
   note?: string
 }
 export type SavedHighlight = HighlightInput & { id: string; createdAt: number; updatedAt: number }
+
+export type PDFRect = [number, number, number, number]
+export type PDFTextBlock = {
+  blockId: string
+  text: string
+  rect: PDFRect
+}
+export type PDFPageLayout = {
+  pageIndex: number
+  pageLabel: string
+  widthPt: number
+  heightPt: number
+  assetHref: string
+  blocks: PDFTextBlock[]
+}
+
+export type FlowCardAnchor = {
+  id: string
+  docId: string
+  chapterHref: string
+  kind: 'flow'
+  startBlockId: string
+  endBlockId?: string
+  quote: TextQuote
+  pageIndex: number
+  pageLabel?: string
+  cropAssetHref?: string
+}
+export type PDFRectCardAnchor = {
+  id: string
+  docId: string
+  chapterHref: string
+  kind: 'pdf-rect'
+  startBlockId?: string
+  endBlockId?: string
+  quote: TextQuote
+  pageIndex: number
+  pageLabel?: string
+  rects?: PDFRect[]
+  cropAssetHref?: string
+}
+export type CardAnchor = FlowCardAnchor | PDFRectCardAnchor
+
+export type FlowCardAnchorInput = {
+  id?: string
+  docId?: string
+  chapterHref: string
+  kind: 'flow'
+  startBlockId: string
+  endBlockId?: string
+  quote: TextQuote
+  pageIndex?: number
+  pageLabel?: string
+  cropAssetHref?: string
+}
+export type PDFRectCardAnchorInput = {
+  id?: string
+  docId?: string
+  chapterHref: string
+  kind: 'pdf-rect'
+  startBlockId?: string
+  endBlockId?: string
+  quote?: TextQuote
+  pageIndex: number
+  pageLabel?: string
+  rects: PDFRect[]
+  cropAssetHref?: string
+}
+export type CardAnchorInput = FlowCardAnchorInput | PDFRectCardAnchorInput
+
+export type PinGeometry = {
+  pinned: boolean
+  minimized: boolean
+  globalPin: boolean
+  xRatio: number
+  yRatio: number
+  width: number
+  height: number
+}
+
+export const cardRoles = ['highlight', 'excerpt', 'synthesis', 'footnote-pin'] as const
+export type CardRole = typeof cardRoles[number]
+
+export function isCardRole(value: string | undefined): value is CardRole {
+  return value === 'highlight' || value === 'excerpt' || value === 'synthesis' || value === 'footnote-pin'
+}
+
+export type CardSourceOrigin = 'local' | 'zotero-readonly'
+
+export type ReadingCard = {
+  id: string
+  docId: string
+  itemKey?: string
+  boardId?: string
+  groupId?: string
+  sortOrder: number
+  role: CardRole
+  color: Color
+  title?: string
+  bodyMarkdown?: string
+  anchors: CardAnchor[]
+  sourceOrigin: CardSourceOrigin
+  pin: PinGeometry
+  createdAt: number
+  updatedAt: number
+}
+
+export type UpsertCardInput = {
+  id?: string
+  docId: string
+  itemKey?: string
+  boardId?: string
+  groupId?: string
+  sortOrder?: number
+  role: CardRole
+  color: Color
+  title?: string
+  bodyMarkdown?: string
+  anchors?: CardAnchorInput[]
+  pin?: Partial<PinGeometry>
+}
+
+export type ListCardsInput = {
+  docId?: string
+  chapterHref?: string
+  boardId?: string
+  includeGlobalPinned?: boolean
+  limit?: number
+  offset?: number
+}
+
+export type CollapseRange = {
+  id: string
+  chapterHref: string
+  fromBlockId: string
+  toBlockId: string
+  hiddenBlockCount: number
+}
+
+export type CollapseRangeInput = {
+  id?: string
+  chapterHref: string
+  fromBlockId: string
+  toBlockId: string
+  hiddenBlockCount?: number
+}
+
+export const dogEarSlots = [1, 2, 3] as const
+export type DogEarSlotNumber = typeof dogEarSlots[number]
+
+export type DogEarSlot = {
+  slot: number
+  label?: string
+  chapterHref: string
+  blockId?: string
+  offsetRatio: number
+  folds?: CollapseRange[]
+}
+
+export type CardGroup = {
+  id: string
+  title: string
+  color: Color
+  sortOrder: number
+  collapsed: boolean
+}
+
+export type PDFMode = 'page' | 'flow' | 'reflow' | 'split'
+
+export type DocReaderState = {
+  docId: string
+  pdfMode: PDFMode
+  contextWindow: number
+  highlightSqueeze: boolean
+  folds: CollapseRange[]
+  dogEars: DogEarSlot[]
+  groups: CardGroup[]
+  updatedAt?: number
+}
+
+export type SaveReaderStateInput = {
+  docId: string
+  pdfMode?: PDFMode
+  contextWindow?: number
+  highlightSqueeze?: boolean
+  folds?: CollapseRangeInput[]
+  dogEars?: DogEarSlot[]
+  groups?: CardGroup[]
+  updatedAt?: number
+}
+
 export type Chapter = {
   docId: string
   chapterHref: string
@@ -55,15 +252,20 @@ export type Chapter = {
   html: string
   prevHref?: string
   nextHref?: string
+  pdfPage?: PDFPageLayout
   highlights: SavedHighlight[]
   highlightsTruncated?: boolean
+  cards?: ReadingCard[]
+  cardsTruncated?: boolean
 }
 export type BookOpening = {
   book: Book
   toc: TOCNode[]
   spineCount: number
   progress: Progress
+  readerState: DocReaderState
   highlightsCount: number
+  cardsCount: number
   initialChapter: Chapter
 }
 export type OpenTarget = {
@@ -81,22 +283,338 @@ export type Bootstrap = {
   zoteroAvailable: boolean
   zoteroError?: string
 }
-export type ShelfFilter = 'all' | 'recent' | 'markdown'
+export type ShelfFilter = 'all' | 'recent' | 'epub' | 'pdf' | 'markdown'
+export function isShelfFilter(value: string | undefined): value is ShelfFilter {
+  return value === 'all' || value === 'recent' || value === 'epub' || value === 'pdf' || value === 'markdown'
+}
 export type BookListInput = { query?: string; collectionKey?: string; filter?: ShelfFilter; limit?: number; offset?: number }
-export type BookInput = { docId: string; markdownPath?: never } | { markdownPath: string; docId?: never }
+export type BookInput =
+  | { docId: string; markdownPath?: never; pdfPath?: never }
+  | { markdownPath: string; docId?: never; pdfPath?: never }
+  | { pdfPath: string; docId?: never; markdownPath?: never }
 export type SearchScope = 'book' | 'chapter'
+export function isSearchScope(value: string | undefined): value is SearchScope {
+  return value === 'book' || value === 'chapter'
+}
 export type SearchMatch = { chapterHref: string; chapterTitle: string; blockId: string; snippet: string }
 export type SearchResult = { matches: SearchMatch[]; indexed: boolean; truncated?: boolean }
-export type ContextInput = {
-  docId: string
-  mode: 'selection' | 'chapter'
-  chapterHref: string
-  blockId?: string
-  quote?: string
-  note?: string
-}
+export type ContextInput =
+  | {
+      docId: string
+      mode: 'selection' | 'chapter'
+      chapterHref: string
+      blockId?: string
+      quote?: string
+      note?: string
+    }
+  | {
+      docId: string
+      mode: 'cards'
+      cardIds?: string[]
+      note?: string
+    }
 export type Jump = { href?: string; fragment?: string; blockId?: string; offsetRatio?: number; pulse?: boolean }
 export type JumpOrigin = { href: string; blockId: string; offsetRatio: number }
+
+export const defaultPinGeometry: PinGeometry = {
+  pinned: true,
+  minimized: false,
+  globalPin: false,
+  xRatio: 0.52,
+  yRatio: 0.12,
+  width: 292,
+  height: 220,
+}
+
+export function defaultReaderState(docId: string): DocReaderState {
+  return {
+    docId,
+    pdfMode: 'page',
+    contextWindow: 2,
+    highlightSqueeze: false,
+    folds: [],
+    dogEars: [],
+    groups: [],
+  }
+}
+
+export function toAnchorInput(anchor: CardAnchor, preserveId = true): CardAnchorInput {
+  if (anchor.kind === 'flow') {
+    return {
+      ...(preserveId && anchor.id ? { id: anchor.id } : {}),
+      docId: anchor.docId,
+      chapterHref: anchor.chapterHref,
+      kind: 'flow',
+      startBlockId: anchor.startBlockId,
+      endBlockId: anchor.endBlockId ?? anchor.startBlockId,
+      quote: { ...anchor.quote },
+      pageIndex: anchor.pageIndex,
+      pageLabel: anchor.pageLabel,
+      cropAssetHref: anchor.cropAssetHref,
+    }
+  }
+  const fallbackRect: PDFRect = [0.08, 0.08, 0.3, 0.14]
+  return {
+    ...(preserveId && anchor.id ? { id: anchor.id } : {}),
+    docId: anchor.docId,
+    chapterHref: anchor.chapterHref,
+    kind: 'pdf-rect',
+    startBlockId: anchor.startBlockId,
+    endBlockId: anchor.endBlockId,
+    quote: { ...anchor.quote },
+    pageIndex: Math.max(0, anchor.pageIndex),
+    pageLabel: anchor.pageLabel,
+    rects: anchor.rects && anchor.rects.length > 0 ? anchor.rects : [fallbackRect],
+    cropAssetHref: anchor.cropAssetHref,
+  }
+}
+
+export function cardToUpsertInput(card: ReadingCard, patch: Partial<UpsertCardInput> = {}): UpsertCardInput {
+  return {
+    id: card.id,
+    docId: card.docId,
+    itemKey: card.itemKey,
+    boardId: card.boardId,
+    groupId: card.groupId,
+    sortOrder: card.sortOrder,
+    role: card.role,
+    color: card.color,
+    title: card.title,
+    bodyMarkdown: card.bodyMarkdown,
+    anchors: card.anchors.map(anchor => toAnchorInput(anchor)),
+    pin: { ...card.pin },
+    ...patch,
+  }
+}
+
+export function legacyHighlightToCard(hl: SavedHighlight): ReadingCard {
+  return {
+    id: hl.id,
+    docId: hl.docId,
+    itemKey: hl.itemKey,
+    boardId: hl.docId,
+    sortOrder: 0,
+    role: 'highlight',
+    color: hl.color,
+    bodyMarkdown: hl.note,
+    sourceOrigin: 'local',
+    anchors: [{
+      id: `${hl.id}:0`,
+      docId: hl.docId,
+      chapterHref: hl.chapterHref,
+      kind: 'flow',
+      startBlockId: hl.blockId,
+      endBlockId: hl.blockId,
+      quote: { ...hl.quote },
+      pageIndex: 0,
+    }],
+    pin: { pinned: false, minimized: false, globalPin: false, xRatio: 0.52, yRatio: 0.12, width: 292, height: 220 },
+    createdAt: hl.createdAt,
+    updatedAt: hl.updatedAt,
+  }
+}
+
+export function mergeChapterCards(cards: readonly ReadingCard[] | undefined, highlights: readonly SavedHighlight[] | undefined): ReadingCard[] {
+  const merged = [...(cards ?? [])]
+  const seen = new Set(merged.map(card => card.id))
+  for (const hl of highlights ?? []) {
+    if (!seen.has(hl.id)) {
+      seen.add(hl.id)
+      merged.push(legacyHighlightToCard(hl))
+    }
+  }
+  return merged
+}
+
+export function blocksBetween(blockIds: readonly string[], startId: string, endId: string): string[] {
+  if (!startId) return []
+  const resolvedEnd = endId || startId
+  const i = blockIds.indexOf(startId)
+  const j = blockIds.indexOf(resolvedEnd)
+  if (i < 0 || j < 0) return []
+  const lo = Math.min(i, j)
+  const hi = Math.max(i, j)
+  return blockIds.slice(lo, hi + 1)
+}
+
+export type FoldGap = {
+  kind: 'manual' | 'squeeze'
+  fromBlockId: string
+  toBlockId: string
+  blockIds: string[]
+  count: number
+  foldIds: string[]
+}
+
+export type BlockVisibility = {
+  visibleBlockIds: Set<string>
+  hiddenBlockIds: Set<string>
+  gaps: FoldGap[]
+}
+
+export function computeVisibleBlocks(
+  blockIds: readonly string[],
+  folds: readonly CollapseRange[],
+  squeeze: boolean,
+  contextWindow: number,
+  anchoredBlockIds: Iterable<string>,
+  tempExpandedBlockIds?: Iterable<string>,
+): BlockVisibility {
+  const n = blockIds.length
+  const indexById = new Map<string, number>()
+  for (let idx = 0; idx < n; idx++) indexById.set(blockIds[idx], idx)
+
+  const manualFoldsByIndex: Set<string>[] = Array.from({ length: n }, () => new Set<string>())
+  for (const fold of folds) {
+    const startIdx = indexById.get(fold.fromBlockId)
+    const endIdx = indexById.get(fold.toBlockId || fold.fromBlockId)
+    if (startIdx === undefined || endIdx === undefined) continue
+    const lo = Math.min(startIdx, endIdx)
+    const hi = Math.max(startIdx, endIdx)
+    for (let idx = lo; idx <= hi; idx++) {
+      manualFoldsByIndex[idx].add(fold.id)
+    }
+  }
+
+  const keptBySqueeze = new Array<boolean>(n).fill(!squeeze)
+  if (squeeze) {
+    const win = Math.max(0, Math.floor(contextWindow))
+    for (const id of anchoredBlockIds) {
+      const center = indexById.get(id)
+      if (center === undefined) continue
+      const lo = Math.max(0, center - win)
+      const hi = Math.min(n - 1, center + win)
+      for (let idx = lo; idx <= hi; idx++) keptBySqueeze[idx] = true
+    }
+    if (tempExpandedBlockIds) {
+      for (const id of tempExpandedBlockIds) {
+        const idx = indexById.get(id)
+        if (idx !== undefined) keptBySqueeze[idx] = true
+      }
+    }
+  }
+
+  const visibleBlockIds = new Set<string>()
+  const hiddenBlockIds = new Set<string>()
+  const gaps: FoldGap[] = []
+
+  let cursor = 0
+  while (cursor < n) {
+    const manualSet = manualFoldsByIndex[cursor]
+    if (manualSet.size > 0) {
+      const start = cursor
+      const foldIdSet = new Set<string>(manualSet)
+      cursor++
+      while (cursor < n && manualFoldsByIndex[cursor].size > 0) {
+        for (const fid of manualFoldsByIndex[cursor]) foldIdSet.add(fid)
+        cursor++
+      }
+      const run = blockIds.slice(start, cursor)
+      for (const id of run) hiddenBlockIds.add(id)
+      gaps.push({
+        kind: 'manual',
+        fromBlockId: run[0],
+        toBlockId: run[run.length - 1],
+        blockIds: run,
+        count: run.length,
+        foldIds: Array.from(foldIdSet),
+      })
+      continue
+    }
+
+    if (!keptBySqueeze[cursor]) {
+      const start = cursor
+      cursor++
+      while (cursor < n && manualFoldsByIndex[cursor].size === 0 && !keptBySqueeze[cursor]) {
+        cursor++
+      }
+      const run = blockIds.slice(start, cursor)
+      for (const id of run) hiddenBlockIds.add(id)
+      gaps.push({
+        kind: 'squeeze',
+        fromBlockId: run[0],
+        toBlockId: run[run.length - 1],
+        blockIds: run,
+        count: run.length,
+        foldIds: [],
+      })
+      continue
+    }
+
+    visibleBlockIds.add(blockIds[cursor])
+    cursor++
+  }
+
+  return { visibleBlockIds, hiddenBlockIds, gaps }
+}
+
+export function foldsBetweenAnchors(
+  blockIds: readonly string[],
+  anchors: readonly CardAnchor[],
+  chapterHref: string,
+  docId?: string,
+): CollapseRange[] {
+  const indexById = new Map<string, number>()
+  for (let idx = 0; idx < blockIds.length; idx++) indexById.set(blockIds[idx], idx)
+
+  const spans: [number, number][] = []
+  for (const anchor of anchors) {
+    if ((docId && anchor.docId && anchor.docId !== docId) || anchor.chapterHref !== chapterHref || !anchor.startBlockId) continue
+    const s = indexById.get(anchor.startBlockId)
+    const e = indexById.get(anchor.endBlockId || anchor.startBlockId)
+    if (s === undefined || e === undefined) continue
+    spans.push([Math.min(s, e), Math.max(s, e)])
+  }
+  if (spans.length < 2) return []
+
+  spans.sort((a, b) => a[0] - b[0] || a[1] - b[1])
+  const merged: [number, number][] = [spans[0]]
+  for (let i = 1; i < spans.length; i++) {
+    const prev = merged[merged.length - 1]
+    const cur = spans[i]
+    if (cur[0] <= prev[1] + 1) {
+      prev[1] = Math.max(prev[1], cur[1])
+    } else {
+      merged.push([cur[0], cur[1]])
+    }
+  }
+  if (merged.length < 2) return []
+
+  const folds: CollapseRange[] = []
+  for (let i = 0; i < merged.length - 1; i++) {
+    const gapStart = merged[i][1] + 1
+    const gapEnd = merged[i + 1][0] - 1
+    if (gapStart <= gapEnd) {
+      const fromBlockId = blockIds[gapStart]
+      const toBlockId = blockIds[gapEnd]
+      folds.push({
+        id: `fold-${chapterHref}-${fromBlockId}-${toBlockId}`,
+        chapterHref,
+        fromBlockId,
+        toBlockId,
+        hiddenBlockCount: gapEnd - gapStart + 1,
+      })
+    }
+  }
+  return folds
+}
+
+export function getDogEar(dogEars: readonly DogEarSlot[], slot: number): DogEarSlot | undefined {
+  return dogEars.find(entry => entry.slot === slot)
+}
+
+export function upsertDogEar(dogEars: readonly DogEarSlot[], entry: DogEarSlot): DogEarSlot[] {
+  const cloned: DogEarSlot = {
+    ...entry,
+    offsetRatio: Math.max(0, Math.min(1, entry.offsetRatio)),
+    folds: entry.folds ? entry.folds.map(fold => ({ ...fold })) : [],
+  }
+  return [...dogEars.filter(item => item.slot !== entry.slot), cloned].sort((a, b) => a.slot - b.slot)
+}
+
+export function removeDogEar(dogEars: readonly DogEarSlot[], slot: number): DogEarSlot[] {
+  return dogEars.filter(item => item.slot !== slot)
+}
 
 export function recordJump(history: JumpOrigin[], origin: JumpOrigin, target: Jump) {
   if ((target.href ?? origin.href) === origin.href && target.blockId === origin.blockId) return
@@ -126,6 +644,7 @@ export const state = {
   prefs: { ...defaults },
   boot: undefined as Bootstrap | undefined,
   epubCount: undefined as number | undefined,
+  pdfCount: undefined as number | undefined,
   markdownCount: undefined as number | undefined,
 }
 
@@ -134,6 +653,18 @@ export const bookTitle = (book: Book) => book.kind === 'epub'
   : book.title
 
 export const percent = (value: number) => Math.round(Math.min(100, Math.max(0, value)))
+
+export function escapeHTML(text: string): string {
+  return text.replace(/[&<>"']/g, character => {
+    switch (character) {
+      case '&': return '&amp;'
+      case '<': return '&lt;'
+      case '>': return '&gt;'
+      case '"': return '&quot;'
+      default: return '&#39;'
+    }
+  })
+}
 
 type WaitingCall = { start: () => void; background: boolean }
 

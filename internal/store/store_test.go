@@ -187,3 +187,129 @@ func TestValidationBoundariesAndCrossDocIsolation(t *testing.T) {
 		t.Fatalf("unexpected highlight on second doc: %+v %v", other, err)
 	}
 }
+
+func TestCardsMigrationSyncAndReaderState(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO highlights VALUES('legacy-1','md:legacy','ITEM1','document.md','b2','Legacy quote','pre ',' suf','amber','Legacy note',1000,1005)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	s, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	migrated, err := s.Cards(ctx, CardsFilter{DocID: "md:legacy"})
+	if err != nil || len(migrated) != 1 || migrated[0].ID != "legacy-1" || migrated[0].BodyMarkdown != "Legacy note" ||
+		len(migrated[0].Anchors) != 1 || migrated[0].Anchors[0].Quote.Exact != "Legacy quote" {
+		t.Fatalf("migrated cards: %+v %v", migrated, err)
+	}
+
+	hl, err := s.UpsertHighlight(ctx, Highlight{
+		DocID: "md:sync", ChapterHref: "document.md", BlockID: "b0",
+		Quote: TextQuote{Exact: "Synced highlight"}, Color: "sage", Note: "initial",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cards, err := s.Cards(ctx, CardsFilter{DocID: "md:sync", ChapterHref: "document.md"})
+	if err != nil || len(cards) != 1 || cards[0].ID != hl.ID || cards[0].Color != "sage" {
+		t.Fatalf("highlight not synced to card: %+v %v", cards, err)
+	}
+
+	cardUpdate := cards[0]
+	cardUpdate.Title = "Synthesized claim"
+	cardUpdate.BodyMarkdown = "Updated from card"
+	cardUpdate.Color = "rose"
+	cardUpdate.Pin = PinGeometry{Pinned: true, GlobalPin: true, XRatio: 1.5, YRatio: -0.2, Width: 50, Height: 1200}
+	cardUpdate.Anchors = append(cardUpdate.Anchors, CardAnchor{
+		DocID: "pdf:other", ChapterHref: "page:2", Kind: "pdf-rect", PageIndex: 1, PageLabel: "2",
+		Rects: [][4]float64{{0.1, 0.2, 0.8, 0.35}}, CropAssetHref: "pdf:crop:1:0.1000,0.2000,0.8000,0.3500",
+	})
+	savedCard, err := s.UpsertCard(ctx, cardUpdate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if savedCard.Pin.XRatio != 1 || savedCard.Pin.YRatio != 0 || savedCard.Pin.Width != 120 || savedCard.Pin.Height != 960 {
+		t.Fatalf("pin clamping failed: %+v", savedCard.Pin)
+	}
+	syncedHL, err := s.Highlights(ctx, "md:sync", "document.md")
+	if err != nil || len(syncedHL) != 1 || syncedHL[0].Note != "Updated from card" || syncedHL[0].Color != "rose" {
+		t.Fatalf("card not synced back to highlight: %+v %v", syncedHL, err)
+	}
+
+	byOtherDoc, err := s.Cards(ctx, CardsFilter{DocID: "pdf:other", ChapterHref: "page:2"})
+	if err != nil || len(byOtherDoc) != 1 || byOtherDoc[0].ID != savedCard.ID {
+		t.Fatalf("multi-anchor cross-doc lookup failed: %+v %v", byOtherDoc, err)
+	}
+	globalCards, err := s.Cards(ctx, CardsFilter{DocID: "epub:unrelated", ChapterHref: "ch1.xhtml", IncludeGlobalPinned: true})
+	if err != nil || len(globalCards) != 1 || globalCards[0].ID != savedCard.ID {
+		t.Fatalf("IncludeGlobalPinned failed: %+v %v", globalCards, err)
+	}
+
+	synth, err := s.UpsertCard(ctx, ReadingCard{
+		DocID: "md:sync", Role: "synthesis", Color: "sky", Title: "Unanchored thought", BodyMarkdown: "Pure note",
+	})
+	if err != nil || len(synth.Anchors) != 0 {
+		t.Fatalf("0-anchor synthesis failed: %+v %v", synth, err)
+	}
+	if _, err := s.UpsertCard(ctx, ReadingCard{DocID: "md:sync", Role: "highlight", Color: "amber"}); err == nil {
+		t.Fatal("accepted 0-anchor highlight card")
+	}
+	if _, err := s.UpsertCard(ctx, ReadingCard{ID: "zotero-ann:ABC", DocID: "md:sync", Role: "synthesis", Color: "amber"}); err == nil {
+		t.Fatal("accepted zotero-readonly card ID mutation")
+	}
+	if err := s.DeleteCard(ctx, "zotero-ann:ABC"); err == nil {
+		t.Fatal("accepted zotero-readonly card deletion")
+	}
+
+	if err := s.DeleteCard(ctx, savedCard.ID); err != nil {
+		t.Fatal(err)
+	}
+	var anchorRows int
+	if err := s.db.QueryRow("SELECT count(*) FROM card_anchors WHERE card_id=?", savedCard.ID).Scan(&anchorRows); err != nil || anchorRows != 0 {
+		t.Fatalf("expected ON DELETE CASCADE to remove anchors, got %d (%v)", anchorRows, err)
+	}
+	if remHL, err := s.Highlights(ctx, "md:sync", ""); err != nil || len(remHL) != 0 {
+		t.Fatalf("DeleteCard did not remove synced highlight: %+v %v", remHL, err)
+	}
+
+	defState, err := s.ReaderState(ctx, "pdf:doc1")
+	if err != nil || defState.PDFMode != "page" || defState.ContextWindow != 2 || len(defState.Folds) != 0 {
+		t.Fatalf("default reader state: %+v %v", defState, err)
+	}
+	stateIn := DocReaderState{
+		DocID:            "pdf:doc1",
+		PDFMode:          "split",
+		ContextWindow:    1,
+		HighlightSqueeze: true,
+		Folds:            []CollapseRange{{ChapterHref: "page:1", FromBlockID: "b1", ToBlockID: "b5", HiddenBlockCount: 5}},
+		DogEars:          []DogEarSlot{{Slot: 1, Label: "Compare", ChapterHref: "page:3", BlockID: "b2", OffsetRatio: 0.4}},
+		Groups:           []CardGroup{{ID: "g1", Title: "Core Argument", Color: "amber", SortOrder: 1}},
+		UpdatedAt:        5000,
+	}
+	if err := s.SaveReaderState(ctx, stateIn); err != nil {
+		t.Fatal(err)
+	}
+	stale := stateIn
+	stale.PDFMode = "reflow"
+	stale.UpdatedAt = 4999
+	if err := s.SaveReaderState(ctx, stale); err != nil {
+		t.Fatal(err)
+	}
+	gotState, err := s.ReaderState(ctx, "pdf:doc1")
+	if err != nil || gotState.PDFMode != "split" || !gotState.HighlightSqueeze || len(gotState.Folds) != 1 ||
+		len(gotState.DogEars) != 1 || len(gotState.Groups) != 1 || gotState.Folds[0].ID == "" {
+		t.Fatalf("persisted reader state: %+v %v", gotState, err)
+	}
+}

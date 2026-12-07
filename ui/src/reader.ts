@@ -2,13 +2,27 @@ import { call, canAttach, canMessage, canOpenLinks, escapeHTML as html, openLink
 import { openDrawer } from './drawer.ts'
 import type { DrawerTab } from './drawer.ts'
 import { anchorAt, extractPreview } from './footnotes.ts'
-import { blockAt, mountHighlights } from './highlights.ts'
+import { blockAt, blockText, mountHighlights, rangeInBlock } from './highlights.ts'
+import type { SelectedAnchorDraft } from './highlights.ts'
 import { icon } from './icons.ts'
-import { bookTitle, flattenTOC, isRestoringSavedProgress, percent, recordJump, shouldFlushProgress, state } from './state.ts'
-import type { BookOpening, Chapter, ContextInput, HighlightInput, Jump, JumpOrigin, Prefs, Progress } from './state.ts'
+import type { IconName } from './icons.ts'
+import { effectivePDFMode, mountPDFPageStage } from './pdf-view.ts'
+import type { PDFZoom } from './pdf-view.ts'
+import { mountPinLayer } from './pin-layer.ts'
+import {
+  blocksBetween, bookTitle, cardToUpsertInput, computeVisibleBlocks, defaultPinGeometry, defaultReaderState,
+  dogEarSlots, flattenTOC, foldsBetweenAnchors, getDogEar, isRestoringSavedProgress, mergeChapterCards,
+  percent, recordJump, removeDogEar, shouldFlushProgress, state, toAnchorInput, upsertDogEar,
+} from './state.ts'
+import type {
+  BookOpening, CardGroup, Chapter, CollapseRange, Color, ContextInput, DocReaderState, FlowCardAnchorInput,
+  Jump, JumpOrigin, OpenTarget, PDFRectCardAnchorInput, Prefs, Progress, ReadingCard, UpsertCardInput,
+} from './state.ts'
+import { mountWorkbench, orderCardGroups } from './workbench.ts'
 
 const ratio = (value: number) => Math.max(0, Math.min(1, value))
-const navButton = (action: string, label: string, glyph: Parameters<typeof icon>[0]) =>
+const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value))
+const navButton = (action: string, label: string, glyph: IconName) =>
   `<button type="button" class="icon-btn" data-${action} title="${label}" aria-label="${label}">${icon(glyph, 15)}</button>`
 
 export function copyFallback(text: string) {
@@ -49,55 +63,128 @@ async function copyFeedback(text: string, button: HTMLButtonElement) {
   }
 }
 
-export function mountReader(view: HTMLElement, opening: BookOpening, firstChapter: Chapter, initialJump: Jump, back: () => void, lifetime: AbortSignal) {
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+export function mountReader(
+  view: HTMLElement,
+  opening: BookOpening,
+  firstChapter: Chapter,
+  initialJump: Jump,
+  back: () => void,
+  lifetime: AbortSignal,
+  openExternalTarget?: (target: OpenTarget) => void,
+) {
   let { book, toc } = opening
   let title = bookTitle(book)
   let tocNodes = flattenTOC(toc ?? [])
   let chapter = firstChapter
+  let readerState: DocReaderState = opening.readerState ?? defaultReaderState(book.docId)
+  readerState.folds ??= []
+  readerState.dogEars ??= []
+  readerState.groups = orderCardGroups(readerState.groups ?? [])
+  if (typeof readerState.contextWindow !== 'number') readerState.contextWindow = 2
+
   const jumpHistory: JumpOrigin[] = []
   const previewCache = new Map<string, { root: HTMLElement; title: string }>()
+  const tempExpandedSqueezeBlocks = new Set<string>()
+  const allBookCardsById = new Map<string, ReadingCard>()
+  const deletedCardIds = new Set<string>()
+  let fullBookCardsLoaded = false
+
+  let pendingFoldStart: { chapterHref: string; blockId: string } | undefined
   let previewRequest: AbortController | undefined
   let previewLink: HTMLAnchorElement | undefined
-  let highlightCount = opening.highlightsCount
+  let cardsCount = opening.cardsCount ?? opening.highlightsCount
+  let chapterCards: ReadingCard[] = mergeChapterCards(chapter.cards, chapter.highlights)
+  for (const initialCard of chapterCards) {
+    allBookCardsById.set(initialCard.id, initialCard)
+  }
+
   let chapterLifetime: AbortController | undefined
   let assets: AbortController | undefined
   let transition: AbortController | undefined
   let closeDrawer: (() => void) | undefined
   let progressTimer: number
+  let readerStateTimer: number
+  let readerStateDirty = false
   let lastSavedKey = ''
   let progressWrites = Promise.resolve()
+  let readerStateWrites = Promise.resolve()
   let mutations = Promise.resolve()
-  let loadingHighlights = Promise.resolve()
+  let loadingCards = Promise.resolve()
   let contextWrites = Promise.resolve()
   let contextLabel = ''
   let highlights: ReturnType<typeof mountHighlights> | undefined
+  let pdfStage: ReturnType<typeof mountPDFPageStage> | undefined
+  let pdfZoom: PDFZoom = 'fit'
+  let pdfCropMode = false
   let blockPositions: HTMLElement[] = []
   let chapterFragment: string | undefined
   let pendingRestore: Jump | undefined
   let restoringProgrammatically = false
   let initialRender = true
 
+  let findOpen = false
+  let findQuery = ''
+  let findHits: { blockId: string; range: Range }[] = []
+  let findActiveIndex = 0
+
+  const paneRoot = view.closest<HTMLElement>('.pane') ?? view
+  let workbenchPref: 'auto' | 'open' | 'closed' = 'auto'
+  let isWideContainer = (paneRoot.getBoundingClientRect().width || view.getBoundingClientRect().width) >= 860
+  let workbenchWidthPx = 360
+  let workbenchTrayHeightPx: number | undefined
+
   view.onclick = null
   view.innerHTML = `<header class="top-rail"><div class="rail-left">
       ${navButton('back', '返回书架', 'back')}<span class="rail-title" title="${html(title)}">${html(title)}</span>
     </div><div class="rail-right">
-      ${navButton('toc', '目录', 'list')}${navButton('search', '搜索', 'search')}${navButton('typo', '排版设置', 'type')}
+      ${navButton('toc', '目录', 'list')}${navButton('search', '全书搜索', 'search')}${navButton('typo', '排版设置', 'type')}
       ${book.kind === 'markdown' ? navButton('refresh', '刷新本地 Markdown', 'refresh') : ''}
       ${canAttach() ? `<button type="button" class="icon-btn is-subtle" data-attach-chapter>${icon('clip', 13)}附本章</button>` : ''}
     </div></header>
-    <div class="typo-dock" hidden></div>
-    <main class="pane-body reader-scroll"><article class="prose"></article></main>
-    <div class="preview-dock"></div>
-    <div class="context-bar" hidden><div class="context-bar-label">${icon('clip', 13)}<span></span></div>
-      <button type="button" class="context-bar-clear">清除</button></div>
-    <div class="progress-track"><div class="progress-fill"></div></div>
-    <footer class="bottom-rail">
-      <button type="button" class="nav-btn" data-prev>${icon('left', 13)}上一章</button>
-      <button type="button" class="nav-btn is-jump-back" data-jump-back hidden>${icon('back', 12)}返回原处</button>
-      <span class="rail-meta" data-progress></span>
-      <button type="button" class="nav-btn" data-next>下一章${icon('right', 13)}</button>
-    </footer>`
+    <div class="reading-bar" role="toolbar" aria-label="主动阅读控制栏"></div>
+    <div class="reader-workspace">
+      <div class="reader-main-col">
+        <div class="find-bar" hidden>
+          <div class="find-input-wrap">${icon('search', 13)}
+            <input type="search" class="find-input" placeholder="页内查找…" aria-label="页内查找" spellcheck="false">
+          </div>
+          <span class="find-count" data-find-count aria-live="polite"></span>
+          <button type="button" class="icon-btn find-ctl" data-find-prev title="上一处 (Shift+Enter)" aria-label="上一处">${icon('up', 13)}</button>
+          <button type="button" class="icon-btn find-ctl" data-find-next title="下一处 (Enter)" aria-label="下一处">${icon('down', 13)}</button>
+          <button type="button" class="icon-btn find-ctl" data-find-close title="关闭页内查找 (Esc)" aria-label="关闭页内查找">${icon('close', 13)}</button>
+        </div>
+        <div class="typo-dock" hidden></div>
+        <main class="pane-body reader-scroll"><article class="prose"></article></main>
+        <div class="preview-dock"></div>
+        <div class="context-bar" hidden><div class="context-bar-label">${icon('clip', 13)}<span></span></div>
+          <button type="button" class="context-bar-clear">清除</button></div>
+        <div class="progress-track"><div class="progress-fill"></div></div>
+        <footer class="bottom-rail">
+          <button type="button" class="nav-btn" data-prev>${icon('left', 13)}${book.kind === 'pdf' ? '上一页' : '上一章'}</button>
+          <div class="rail-center">
+            <button type="button" class="nav-btn is-jump-back" data-jump-back hidden>${icon('back', 12)}返回原处</button>
+            <div class="dog-ear-bar" role="group" aria-label="折角书签"></div>
+            <span class="rail-meta" data-progress></span>
+          </div>
+          <button type="button" class="nav-btn" data-next>${book.kind === 'pdf' ? '下一页' : '下一章'}${icon('right', 13)}</button>
+        </footer>
+      </div>
+      <div class="workbench-splitter" role="separator" aria-label="调整编排台尺寸" tabindex="0" hidden></div>
+      <aside class="workbench-pane" aria-label="卡片编排台" hidden></aside>
+    </div>`
 
+  const readingBar = view.querySelector<HTMLElement>('.reading-bar')!
+  const workspaceEl = view.querySelector<HTMLElement>('.reader-workspace')!
+  const mainColEl = view.querySelector<HTMLElement>('.reader-main-col')!
+  const workbenchSplitter = view.querySelector<HTMLElement>('.workbench-splitter')!
+  const workbenchHost = view.querySelector<HTMLElement>('.workbench-pane')!
+  const findBar = view.querySelector<HTMLElement>('.find-bar')!
+  const findInput = findBar.querySelector<HTMLInputElement>('.find-input')!
+  const findCountEl = findBar.querySelector<HTMLElement>('[data-find-count]')!
   const viewport = view.querySelector<HTMLElement>('.reader-scroll')!
   const prose = view.querySelector<HTMLElement>('.prose')!
   const dock = view.querySelector<HTMLElement>('.typo-dock')!
@@ -105,18 +192,607 @@ export function mountReader(view: HTMLElement, opening: BookOpening, firstChapte
   const prev = view.querySelector<HTMLButtonElement>('[data-prev]')!
   const next = view.querySelector<HTMLButtonElement>('[data-next]')!
   const jumpBack = view.querySelector<HTMLButtonElement>('[data-jump-back]')!
+  const dogEarBar = view.querySelector<HTMLElement>('.dog-ear-bar')!
   const refreshButton = view.querySelector<HTMLButtonElement>('[data-refresh]')
   const railTitle = view.querySelector<HTMLElement>('.rail-title')!
   const previewDock = view.querySelector<HTMLElement>('.preview-dock')!
   const bar = view.querySelector<HTMLElement>('.context-bar')!
   const clear = bar.querySelector<HTMLButtonElement>('button')!
 
+  function hasPDFPage(): boolean {
+    return book.kind === 'pdf' && Boolean(chapter.pdfPage)
+  }
+
+  function isPdfPageMode(): boolean {
+    return hasPDFPage() && effectivePDFMode(readerState.pdfMode) === 'page'
+  }
+
+  function activeContentRoot(): HTMLElement {
+    return pdfStage ? pdfStage.textLayer : prose
+  }
+
+  function isWorkbenchOpen(): boolean {
+    return workbenchPref === 'auto' ? isWideContainer : workbenchPref === 'open'
+  }
+
+  function syncWorkspaceLayout() {
+    const open = isWorkbenchOpen()
+    workbenchSplitter.hidden = !open
+    workbenchHost.hidden = !open
+    workspaceEl.classList.toggle('has-workbench', open)
+    workspaceEl.style.setProperty('--sr-wb-width', `${workbenchWidthPx}px`)
+    if (workbenchTrayHeightPx !== undefined) {
+      workspaceEl.style.setProperty('--sr-wb-tray-h', `${workbenchTrayHeightPx}px`)
+    } else {
+      workspaceEl.style.removeProperty('--sr-wb-tray-h')
+    }
+    workbenchSplitter.setAttribute('aria-orientation', isWideContainer ? 'vertical' : 'horizontal')
+  }
+
+  function recomputeBookCardCount(): number {
+    let count = 0
+    for (const card of allBookCardsById.values()) {
+      if (card.docId === book.docId || card.anchors.some(a => a.docId === book.docId)) {
+        count++
+      }
+    }
+    return fullBookCardsLoaded ? count : Math.max(cardsCount, count)
+  }
+
+  function flushReaderState(): Promise<void> {
+    window.clearTimeout(readerStateTimer)
+    if (!readerStateDirty || lifetime.aborted) return readerStateWrites
+    readerStateDirty = false
+    const snapshotState: DocReaderState = {
+      docId: book.docId,
+      pdfMode: readerState.pdfMode || 'page',
+      contextWindow: readerState.contextWindow,
+      highlightSqueeze: readerState.highlightSqueeze,
+      folds: readerState.folds.map(fold => ({ ...fold })),
+      dogEars: readerState.dogEars.map(entry => ({
+        ...entry,
+        folds: entry.folds ? entry.folds.map(fold => ({ ...fold })) : [],
+      })),
+      groups: readerState.groups.map(group => ({ ...group })),
+    }
+    readerStateWrites = readerStateWrites
+      .then(() => call('save_reader_state', snapshotState))
+      .then(() => {}, reportError)
+    return readerStateWrites
+  }
+
+  function scheduleReaderStateSave() {
+    readerStateDirty = true
+    window.clearTimeout(readerStateTimer)
+    readerStateTimer = window.setTimeout(() => { void flushReaderState() }, 280)
+  }
+
+  function mutate<T>(change: () => Promise<T>): Promise<T> {
+    const task = mutations.then(() => loadingCards).then(change)
+    mutations = task.then(() => {}, () => {})
+    return task
+  }
+
+  function applyCardUpdateLocally(saved: ReadingCard) {
+    deletedCardIds.delete(saved.id)
+    const wasKnown = allBookCardsById.has(saved.id)
+    allBookCardsById.set(saved.id, saved)
+    if (!fullBookCardsLoaded && !wasKnown && saved.docId === book.docId) {
+      cardsCount++
+    } else {
+      cardsCount = recomputeBookCardCount()
+    }
+
+    const belongsToChapter = saved.anchors.some(a =>
+      a.chapterHref === chapter.chapterHref && (a.docId || saved.docId) === book.docId,
+    )
+    if (belongsToChapter) {
+      const idx = chapterCards.findIndex(item => item.id === saved.id)
+      if (idx >= 0) chapterCards[idx] = saved
+      else chapterCards.push(saved)
+    } else {
+      chapterCards = chapterCards.filter(item => item.id !== saved.id)
+    }
+    chapter.cards = chapterCards
+  }
+
+  function refreshAllCardSurfaces() {
+    if (lifetime.aborted) return
+    const allCards = Array.from(allBookCardsById.values())
+    workbench.setCards(allCards)
+    highlights?.draw(chapterCards)
+    pdfStage?.setCards(chapterCards)
+    if (!isPdfPageMode() && readerState.highlightSqueeze) applyFolds()
+    renderReadingBar()
+  }
+
+  async function saveCardMutation(input: UpsertCardInput): Promise<ReadingCard> {
+    return mutate(async () => {
+      const { card } = await call('upsert_card', input)
+      applyCardUpdateLocally(card)
+      pinLayer.upsertExternal(card)
+      refreshAllCardSurfaces()
+      return card
+    })
+  }
+
+  async function saveCardsBatchMutation(inputs: UpsertCardInput[]): Promise<void> {
+    if (inputs.length === 0) return
+    return mutate(async () => {
+      for (const input of inputs) {
+        const { card } = await call('upsert_card', input)
+        applyCardUpdateLocally(card)
+        pinLayer.upsertExternal(card)
+      }
+      refreshAllCardSurfaces()
+    })
+  }
+
+  async function deleteCardMutation(id: string): Promise<void> {
+    return mutate(async () => {
+      deletedCardIds.add(id)
+      try {
+        await call('delete_card', { id })
+      } catch (error) {
+        deletedCardIds.delete(id)
+        throw error
+      }
+      allBookCardsById.delete(id)
+      cardsCount = fullBookCardsLoaded ? recomputeBookCardCount() : Math.max(0, cardsCount - 1)
+      chapterCards = chapterCards.filter(item => item.id !== id)
+      chapter.cards = chapterCards
+      chapter.highlights = chapter.highlights.filter(item => item.id !== id)
+      pinLayer.removeExternal(id)
+      refreshAllCardSurfaces()
+    })
+  }
+
+  function writeContext(build: () => Promise<{ markdownText: string; pillLabel: string } | undefined>) {
+    const task = contextWrites.then(async () => {
+      const built = await build()
+      await updateContext(built?.markdownText)
+      contextLabel = built?.pillLabel ?? ''
+      if (!lifetime.aborted) {
+        bar.hidden = !contextLabel
+        bar.querySelector('span')!.textContent = contextLabel ? `已附到对话 · ${contextLabel}` : ''
+      }
+    })
+    contextWrites = task.then(() => {}, () => {})
+    return task
+  }
+
+  function setContext(input?: ContextInput) {
+    return writeContext(async () => input ? call('build_context', input) : undefined)
+  }
+
+  function attachMarkdown(markdownText: string, pillLabel: string) {
+    return writeContext(async () => ({ markdownText, pillLabel }))
+  }
+
+  function handleParallelView(card: ReadingCard, targetChapterHref: string, firstBlockId: string) {
+    void (async () => {
+      let switchedMode = false
+      if (hasPDFPage() && effectivePDFMode(readerState.pdfMode) !== 'flow') {
+        readerState.pdfMode = 'flow'
+        pdfCropMode = false
+        switchedMode = true
+      }
+      if (chapter.chapterHref !== targetChapterHref) {
+        await go({ href: targetChapterHref, blockId: firstBlockId, pulse: true })
+      } else if (switchedMode) {
+        render({ blockId: firstBlockId, pulse: true })
+      }
+      if (lifetime.aborted || chapter.chapterHref !== targetChapterHref) return
+      const blockIds = blockPositions.map(el => el.dataset.blockId!).filter(Boolean)
+      const autoFolds = foldsBetweenAnchors(blockIds, card.anchors, targetChapterHref, book.docId)
+      readerState.folds = [
+        ...readerState.folds.filter(fold => fold.chapterHref !== targetChapterHref),
+        ...autoFolds,
+      ]
+      applyFolds()
+      renderReadingBar()
+      scheduleReaderStateSave()
+      restore({ blockId: firstBlockId, pulse: true })
+    })()
+  }
+
+  function handleCrossBookJump(anchor: { docId?: string; chapterHref: string; startBlockId?: string }) {
+    if (!openExternalTarget || !anchor.docId) return
+    openExternalTarget({
+      initialView: 'reader',
+      targetDocId: anchor.docId,
+      targetChapterHref: anchor.chapterHref,
+      targetBlockId: anchor.startBlockId,
+    })
+  }
+
+  const pinLayer = mountPinLayer(mainColEl, Array.from(allBookCardsById.values()), {
+    book,
+    canAttach: canAttach(),
+    canMessage: canMessage(),
+    saveCard: saveCardMutation,
+    deleteCard: deleteCardMutation,
+    attachCard: card => setContext({ docId: card.docId, mode: 'cards', cardIds: [card.id] }),
+    askCard: async card => {
+      const { markdownText } = await call('build_context', { docId: card.docId, mode: 'cards', cardIds: [card.id] })
+      lifetime.throwIfAborted()
+      await sendQuestion(`请结合这张阅读卡片帮我分析与展开。\n\n${markdownText}`)
+    },
+    onJump: target => { void go(target) },
+    onCrossBookJump: handleCrossBookJump,
+    onParallelView: handleParallelView,
+    onPinStateChange: () => {
+      if (!lifetime.aborted) workbench.refreshPinStates()
+    },
+    onError: reportError,
+  }, lifetime)
+
+  const workbench = mountWorkbench(
+    workbenchHost,
+    Array.from(allBookCardsById.values()),
+    readerState.groups,
+    {
+      book,
+      getTOC: () => toc ?? [],
+      canAttach: canAttach(),
+      isCardPinned: cardId => pinLayer.isCardPinned(cardId),
+      onTogglePin: card => pinLayer.toggleCardPin(card),
+      onSaveCard: saveCardMutation,
+      onSaveCardsBatch: saveCardsBatchMutation,
+      onDeleteCard: deleteCardMutation,
+      onUpdateGroups: (nextGroups: CardGroup[]) => {
+        readerState.groups = orderCardGroups(nextGroups)
+        scheduleReaderStateSave()
+      },
+      onFlushGroups: () => flushReaderState(),
+      onAttachOutline: cardIds => setContext({
+        docId: book.docId,
+        mode: 'cards',
+        ...(cardIds ? { cardIds } : {}),
+      }),
+      onCopyText: copyFeedback,
+      onJump: target => { void go(target) },
+      onCrossBookJump: handleCrossBookJump,
+      onParallelView: handleParallelView,
+      onClose: () => {
+        workbenchPref = 'closed'
+        syncWorkspaceLayout()
+        renderReadingBar()
+      },
+      onError: reportError,
+    },
+    lifetime,
+  )
+
+  async function loadAllBookCards(signal: AbortSignal) {
+    const loaded: ReadingCard[] = []
+    let offset = 0
+    while (!signal.aborted) {
+      const res = await call('list_cards', {
+        docId: book.docId,
+        includeGlobalPinned: true,
+        offset,
+      }, signal)
+      if (signal.aborted) return
+      loaded.push(...res.cards)
+      offset += res.cards.length
+      if (!res.hasMore || res.cards.length === 0) break
+    }
+    const legacy = await call('list_highlights', { docId: book.docId, limit: 200 }, signal)
+    if (signal.aborted) return
+    const merged = mergeChapterCards(loaded, legacy.highlights)
+    for (const card of merged) {
+      if (deletedCardIds.has(card.id)) continue
+      const existing = allBookCardsById.get(card.id)
+      if (!existing || card.updatedAt > existing.updatedAt) {
+        allBookCardsById.set(card.id, card)
+      }
+    }
+    fullBookCardsLoaded = true
+    cardsCount = recomputeBookCardCount()
+    const allCards = Array.from(allBookCardsById.values())
+    pinLayer.replaceCards(allCards)
+    workbench.setCards(allCards)
+    renderReadingBar()
+  }
+
+  loadingCards = loadAllBookCards(lifetime).catch(error => {
+    if (!lifetime.aborted) reportError(error)
+  })
+
+  function renderReadingBar() {
+    const pdfHasLayout = hasPDFPage()
+    const pageMode = isPdfPageMode()
+    const manualChapterFolds = readerState.folds.filter(fold => fold.chapterHref === chapter.chapterHref)
+    const squeeze = readerState.highlightSqueeze
+    const ctxWin = clampContextWin(readerState.contextWindow)
+    const foldStartHere = pendingFoldStart?.chapterHref === chapter.chapterHref ? pendingFoldStart.blockId : undefined
+    const wbOpen = isWorkbenchOpen()
+
+    const pdfModeSegment = pdfHasLayout
+      ? `<div class="seg-group pdf-mode-group" role="group" aria-label="PDF 视图模式">
+           <button type="button" class="seg-btn${pageMode ? ' is-active' : ''}" data-pdf-mode="page" aria-pressed="${pageMode}">原版页</button>
+           <button type="button" class="seg-btn${!pageMode ? ' is-active' : ''}" data-pdf-mode="flow" aria-pressed="${!pageMode}">流式重排</button>
+         </div>`
+      : ''
+
+    const modeTools = pageMode
+      ? `<button type="button" class="seg-btn${pdfCropMode ? ' is-active' : ''}" data-crop-toggle aria-pressed="${pdfCropMode}" title="框选图表摘录（也可按住 Alt 拖拽框选）">${icon('crop', 12)}框选摘录</button>`
+      : `<button type="button" class="seg-btn${squeeze ? ' is-active' : ''}" data-squeeze-toggle aria-pressed="${squeeze}" title="仅看含标注或卡片的正文段落">${icon('fold', 12)}仅看标注</button>
+         <div class="seg-group ctx-win-group" role="group" aria-label="保留上下文段数">
+           ${[0, 1, 2].map(win => `<button type="button" class="seg-btn${ctxWin === win ? ' is-active' : ''}" data-ctx-win="${win}" aria-pressed="${ctxWin === win}" title="标注前后保留 ${win} 段上下文">${win}段</button>`).join('')}
+         </div>
+         ${manualChapterFolds.length > 0 ? `<button type="button" class="tb-btn is-active" data-unfold-chapter title="展开本章全部手动折叠">${icon('unfold', 11)}展开 (${manualChapterFolds.length})</button>` : ''}
+         ${foldStartHere ? `<span class="fold-anchor-pill">起点 ${html(foldStartHere)} · 点目标段折叠 <button type="button" class="fold-anchor-cancel" data-cancel-fold aria-label="取消折叠起点">×</button></span>` : ''}`
+
+    readingBar.innerHTML = `<div class="reading-bar-left">
+        ${pdfModeSegment}
+        ${modeTools}
+      </div>
+      <div class="reading-bar-right">
+        <button type="button" class="icon-btn is-subtle" data-new-synthesis title="新建顶层写作综合卡">${icon('plus', 12)}写作卡</button>
+        <button type="button" class="icon-btn${wbOpen ? ' is-active' : ''}" data-workbench-toggle aria-expanded="${wbOpen}" title="展开或收起卡片编排台">${icon('layout', 13)}<span>编排台 (${cardsCount})</span></button>
+        <button type="button" class="icon-btn${findOpen ? ' is-active' : ''}" data-find-toggle aria-pressed="${findOpen}" title="页内查找 (Cmd/Ctrl+F)" aria-label="页内查找">${icon('search', 13)}</button>
+      </div>`
+  }
+
+  function clampContextWin(val: number): 0 | 1 | 2 {
+    if (val <= 0) return 0
+    if (val === 1) return 1
+    return 2
+  }
+
+  function renderDogEars() {
+    dogEarBar.innerHTML = dogEarSlots.map(slot => {
+      const entry = getDogEar(readerState.dogEars, slot)
+      if (!entry) {
+        return `<button type="button" class="dog-ear-btn" data-dog-ear="${slot}" title="折角书签 ${slot}：点击记录当前位置与折叠状态" aria-label="记录折角书签 ${slot}">${icon('bookmark', 11)}${slot}</button>`
+      }
+      const tip = `折角书签 ${slot}：${entry.label || entry.chapterHref}（点击跳转并恢复折叠，Shift+点击清除）`
+      return `<span class="dog-ear-slot is-occupied">
+        <button type="button" class="dog-ear-btn is-occupied" data-dog-ear="${slot}" title="${html(tip)}" aria-label="跳转折角书签 ${slot}">${icon('bookmark', 11)}${slot}</button>
+        <button type="button" class="dog-ear-clear" data-dog-ear-clear="${slot}" title="清除折角书签 ${slot}" aria-label="清除折角书签 ${slot}">×</button>
+      </span>`
+    }).join('')
+  }
+
+  function anchoredBlocksForCurrentChapter(blockIds: readonly string[]): Set<string> {
+    const anchored = new Set<string>()
+    for (const card of chapterCards) {
+      for (const anchor of card.anchors) {
+        if ((anchor.docId || card.docId) !== book.docId || anchor.chapterHref !== chapter.chapterHref) continue
+        if (anchor.startBlockId) {
+          for (const id of blocksBetween(blockIds, anchor.startBlockId, anchor.endBlockId || anchor.startBlockId)) {
+            anchored.add(id)
+          }
+        } else if (anchor.quote.exact.trim()) {
+          for (const blockEl of blockPositions) {
+            const bid = blockEl.dataset.blockId
+            if (bid && blockText(blockEl).text.includes(anchor.quote.exact.trim())) {
+              anchored.add(bid)
+            }
+          }
+        }
+      }
+    }
+    return anchored
+  }
+
+  function blockVisualTarget(el: HTMLElement): HTMLElement {
+    return el.tagName === 'TABLE' ? (el.closest<HTMLElement>('.sr-table-wrap') ?? el) : el
+  }
+
+  function applyFolds() {
+    if (isPdfPageMode()) return
+    for (const barEl of prose.querySelectorAll('.fold-bar')) barEl.remove()
+    const blockIds = blockPositions.map(el => el.dataset.blockId!).filter(Boolean)
+    const manualFolds = readerState.folds.filter(fold => fold.chapterHref === chapter.chapterHref)
+    const anchoredIds = anchoredBlocksForCurrentChapter(blockIds)
+    const visibility = computeVisibleBlocks(
+      blockIds,
+      manualFolds,
+      readerState.highlightSqueeze,
+      readerState.contextWindow,
+      anchoredIds,
+      tempExpandedSqueezeBlocks,
+    )
+
+    for (const el of blockPositions) {
+      const id = el.dataset.blockId
+      if (!id) continue
+      const isHidden = visibility.hiddenBlockIds.has(id)
+      const visual = blockVisualTarget(el)
+      visual.hidden = isHidden
+      el.classList.toggle('is-folded-block', isHidden)
+      el.classList.toggle('is-fold-start', pendingFoldStart?.chapterHref === chapter.chapterHref && pendingFoldStart.blockId === id)
+    }
+
+    for (const gap of visibility.gaps) {
+      const firstEl = blockAt(prose, gap.fromBlockId)
+      if (!firstEl) continue
+      const target = blockVisualTarget(firstEl)
+      const foldBtn = document.createElement('button')
+      foldBtn.type = 'button'
+      foldBtn.className = `fold-bar is-${gap.kind}`
+      const text = gap.kind === 'manual'
+        ? `已折叠 ${gap.count} 段 · 点击展开`
+        : `略去 ${gap.count} 段未标注正文 · 点击临时展开`
+      foldBtn.innerHTML = `${icon('unfold', 12)}<span>${html(text)}</span>`
+      foldBtn.onclick = event => {
+        event.preventDefault()
+        event.stopPropagation()
+        if (gap.kind === 'manual') {
+          const toRemove = new Set(gap.foldIds)
+          readerState.folds = readerState.folds.filter(fold => !toRemove.has(fold.id))
+          applyFolds()
+          renderReadingBar()
+          scheduleReaderStateSave()
+        } else {
+          for (const id of gap.blockIds) tempExpandedSqueezeBlocks.add(id)
+          applyFolds()
+        }
+      }
+      target.before(foldBtn)
+    }
+  }
+
+  function ensureBlockVisible(blockId: string | undefined) {
+    if (!blockId || isPdfPageMode()) return
+    const el = blockAt(prose, blockId)
+    if (!el) return
+    const visual = blockVisualTarget(el)
+    if (!visual.hidden) return
+    const blockIds = blockPositions.map(item => item.dataset.blockId!).filter(Boolean)
+    let unfoldedManual = false
+    readerState.folds = readerState.folds.filter(fold => {
+      if (fold.chapterHref !== chapter.chapterHref) return true
+      const covered = blocksBetween(blockIds, fold.fromBlockId, fold.toBlockId)
+      if (covered.includes(blockId)) {
+        unfoldedManual = true
+        return false
+      }
+      return true
+    })
+    tempExpandedSqueezeBlocks.add(blockId)
+    applyFolds()
+    if (unfoldedManual) {
+      renderReadingBar()
+      scheduleReaderStateSave()
+    }
+  }
+
+  function handleFoldSelection(spannedBlockIds: string[]) {
+    if (spannedBlockIds.length === 0 || isPdfPageMode()) return
+    const blockIds = blockPositions.map(el => el.dataset.blockId!).filter(Boolean)
+    if (spannedBlockIds.length >= 3) {
+      const fromBlockId = spannedBlockIds[0]
+      const toBlockId = spannedBlockIds[spannedBlockIds.length - 1]
+      const newFold: CollapseRange = {
+        id: `fold-${Date.now()}-${fromBlockId}-${toBlockId}`,
+        chapterHref: chapter.chapterHref,
+        fromBlockId,
+        toBlockId,
+        hiddenBlockCount: spannedBlockIds.length,
+      }
+      pendingFoldStart = undefined
+      readerState.folds = [...readerState.folds, newFold]
+      applyFolds()
+      renderReadingBar()
+      scheduleReaderStateSave()
+      return
+    }
+
+    const clickedId = spannedBlockIds[0]
+    if (pendingFoldStart?.chapterHref === chapter.chapterHref && pendingFoldStart.blockId !== clickedId) {
+      const span = blocksBetween(blockIds, pendingFoldStart.blockId, clickedId)
+      if (span.length > 0) {
+        const newFold: CollapseRange = {
+          id: `fold-${Date.now()}-${span[0]}-${span[span.length - 1]}`,
+          chapterHref: chapter.chapterHref,
+          fromBlockId: span[0],
+          toBlockId: span[span.length - 1],
+          hiddenBlockCount: span.length,
+        }
+        pendingFoldStart = undefined
+        readerState.folds = [...readerState.folds, newFold]
+        applyFolds()
+        renderReadingBar()
+        scheduleReaderStateSave()
+        return
+      }
+    }
+
+    pendingFoldStart = { chapterHref: chapter.chapterHref, blockId: clickedId }
+    applyFolds()
+    renderReadingBar()
+  }
+
+  function clearFindHighlights() {
+    if (typeof CSS !== 'undefined' && 'highlights' in CSS) {
+      CSS.highlights.delete('sr-search-hit')
+      CSS.highlights.delete('sr-search-active')
+    }
+  }
+
+  function paintFindHighlights(scrollToActive = false) {
+    if (typeof CSS !== 'undefined' && 'highlights' in CSS && typeof Highlight !== 'undefined') {
+      const allSet = new Highlight()
+      const activeSet = new Highlight()
+      findHits.forEach((hit, idx) => {
+        if (idx === findActiveIndex) activeSet.add(hit.range)
+        else allSet.add(hit.range)
+      })
+      CSS.highlights.set('sr-search-hit', allSet)
+      CSS.highlights.set('sr-search-active', activeSet)
+    }
+    if (!findQuery.trim()) {
+      findCountEl.textContent = ''
+    } else {
+      findCountEl.textContent = findHits.length ? `${findActiveIndex + 1} / ${findHits.length}` : '0 / 0'
+    }
+    if (scrollToActive && findHits[findActiveIndex]) {
+      const active = findHits[findActiveIndex]
+      ensureBlockVisible(active.blockId)
+      const rect = active.range.getBoundingClientRect()
+      const vpRect = viewport.getBoundingClientRect()
+      if (rect.height > 0 && (rect.top < vpRect.top + 28 || rect.bottom > vpRect.bottom - 28)) {
+        viewport.scrollTop = Math.max(0, viewport.scrollTop + (rect.top - vpRect.top) - vpRect.height * 0.28)
+      }
+    }
+  }
+
+  function runInPageFind(scrollToFirst = true) {
+    findHits = []
+    findActiveIndex = 0
+    const needle = findQuery.trim()
+    if (!needle) {
+      clearFindHighlights()
+      findCountEl.textContent = ''
+      return
+    }
+    const pattern = new RegExp(escapeRegExp(needle), 'giu')
+    for (const blockEl of blockPositions) {
+      const blockId = blockEl.dataset.blockId
+      if (!blockId) continue
+      const { text } = blockText(blockEl)
+      for (const match of text.matchAll(pattern)) {
+        const start = match.index
+        const end = start + match[0].length
+        const domRange = rangeInBlock(blockEl, start, end)
+        if (domRange) findHits.push({ blockId, range: domRange })
+      }
+    }
+    paintFindHighlights(scrollToFirst)
+  }
+
+  function stepFind(delta: 1 | -1) {
+    if (!findHits.length) {
+      runInPageFind(true)
+      return
+    }
+    findActiveIndex = (findActiveIndex + delta + findHits.length) % findHits.length
+    paintFindHighlights(true)
+  }
+
+  function toggleFindBar(forceOpen?: boolean) {
+    findOpen = forceOpen ?? !findOpen
+    findBar.hidden = !findOpen
+    renderReadingBar()
+    if (findOpen) {
+      findInput.focus({ preventScroll: true })
+      findInput.select()
+      if (findQuery.trim()) runInPageFind(true)
+    } else {
+      clearFindHighlights()
+    }
+  }
+
   function typography(focus?: string) {
     const { fontFamily, fontSize, lineHeight, themeMode } = state.prefs
     const segment = (key: string, label: string, active: boolean, name = label) =>
       `<button type="button" class="seg-btn${active ? ' is-active' : ''}" data-pref="${key}" aria-label="${name}" aria-pressed="${active}">${label}</button>`
-    const step = (key: string, label: string, title: string, disabled: boolean) =>
-      `<button type="button" class="stepper-ctl" data-pref="${key}" aria-label="${title}"${disabled ? ' disabled' : ''}>${label}</button>`
+    const step = (key: string, label: string, labelTitle: string, disabled: boolean) =>
+      `<button type="button" class="stepper-ctl" data-pref="${key}" aria-label="${labelTitle}"${disabled ? ' disabled' : ''}>${label}</button>`
     dock.innerHTML = `<div class="typo-row"><div class="seg-group" role="group" aria-label="字体">
       ${segment('serif', '衬线', fontFamily === 'serif')}${segment('sans', '无衬线', fontFamily === 'sans')}</div>
       <div class="stepper">${step('sizeDown', 'A−', '减小字号', fontSize <= 13)}<output>${fontSize}px</output>${step('sizeUp', 'A+', '增大字号', fontSize >= 20)}</div>
@@ -136,6 +812,7 @@ export function mountReader(view: HTMLElement, opening: BookOpening, firstChapte
     let block: HTMLElement | undefined
     let rect: DOMRect | undefined
     for (const candidate of blockPositions) {
+      if (blockVisualTarget(candidate).hidden) continue
       const candidateRect = candidate.getBoundingClientRect()
       if (candidateRect.height > 0 && candidateRect.bottom > top + 1 && candidateRect.top < bottom) {
         block = candidate
@@ -155,8 +832,9 @@ export function mountReader(view: HTMLElement, opening: BookOpening, firstChapte
 
   function paintProgress(progress: Progress) {
     const value = percent(progress.percent)
+    const unit = book.kind === 'pdf' ? '页' : '章'
     view.querySelector<HTMLElement>('.progress-fill')!.style.width = `${value}%`
-    view.querySelector('[data-progress]')!.textContent = `${chapter.spineIndex + 1} / ${chapter.spineCount} 章 · ${value}%`
+    view.querySelector('[data-progress]')!.textContent = `${chapter.spineIndex + 1}/${chapter.spineCount}${unit} · ${value}%`
   }
 
   function flush() {
@@ -178,8 +856,12 @@ export function mountReader(view: HTMLElement, opening: BookOpening, firstChapte
   }
 
   function restore(target: Jump, fallbackScrollTop = 0) {
-    const node = (target.fragment && anchorAt(prose, target.fragment)) ||
-      (target.blockId && blockAt(prose, target.blockId))
+    const root = activeContentRoot()
+    const fragNode = target.fragment ? anchorAt(root, target.fragment) : undefined
+    const fragBlockId = fragNode?.closest<HTMLElement>('[data-block-id]')?.dataset.blockId ??
+      fragNode?.querySelector<HTMLElement>('[data-block-id]')?.dataset.blockId
+    ensureBlockVisible(target.blockId ?? fragBlockId)
+    const node = fragNode || (target.blockId ? blockAt(root, target.blockId) : undefined)
     restoringProgrammatically = true
     try {
       if (!node) {
@@ -219,6 +901,7 @@ export function mountReader(view: HTMLElement, opening: BookOpening, firstChapte
 
   function hydrate() {
     assets?.abort()
+    if (isPdfPageMode()) return
     const controller = new AbortController()
     assets = controller
     const images = Array.from(prose.querySelectorAll<HTMLImageElement>('img[data-sr-asset]:not([src])'))
@@ -253,129 +936,308 @@ export function mountReader(view: HTMLElement, opening: BookOpening, firstChapte
       for (const entry of entries) {
         if (!entry.isIntersecting) continue
         observer.unobserve(entry.target)
-        load(entry.target as HTMLImageElement)
+        if (entry.target instanceof HTMLImageElement) load(entry.target)
       }
     }, { root: viewport, rootMargin: '420px 0px' })
     images.forEach(image => observer.observe(image))
     controller.signal.addEventListener('abort', () => observer.disconnect(), { once: true })
   }
 
-  function mutate<T>(change: () => Promise<T>): Promise<T> {
-    const task = mutations.then(() => loadingHighlights).then(change)
-    mutations = task.then(() => {}, () => {})
-    return task
-  }
-
-  function remove(id: string) {
-    return mutate(async () => {
-      await call('delete_highlight', { id })
-      highlightCount = Math.max(0, highlightCount - 1)
-      chapter.highlights = chapter.highlights.filter(value => value.id !== id)
-      if (!lifetime.aborted) highlights?.draw(chapter.highlights)
-    })
-  }
-
-  function writeContext(build: () => Promise<{ markdownText: string; pillLabel: string } | undefined>) {
-    const task = contextWrites.then(async () => {
-      const built = await build()
-      await updateContext(built?.markdownText)
-      contextLabel = built?.pillLabel ?? ''
-      if (!lifetime.aborted) {
-        bar.hidden = !contextLabel
-        bar.querySelector('span')!.textContent = contextLabel ? `已附到对话 · ${contextLabel}` : ''
-      }
-    })
-    contextWrites = task.then(() => {}, () => {})
-    return task
-  }
-
-  function setContext(input?: ContextInput) {
-    return writeContext(async () => input ? call('build_context', input) : undefined)
-  }
-
-  function attachMarkdown(markdownText: string, pillLabel: string) {
-    return writeContext(async () => ({ markdownText, pillLabel }))
-  }
-
-  function selectionContext(value: HighlightInput): ContextInput {
+  function selectionContext(anchor: FlowCardAnchorInput, note?: string): ContextInput {
     return {
-      docId: value.docId, chapterHref: value.chapterHref, mode: 'selection', blockId: value.blockId,
-      quote: value.quote.exact, note: value.note,
+      docId: book.docId,
+      chapterHref: anchor.chapterHref,
+      mode: 'selection',
+      blockId: anchor.startBlockId,
+      quote: anchor.quote.exact,
+      note,
     }
   }
 
-  async function loadHighlights(rendered: Chapter, signal: AbortSignal) {
+  async function loadTruncatedChapterCards(rendered: Chapter, signal: AbortSignal) {
+    let offset = rendered.cards?.length ?? 0
     while (!signal.aborted) {
-      const data = await call('list_highlights', {
-        docId: book.docId, chapterHref: rendered.chapterHref, offset: rendered.highlights.length,
+      const data = await call('list_cards', {
+        docId: book.docId,
+        chapterHref: rendered.chapterHref,
+        includeGlobalPinned: true,
+        offset,
       }, signal)
       if (signal.aborted) return
-      rendered.highlights.push(...data.highlights)
-      if (!data.hasMore) break
+      rendered.cards = [...(rendered.cards ?? []), ...data.cards]
+      offset += data.cards.length
+      if (!data.hasMore || data.cards.length === 0) break
     }
-    if (!signal.aborted) highlights?.draw(rendered.highlights)
+    if (!signal.aborted && chapter === rendered) {
+      const merged = mergeChapterCards(rendered.cards, rendered.highlights)
+        .filter(card => !deletedCardIds.has(card.id))
+      for (const card of merged) {
+        const existing = allBookCardsById.get(card.id)
+        if (!existing || card.updatedAt > existing.updatedAt) {
+          allBookCardsById.set(card.id, card)
+        }
+      }
+      chapterCards = merged.map(card => allBookCardsById.get(card.id) ?? card)
+      rendered.cards = chapterCards
+      refreshAllCardSurfaces()
+    }
   }
 
   function render(target: Jump, fallbackScrollTop?: number) {
     dismissPreview()
     chapterLifetime?.abort()
+    pdfStage = undefined
     chapterLifetime = new AbortController()
     const signal = chapterLifetime.signal
     const rendered = chapter
     rendered.highlights ??= []
-    chapterFragment = target.fragment
-    const attachment = book.attachmentKey ?? book.parentItemKey
-    const source = book.kind === 'markdown' ? book.filePath ?? '本地 Markdown' : attachment ? `Zotero · ${attachment}` : 'Zotero'
-    prose.innerHTML = `<div class="ch-kicker">
-      ${book.kind === 'markdown' ? '<span class="tag is-accent">Markdown</span>' : `<span>第 ${chapter.spineIndex + 1} / ${chapter.spineCount} 章</span><span>·</span>`}
-      <span class="chapter-source${book.kind === 'markdown' ? ' is-markdown' : ''}" title="${html(source)}">${html(source)}</span></div>${chapter.html}`
-    if (!prose.querySelector('h1')) {
-      const heading = document.createElement('h1')
-      heading.textContent = chapter.title
-      prose.querySelector('.ch-kicker')!.after(heading)
-    }
-    blockPositions = Array.from(prose.querySelectorAll<HTMLElement>('[data-block-id]'))
-    if (!canOpenLinks()) {
-      for (const link of prose.querySelectorAll('a[href^="http"]')) {
-        link.removeAttribute('href')
-        link.setAttribute('aria-disabled', 'true')
-        link.setAttribute('tabindex', '-1')
+    const mergedChapterCards = mergeChapterCards(rendered.cards, rendered.highlights)
+      .filter(card => !deletedCardIds.has(card.id))
+    for (const card of mergedChapterCards) {
+      const prevKnown = allBookCardsById.get(card.id)
+      if (!prevKnown || card.updatedAt > prevKnown.updatedAt) {
+        allBookCardsById.set(card.id, card)
       }
     }
+    chapterCards = mergedChapterCards.map(card => allBookCardsById.get(card.id) ?? card)
+
+    tempExpandedSqueezeBlocks.clear()
+    if (pendingFoldStart && pendingFoldStart.chapterHref !== rendered.chapterHref) {
+      pendingFoldStart = undefined
+    }
+    chapterFragment = target.fragment
+    const attachment = book.attachmentKey ?? book.parentItemKey
+    const source = book.kind === 'markdown'
+      ? book.filePath ?? '本地 Markdown'
+      : book.docId.startsWith('pdf:')
+        ? book.filePath ?? '本地 PDF'
+        : attachment
+          ? `Zotero · ${attachment}`
+          : 'Zotero'
+
+    const pageMode = isPdfPageMode()
+    if (pageMode && chapter.pdfPage) {
+      prose.hidden = true
+      prose.replaceChildren()
+      pdfStage = mountPDFPageStage({
+        viewport,
+        book,
+        chapter,
+        pdfPage: chapter.pdfPage,
+        initialCards: chapterCards,
+        initialZoom: pdfZoom,
+        initialCropMode: pdfCropMode,
+        sourceLabel: source,
+        getActiveLinkTarget: () => pinLayer.activeEditableCard(),
+        onZoomChange: nextZoom => {
+          pdfZoom = nextZoom
+        },
+        onCropModeChange: active => {
+          pdfCropMode = active
+          renderReadingBar()
+        },
+        onFocusCard: card => {
+          pinLayer.promoteOrFocus(card)
+          if (isWorkbenchOpen()) workbench.focusCard(card.id)
+        },
+        onPinCropCard: async (anchor: PDFRectCardAnchorInput) => {
+          const pin = pinLayer.nextPinGeometry({
+            pinned: true,
+            minimized: false,
+            globalPin: false,
+            xRatio: 0.52,
+            yRatio: 0.12,
+            width: 300,
+            height: 240,
+          })
+          const saved = await saveCardMutation({
+            docId: book.docId,
+            role: 'excerpt',
+            color: 'amber',
+            anchors: [anchor],
+            pin,
+          })
+          pinLayer.upsertExternal(saved, { focusEditor: true, pulse: true })
+        },
+        onLinkCropToActive: async (anchor: PDFRectCardAnchorInput) => {
+          const active = pinLayer.activeEditableCard()
+          if (!active) throw new Error('请先在顶层钉住或激活一张可编辑卡片')
+          const duplicate = active.anchors.some(existing =>
+            existing.kind === 'pdf-rect' &&
+            (existing.docId || active.docId) === (anchor.docId || book.docId) &&
+            existing.chapterHref === anchor.chapterHref &&
+            existing.cropAssetHref === anchor.cropAssetHref,
+          )
+          const nextAnchors = duplicate
+            ? active.anchors.map(item => toAnchorInput(item))
+            : [...active.anchors.map(item => toAnchorInput(item)), anchor]
+          const saved = await saveCardMutation(cardToUpsertInput(active, { anchors: nextAnchors }))
+          pinLayer.upsertExternal(saved, { pulse: true })
+        },
+        onSaveCropToWorkbench: async (anchor: PDFRectCardAnchorInput) => {
+          const existingLocal = Array.from(allBookCardsById.values()).filter(c => c.sourceOrigin === 'local')
+          const maxOrder = existingLocal.reduce((acc, c) => Math.max(acc, c.sortOrder), -10)
+          const saved = await saveCardMutation({
+            docId: book.docId,
+            sortOrder: maxOrder + 10,
+            role: 'excerpt',
+            color: 'amber',
+            anchors: [anchor],
+            pin: { ...defaultPinGeometry, pinned: false, minimized: false, globalPin: false },
+          })
+          if (!isWorkbenchOpen()) {
+            workbenchPref = 'open'
+            syncWorkspaceLayout()
+            renderReadingBar()
+          }
+          workbench.focusCard(saved.id)
+        },
+        onPageImageLoaded: () => {
+          if (pendingRestore) restore({ ...pendingRestore, pulse: false })
+          paintProgress(snapshot())
+        },
+        onError: reportError,
+        signal,
+      })
+      blockPositions = pdfStage.blockElements()
+    } else {
+      prose.hidden = false
+      const kickerBadge = book.kind === 'markdown'
+        ? '<span class="tag is-accent">Markdown</span>'
+        : book.kind === 'pdf'
+          ? `<span class="tag is-pdf">PDF</span><span class="pdf-page-count">第 ${html(chapter.pdfPage?.pageLabel || String(chapter.spineIndex + 1))} / ${chapter.spineCount} 页</span><span>·</span>`
+          : `<span>第 ${chapter.spineIndex + 1} / ${chapter.spineCount} 章</span><span>·</span>`
+      prose.innerHTML = `<div class="ch-kicker">
+        ${kickerBadge}
+        <span class="chapter-source${book.kind !== 'epub' && !book.docId.startsWith('zotero:') ? ' is-markdown' : ''}" title="${html(source)}">${html(source)}</span></div>${chapter.html}`
+      if (!prose.querySelector('h1')) {
+        const heading = document.createElement('h1')
+        heading.textContent = chapter.title
+        prose.querySelector('.ch-kicker')!.after(heading)
+      }
+      blockPositions = Array.from(prose.querySelectorAll<HTMLElement>('[data-block-id]'))
+      if (!canOpenLinks()) {
+        for (const link of prose.querySelectorAll('a[href^="http"]')) {
+          link.removeAttribute('href')
+          link.setAttribute('aria-disabled', 'true')
+          link.setAttribute('tabindex', '-1')
+        }
+      }
+    }
+
     prev.disabled = !chapter.prevHref
     next.disabled = !chapter.nextHref
-    highlights = mountHighlights(prose, viewport, view, chapter.highlights, {
-      docId: book.docId, chapterHref: chapter.chapterHref, canAttach: canAttach(), canMessage: canMessage(),
-      save: value => mutate(async () => {
-        const input: HighlightInput = {
-          id: value.id, docId: value.docId, itemKey: value.itemKey, chapterHref: value.chapterHref,
-          blockId: value.blockId, quote: value.quote, color: value.color, note: value.note,
+
+    const currentPageIndex = chapter.pdfPage?.pageIndex ?? chapter.spineIndex
+    const currentPageLabel = chapter.pdfPage?.pageLabel
+    const contentRoot = activeContentRoot()
+
+    highlights = mountHighlights(contentRoot, viewport, view, chapterCards, {
+      docId: book.docId,
+      chapterHref: chapter.chapterHref,
+      pageIndex: currentPageIndex,
+      pageLabel: currentPageLabel,
+      surfaceMode: pageMode ? 'pdf-page' : 'flow',
+      canAttach: canAttach(),
+      canMessage: canMessage(),
+      getActiveLinkTarget: () => pinLayer.activeEditableCard(),
+      getPendingFoldStart: () => pendingFoldStart?.chapterHref === chapter.chapterHref ? pendingFoldStart.blockId : undefined,
+      saveHighlightCard: (draft: SelectedAnchorDraft, color: Color, note?: string) => {
+        if (draft.matchedCard) {
+          return saveCardMutation(cardToUpsertInput(draft.matchedCard, {
+            color,
+            ...(note !== undefined ? { bodyMarkdown: note } : {}),
+          }))
         }
-        const { highlight } = await call('upsert_highlight', input)
-        if (!rendered.highlights.some(item => item.id === highlight.id)) highlightCount++
-        rendered.highlights = [...rendered.highlights.filter(item => item.id !== highlight.id), highlight]
-        if (!signal.aborted) highlights?.draw(rendered.highlights)
-        return highlight
-      }),
-      remove,
-      attach: value => setContext(selectionContext(value)),
-      ask: async value => {
-        const { markdownText } = await call('build_context', selectionContext(value))
+        return saveCardMutation({
+          docId: book.docId,
+          role: 'highlight',
+          color,
+          bodyMarkdown: note,
+          anchors: [draft.anchor],
+        })
+      },
+      updateCardColorOrNote: (card: ReadingCard, color: Color, note: string) =>
+        saveCardMutation(cardToUpsertInput(card, { color, bodyMarkdown: note })),
+      pinExcerpt: async (draft: SelectedAnchorDraft) => {
+        const pin = pinLayer.nextPinGeometry({
+          pinned: true,
+          minimized: false,
+          globalPin: false,
+          xRatio: 0.52,
+          yRatio: 0.12,
+          width: 292,
+          height: 220,
+        })
+        const saved = draft.matchedCard
+          ? await saveCardMutation(cardToUpsertInput(draft.matchedCard, {
+              role: draft.matchedCard.role === 'highlight' ? 'excerpt' : draft.matchedCard.role,
+              pin,
+            }))
+          : await saveCardMutation({
+              docId: book.docId,
+              role: 'excerpt',
+              color: 'amber',
+              anchors: [draft.anchor],
+              pin,
+            })
+        pinLayer.upsertExternal(saved, { focusEditor: true, pulse: true })
+        return saved
+      },
+      linkToActiveCard: async (anchor: FlowCardAnchorInput) => {
+        const active = pinLayer.activeEditableCard()
+        if (!active) throw new Error('请先在顶层选中一张可编辑卡片')
+        const duplicate = active.anchors.some(existing =>
+          existing.kind === 'flow' &&
+          (existing.docId || active.docId) === (anchor.docId || book.docId) &&
+          existing.chapterHref === anchor.chapterHref &&
+          existing.startBlockId === anchor.startBlockId &&
+          (existing.endBlockId ?? existing.startBlockId) === (anchor.endBlockId ?? anchor.startBlockId) &&
+          existing.quote.exact === anchor.quote.exact,
+        )
+        const nextAnchors = duplicate
+          ? active.anchors.map(item => toAnchorInput(item))
+          : [...active.anchors.map(item => toAnchorInput(item)), anchor]
+        const saved = await saveCardMutation(cardToUpsertInput(active, { anchors: nextAnchors }))
+        pinLayer.upsertExternal(saved, { pulse: true })
+        return saved
+      },
+      foldSelection: handleFoldSelection,
+      removeCard: deleteCardMutation,
+      focusOrPromoteCard: card => {
+        pinLayer.promoteOrFocus(card)
+        if (isWorkbenchOpen()) workbench.focusCard(card.id)
+      },
+      attachSelection: (anchor, note) => setContext(selectionContext(anchor, note)),
+      askSelection: async (anchor, note) => {
+        const { markdownText } = await call('build_context', selectionContext(anchor, note))
         signal.throwIfAborted()
         await sendQuestion(`请帮我解读这段引文。\n\n${markdownText}`)
       },
-      copy: value => {
+      copySelection: anchor => {
         const caption = [title, book.authors, chapter.title].filter(Boolean).join(' · ')
-        return copyText(`${value.quote.exact}\n\n—— ${caption} · ${value.blockId}`)
+        const span = anchor.endBlockId && anchor.endBlockId !== anchor.startBlockId
+          ? `${anchor.startBlockId}-${anchor.endBlockId}`
+          : anchor.startBlockId
+        return copyText(`${anchor.quote.exact}\n\n-- ${caption} · ${span}`)
       },
       onError: reportError,
     }, signal)
-    if (rendered.highlightsTruncated) {
-      loadingHighlights = loadHighlights(rendered, signal).catch(error => {
+
+    if (rendered.cardsTruncated) {
+      const truncatedLoad = loadTruncatedChapterCards(rendered, signal).catch(error => {
         if (!signal.aborted) reportError(error)
       })
+      loadingCards = Promise.all([loadingCards, truncatedLoad]).then(() => {})
     }
-    const hasBlock = target.blockId && (fallbackScrollTop === undefined || blockAt(prose, target.blockId))
+
+    if (!pageMode) applyFolds()
+    syncWorkspaceLayout()
+    renderReadingBar()
+    renderDogEars()
+    if (findOpen && findQuery.trim()) runInPageFind(false)
+
+    const hasBlock = target.blockId && (fallbackScrollTop === undefined || blockAt(contentRoot, target.blockId))
     pendingRestore = hasBlock || target.fragment ? target : undefined
     scheduleRestore(target, fallbackScrollTop)
     hydrate()
@@ -398,7 +1260,7 @@ export function mountReader(view: HTMLElement, opening: BookOpening, firstChapte
     const current = snapshot()
     let blockId = target.blockId
     if ((target.href ?? current.chapterHref) === current.chapterHref && target.fragment) {
-      const anchor = anchorAt(prose, target.fragment)
+      const anchor = anchorAt(activeContentRoot(), target.fragment)
       blockId = anchor?.closest<HTMLElement>('[data-block-id]')?.dataset.blockId ??
         anchor?.querySelector<HTMLElement>('[data-block-id]')?.dataset.blockId ?? blockId
     }
@@ -449,6 +1311,7 @@ export function mountReader(view: HTMLElement, opening: BookOpening, firstChapte
   }
 
   function activeFragment() {
+    if (isPdfPageMode()) return chapterFragment
     const top = viewport.getBoundingClientRect().top
     const fragments = new Set(tocNodes.filter(node => node.href === chapter.chapterHref).map(node => node.fragment))
     const anchors = Array.from(prose.querySelectorAll<HTMLElement>('[data-anchor]'))
@@ -462,8 +1325,16 @@ export function mountReader(view: HTMLElement, opening: BookOpening, firstChapte
     closeDrawer?.()
     highlights?.dismissSelection()
     closeDrawer = openDrawer(view, {
-      book, toc: toc ?? [], chapter, fragment: activeFragment(), highlightCount,
-      jump: target => void go(target), remove, copy: copyFeedback, attach: canAttach() ? attachMarkdown : undefined,
+      book,
+      toc: toc ?? [],
+      chapter,
+      fragment: activeFragment(),
+      cardsCount,
+      jump: target => void go(target),
+      removeCard: deleteCardMutation,
+      pinCard: card => pinLayer.promoteOrFocus(card),
+      copy: copyFeedback,
+      attach: canAttach() ? attachMarkdown : undefined,
       onClose: () => { closeDrawer = undefined },
     }, tab, query)
   }
@@ -518,6 +1389,7 @@ export function mountReader(view: HTMLElement, opening: BookOpening, firstChapte
         <span title="${html(label)}">${html(label)}</span>
         <button type="button" class="icon-btn" data-close aria-label="关闭预览">${icon('close', 14)}</button></header>
         <div class="preview-body" tabindex="0"></div><footer class="preview-actions">
+        <button type="button" class="icon-btn is-subtle" data-preview-pin title="将预览钉到顶层卡片层">${icon('pin', 12)}钉住</button>
         <button type="button" class="icon-btn is-subtle" data-preview-jump>跳到原处</button>
         ${canAttach() ? '<button type="button" class="icon-btn" data-preview-attach>附到对话</button>' : ''}
         <button type="button" class="icon-btn" data-preview-copy>复制</button></footer>`
@@ -529,6 +1401,45 @@ export function mountReader(view: HTMLElement, opening: BookOpening, firstChapte
       }
       card.querySelector<HTMLButtonElement>('[data-close]')!.onclick = () => dismissPreview(true)
       card.querySelector<HTMLButtonElement>('[data-preview-jump]')!.onclick = () => void go({ ...target, blockId })
+      const pinBtn = card.querySelector<HTMLButtonElement>('[data-preview-pin]')!
+      pinBtn.onclick = () => {
+        pinBtn.disabled = true
+        const pin = pinLayer.nextPinGeometry({
+          pinned: true,
+          minimized: false,
+          globalPin: false,
+          xRatio: 0.52,
+          yRatio: 0.14,
+          width: 292,
+          height: 210,
+        })
+        const anchors: FlowCardAnchorInput[] = blockId
+          ? [{
+              docId: book.docId,
+              chapterHref: href,
+              kind: 'flow',
+              startBlockId: blockId,
+              endBlockId: blockId,
+              quote: { exact: Array.from(text).slice(0, 240).join('') },
+              pageIndex: 0,
+            }]
+          : []
+        void saveCardMutation({
+          docId: book.docId,
+          role: 'footnote-pin',
+          color: 'sky',
+          title: `${kind} · ${label}`,
+          bodyMarkdown: text,
+          anchors,
+          pin,
+        }).then(saved => {
+          dismissPreview()
+          pinLayer.upsertExternal(saved, { focusEditor: true, pulse: true })
+        }, error => {
+          pinBtn.disabled = false
+          reportError(error)
+        })
+      }
       const attach = card.querySelector<HTMLButtonElement>('[data-preview-attach]')
       if (attach) attach.onclick = () => {
         void setContext({ docId: book.docId, chapterHref: href, mode: 'selection', blockId, quote: text }).catch(reportError)
@@ -553,7 +1464,7 @@ export function mountReader(view: HTMLElement, opening: BookOpening, firstChapte
     highlights?.dismissSelection()
     closeDrawer?.()
     try {
-      await Promise.all([flush(), mutations])
+      await Promise.all([flush(), flushReaderState(), pinLayer.flush(), workbench.flush(), mutations])
       if (controller.signal.aborted) return
       const refreshed = await call('open_book', { docId: book.docId }, controller.signal)
       if (controller.signal.aborted || lifetime.aborted) return
@@ -564,7 +1475,10 @@ export function mountReader(view: HTMLElement, opening: BookOpening, firstChapte
       railTitle.textContent = railTitle.title = title
       const recent = state.boot?.recent?.find(item => item.docId === book.docId)
       if (recent) recent.title = book.title
-      highlightCount = refreshed.highlightsCount
+      readerState = refreshed.readerState ?? readerState
+      readerState.groups = orderCardGroups(readerState.groups ?? [])
+      workbench.setGroups(readerState.groups)
+      cardsCount = refreshed.cardsCount ?? refreshed.highlightsCount
       chapter = refreshed.initialChapter
       previewCache.clear()
       jumpHistory.length = 0
@@ -588,7 +1502,7 @@ export function mountReader(view: HTMLElement, opening: BookOpening, firstChapte
   typo.setAttribute('aria-expanded', 'false')
   typo.onclick = openTypo
   dock.onclick = event => {
-    const key = (event.target as Element).closest<HTMLButtonElement>('[data-pref]')?.dataset.pref
+    const key = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('[data-pref]')?.dataset.pref : undefined
     if (!key) return
     const prefs: Prefs = { ...state.prefs }
     switch (key) {
@@ -601,6 +1515,226 @@ export function mountReader(view: HTMLElement, opening: BookOpening, firstChapte
     }
     savePrefs(prefs)
     typography(key)
+  }
+
+  readingBar.onclick = event => {
+    const btn = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('button') : null
+    if (!btn || btn.disabled) return
+
+    if (btn.dataset.pdfMode === 'page' || btn.dataset.pdfMode === 'flow') {
+      const targetMode = btn.dataset.pdfMode
+      if (effectivePDFMode(readerState.pdfMode) === targetMode) return
+      const snap = snapshot()
+      readerState.pdfMode = targetMode
+      pdfCropMode = false
+      scheduleReaderStateSave()
+      render({ blockId: snap.blockId, offsetRatio: snap.offsetRatio })
+      return
+    }
+    if (btn.hasAttribute('data-crop-toggle')) {
+      pdfCropMode = !pdfCropMode
+      pdfStage?.setCropMode(pdfCropMode)
+      renderReadingBar()
+      return
+    }
+    if (btn.hasAttribute('data-squeeze-toggle')) {
+      readerState.highlightSqueeze = !readerState.highlightSqueeze
+      tempExpandedSqueezeBlocks.clear()
+      applyFolds()
+      renderReadingBar()
+      scheduleReaderStateSave()
+      return
+    }
+    if (btn.dataset.ctxWin !== undefined) {
+      const nextWin = clampContextWin(Number(btn.dataset.ctxWin))
+      if (readerState.contextWindow === nextWin && readerState.highlightSqueeze) return
+      readerState.contextWindow = nextWin
+      if (!readerState.highlightSqueeze) readerState.highlightSqueeze = true
+      tempExpandedSqueezeBlocks.clear()
+      applyFolds()
+      renderReadingBar()
+      scheduleReaderStateSave()
+      return
+    }
+    if (btn.hasAttribute('data-unfold-chapter')) {
+      readerState.folds = readerState.folds.filter(fold => fold.chapterHref !== chapter.chapterHref)
+      applyFolds()
+      renderReadingBar()
+      scheduleReaderStateSave()
+      return
+    }
+    if (btn.hasAttribute('data-cancel-fold')) {
+      pendingFoldStart = undefined
+      applyFolds()
+      renderReadingBar()
+      return
+    }
+    if (btn.hasAttribute('data-new-synthesis')) {
+      btn.disabled = true
+      const pin = pinLayer.nextPinGeometry({
+        pinned: true,
+        minimized: false,
+        globalPin: false,
+        xRatio: 0.54,
+        yRatio: 0.10,
+        width: 300,
+        height: 230,
+      })
+      void saveCardMutation({
+        docId: book.docId,
+        role: 'synthesis',
+        color: 'amber',
+        title: '',
+        bodyMarkdown: '',
+        anchors: [],
+        pin,
+      }).then(created => {
+        pinLayer.upsertExternal(created, { focusEditor: true, pulse: true })
+      }, reportError).finally(() => {
+        btn.disabled = false
+      })
+      return
+    }
+    if (btn.hasAttribute('data-workbench-toggle')) {
+      workbenchPref = isWorkbenchOpen() ? 'closed' : 'open'
+      syncWorkspaceLayout()
+      renderReadingBar()
+      return
+    }
+    if (btn.hasAttribute('data-find-toggle')) {
+      toggleFindBar()
+    }
+  }
+
+  workbenchSplitter.onpointerdown = event => {
+    if (event.button !== 0) return
+    event.preventDefault()
+    workbenchSplitter.setPointerCapture(event.pointerId)
+    workbenchSplitter.classList.add('is-dragging')
+    const wsRect = workspaceEl.getBoundingClientRect()
+    const wbRect = workbenchHost.getBoundingClientRect()
+    const startX = event.clientX
+    const startY = event.clientY
+    const origW = wbRect.width || workbenchWidthPx
+    const origH = wbRect.height || Math.round(wsRect.height * 0.42)
+
+    const onMove = (moveEvent: PointerEvent) => {
+      if (isWideContainer) {
+        const maxAllowedW = Math.min(520, Math.max(280, Math.round(wsRect.width - 320)))
+        workbenchWidthPx = Math.round(clamp(origW - (moveEvent.clientX - startX), 280, maxAllowedW))
+        workspaceEl.style.setProperty('--sr-wb-width', `${workbenchWidthPx}px`)
+      } else {
+        const maxAllowedH = Math.max(160, Math.round(wsRect.height * 0.65))
+        workbenchTrayHeightPx = Math.round(clamp(origH - (moveEvent.clientY - startY), 160, maxAllowedH))
+        workspaceEl.style.setProperty('--sr-wb-tray-h', `${workbenchTrayHeightPx}px`)
+      }
+    }
+    const onEnd = () => {
+      workbenchSplitter.classList.remove('is-dragging')
+      workbenchSplitter.removeEventListener('pointermove', onMove)
+      workbenchSplitter.removeEventListener('pointerup', onEnd)
+      workbenchSplitter.removeEventListener('pointercancel', onEnd)
+    }
+    workbenchSplitter.addEventListener('pointermove', onMove)
+    workbenchSplitter.addEventListener('pointerup', onEnd)
+    workbenchSplitter.addEventListener('pointercancel', onEnd)
+  }
+
+  workbenchSplitter.addEventListener('keydown', event => {
+    const wsRect = workspaceEl.getBoundingClientRect()
+    if (isWideContainer && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+      event.preventDefault()
+      const delta = event.key === 'ArrowLeft' ? 20 : -20
+      const maxAllowedW = Math.min(520, Math.max(280, Math.round(wsRect.width - 320)))
+      workbenchWidthPx = clamp(workbenchWidthPx + delta, 280, maxAllowedW)
+      syncWorkspaceLayout()
+    } else if (!isWideContainer && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
+      event.preventDefault()
+      const currentH = workbenchTrayHeightPx ?? Math.round(wsRect.height * 0.42)
+      const delta = event.key === 'ArrowUp' ? 20 : -20
+      const maxAllowedH = Math.max(160, Math.round(wsRect.height * 0.65))
+      workbenchTrayHeightPx = clamp(currentH + delta, 160, maxAllowedH)
+      syncWorkspaceLayout()
+    }
+  }, { signal: lifetime })
+
+  findInput.addEventListener('input', () => {
+    findQuery = findInput.value
+    runInPageFind(true)
+  })
+  findInput.addEventListener('keydown', event => {
+    if (event.key === 'Enter' && !event.isComposing) {
+      event.preventDefault()
+      stepFind(event.shiftKey ? -1 : 1)
+    } else if (event.key === 'Escape') {
+      event.preventDefault()
+      toggleFindBar(false)
+    }
+  })
+  findBar.onclick = event => {
+    const btn = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('button') : null
+    if (!btn) return
+    if (btn.hasAttribute('data-find-prev')) stepFind(-1)
+    if (btn.hasAttribute('data-find-next')) stepFind(1)
+    if (btn.hasAttribute('data-find-close')) toggleFindBar(false)
+  }
+
+  dogEarBar.onclick = event => {
+    const clearBtn = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('[data-dog-ear-clear]') : null
+    if (clearBtn?.dataset.dogEarClear) {
+      const slot = Number(clearBtn.dataset.dogEarClear)
+      readerState.dogEars = removeDogEar(readerState.dogEars, slot)
+      renderDogEars()
+      scheduleReaderStateSave()
+      return
+    }
+    const slotBtn = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('[data-dog-ear]') : null
+    if (!slotBtn?.dataset.dogEar) return
+    const slot = Number(slotBtn.dataset.dogEar)
+    const existing = getDogEar(readerState.dogEars, slot)
+    if (existing && event.shiftKey) {
+      readerState.dogEars = removeDogEar(readerState.dogEars, slot)
+      renderDogEars()
+      scheduleReaderStateSave()
+      return
+    }
+    if (!existing) {
+      const snap = snapshot()
+      const label = `${chapter.title} · ${snap.blockId || '开头'}`
+      readerState.dogEars = upsertDogEar(readerState.dogEars, {
+        slot,
+        label,
+        chapterHref: snap.chapterHref,
+        blockId: snap.blockId,
+        offsetRatio: snap.offsetRatio,
+        folds: readerState.folds.map(fold => ({ ...fold })),
+      })
+      renderDogEars()
+      scheduleReaderStateSave()
+      return
+    }
+    readerState.folds = (existing.folds ?? []).map(fold => ({ ...fold }))
+    scheduleReaderStateSave()
+    if (existing.chapterHref === chapter.chapterHref) {
+      applyFolds()
+      renderReadingBar()
+    }
+    void go({
+      href: existing.chapterHref,
+      blockId: existing.blockId,
+      offsetRatio: existing.offsetRatio,
+      pulse: true,
+    })
+  }
+
+  dogEarBar.ondblclick = event => {
+    const slotBtn = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('[data-dog-ear]') : null
+    if (!slotBtn?.dataset.dogEar) return
+    const slot = Number(slotBtn.dataset.dogEar)
+    if (!getDogEar(readerState.dogEars, slot)) return
+    readerState.dogEars = removeDogEar(readerState.dogEars, slot)
+    renderDogEars()
+    scheduleReaderStateSave()
   }
 
   view.querySelector<HTMLButtonElement>('[data-back]')!.onclick = back
@@ -621,23 +1755,59 @@ export function mountReader(view: HTMLElement, opening: BookOpening, firstChapte
     void go({ ...entry, pulse: true }, entry).finally(() => { jumpBack.disabled = false })
   }
   if (refreshButton) refreshButton.onclick = () => void refresh(refreshButton)
+
   function followLink(event: MouseEvent) {
-    const a = (event.target as Element).closest<HTMLAnchorElement>('a[href]')
+    const targetEl = event.target instanceof Element ? event.target : null
+    if (!targetEl) return
+    if (targetEl.closest('.fold-bar, .card-beacon-rail, .note-card')) return
+    const a = targetEl.closest<HTMLAnchorElement>('a[href]')
     const href = a?.getAttribute('href')
-    if (a) event.preventDefault()
-    if (a?.dataset.srHref && (a.dataset.srNoteref === '1' || a.dataset.srFragment)) {
-      void showPreview(a, a.dataset.srHref, a.dataset.srFragment)
-    } else {
-      dismissPreview()
-      if (a?.dataset.srHref) void go({ href: a.dataset.srHref })
-      else if (href && /^https?:\/\//i.test(href)) void openLink(href).catch(reportError)
+    if (a) {
+      event.preventDefault()
+      if (a.dataset.srHref && (a.dataset.srNoteref === '1' || a.dataset.srFragment)) {
+        void showPreview(a, a.dataset.srHref, a.dataset.srFragment)
+      } else {
+        dismissPreview()
+        if (a.dataset.srHref) void go({ href: a.dataset.srHref })
+        else if (href && /^https?:\/\//i.test(href)) void openLink(href).catch(reportError)
+      }
+      return
+    }
+    if (pendingFoldStart?.chapterHref === chapter.chapterHref && getSelection()?.isCollapsed) {
+      const clickedBlock = targetEl.closest<HTMLElement>('[data-block-id]')
+      const clickedId = clickedBlock?.dataset.blockId
+      if (clickedId && clickedId !== pendingFoldStart.blockId) {
+        event.preventDefault()
+        handleFoldSelection([clickedId])
+      }
     }
   }
   prose.onclick = followLink
   prose.onauxclick = event => { if (event.button === 1) followLink(event) }
+
   document.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && previewLink) dismissPreview(true)
+    if (document.querySelector('dialog[open]')) return
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f') {
+      event.preventDefault()
+      toggleFindBar(true)
+      return
+    }
+    if (event.key === 'Escape') {
+      if (pdfStage?.cancelActiveInteraction()) {
+        return
+      }
+      if (previewLink) {
+        dismissPreview(true)
+      } else if (pendingFoldStart) {
+        pendingFoldStart = undefined
+        applyFolds()
+        renderReadingBar()
+      } else if (findOpen) {
+        toggleFindBar(false)
+      }
+    }
   }, { signal: lifetime })
+
   viewport.addEventListener('scroll', () => {
     const progress = snapshot()
     paintProgress(progress)
@@ -645,7 +1815,21 @@ export function mountReader(view: HTMLElement, opening: BookOpening, firstChapte
     clearTimeout(progressTimer)
     progressTimer = window.setTimeout(() => void flush(), 400)
   }, { passive: true, signal: lifetime })
+
   if (typeof ResizeObserver !== 'undefined') {
+    const paneObserver = new ResizeObserver(entries => {
+      if (lifetime.aborted) return
+      const width = entries[0]?.contentRect.width ?? paneRoot.getBoundingClientRect().width
+      const nextWide = width >= 860
+      if (nextWide !== isWideContainer) {
+        isWideContainer = nextWide
+        syncWorkspaceLayout()
+        renderReadingBar()
+      }
+    })
+    paneObserver.observe(paneRoot)
+    lifetime.addEventListener('abort', () => paneObserver.disconnect(), { once: true })
+
     const resizeObserver = new ResizeObserver(() => {
       if (lifetime.aborted || !pendingRestore || viewport.clientHeight <= 0) return
       restore({ ...pendingRestore, pulse: false })
@@ -657,12 +1841,26 @@ export function mountReader(view: HTMLElement, opening: BookOpening, firstChapte
   for (const event of ['wheel', 'touchstart', 'pointerdown', 'keydown']) {
     viewport.addEventListener(event, () => { pendingRestore = undefined }, { passive: true, signal: lifetime })
   }
-  document.addEventListener('visibilitychange', () => { if (document.hidden) void flush() }, { signal: lifetime })
-  window.addEventListener('pagehide', () => void flush(), { signal: lifetime })
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      void flush()
+      void flushReaderState()
+      void pinLayer.flush()
+      void workbench.flush()
+    }
+  }, { signal: lifetime })
+  window.addEventListener('pagehide', () => {
+    void flush()
+    void flushReaderState()
+    void pinLayer.flush()
+    void workbench.flush()
+  }, { signal: lifetime })
   lifetime.addEventListener('abort', () => {
     abortNavigation()
     chapterLifetime?.abort()
+    clearFindHighlights()
     clearTimeout(progressTimer)
+    window.clearTimeout(readerStateTimer)
   }, { once: true })
 
   render(initialJump)
@@ -670,7 +1868,7 @@ export function mountReader(view: HTMLElement, opening: BookOpening, firstChapte
     drawer,
     async finish() {
       abortNavigation()
-      await Promise.all([flush(), mutations, contextWrites])
+      await Promise.all([flush(), flushReaderState(), pinLayer.flush(), workbench.flush(), mutations, contextWrites])
       if (contextLabel) await setContext().catch(reportError)
     },
     resume: hydrate,

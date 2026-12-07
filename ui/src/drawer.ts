@@ -1,8 +1,8 @@
 import { call, escapeHTML as html, reportError } from './api.ts'
-import { bookTitle, flattenTOC } from './state.ts'
-import { formatHighlightsMarkdown } from './highlights.ts'
+import { formatCardsMarkdown } from './highlights.ts'
 import { icon } from './icons.ts'
-import type { Book, Chapter, Jump, SavedHighlight, SearchMatch, SearchScope, TOCNode } from './state.ts'
+import { bookTitle, colors, flattenTOC, isCardRole, isColor, isSearchScope, mergeChapterCards } from './state.ts'
+import type { Book, CardRole, Chapter, Color, Jump, ReadingCard, SearchMatch, SearchScope, TOCNode } from './state.ts'
 
 export type DrawerTab = 'toc' | 'search' | 'highlights'
 
@@ -32,14 +32,22 @@ function chapterLabel(href: string) {
   return (href.split('/').at(-1) ?? href).replace(/\.(?:x?html?|md)$/i, '')
 }
 
+const roleLabels: Record<CardRole, string> = {
+  highlight: '高亮',
+  excerpt: '摘录',
+  synthesis: '写作卡',
+  'footnote-pin': '脚注',
+}
+
 type DrawerOptions = {
   book: Book
   toc: TOCNode[]
   chapter: Chapter
   fragment?: string
-  highlightCount: number
+  cardsCount: number
   jump: (jump: Jump) => void
-  remove: (id: string) => Promise<void>
+  removeCard: (id: string) => Promise<void>
+  pinCard: (card: ReadingCard) => void
   copy: (text: string, button: HTMLButtonElement) => Promise<void>
   attach?: (text: string, label: string) => Promise<void>
   onClose: () => void
@@ -64,14 +72,16 @@ export function openDrawer(view: HTMLElement, options: DrawerOptions, initial: D
   let query = initialQuery
   let scope: SearchScope = 'book'
   let tocFilter = ''
+  let roleFilter: 'all' | CardRole = 'all'
+  let colorFilter: 'all' | Color = 'all'
   let request: AbortController | undefined
   let timer: number
-  let highlightCount = options.highlightCount
+  let cardsCount = options.cardsCount
 
   dialog.innerHTML = `<div class="drawer-sheet"><header class="drawer-head"><div class="tab-bar" role="tablist" aria-label="阅读导航">
     <button class="tab-btn" type="button" role="tab" data-tab="toc">目录 <span class="tab-badge">${nodes.length}</span></button>
     <button class="tab-btn" type="button" role="tab" data-tab="search">搜索</button>
-    <button class="tab-btn" type="button" role="tab" data-tab="highlights">高亮 <span class="tab-badge" data-highlight-count>${highlightCount}</span></button>
+    <button class="tab-btn" type="button" role="tab" data-tab="highlights">标注与卡片 <span class="tab-badge" data-highlight-count>${cardsCount}</span></button>
   </div><button type="button" class="icon-btn" data-close aria-label="关闭抽屉">${icon('close', 15)}</button></header>
   <div class="drawer-panel" role="tabpanel"></div></div>`
   const panel = dialog.querySelector<HTMLElement>('.drawer-panel')!
@@ -101,11 +111,12 @@ export function openDrawer(view: HTMLElement, options: DrawerOptions, initial: D
   }
 
   function renderTOC() {
+    const unitLabel = options.book.kind === 'pdf' ? '页' : '章'
     panel.innerHTML = `<div class="drawer-filter"><div class="filter-input-box">${icon('search', 13)}
-      <input type="search" aria-label="筛选章节标题" placeholder="筛选章节标题"></div>
+      <input type="search" aria-label="筛选章节标题" placeholder="筛选目录标题"></div>
       <div class="scope-row"><span>${html([bookTitle(options.book), options.book.authors].filter(Boolean).join(' · '))}</span></div>
       </div><div class="drawer-list"></div>
-      <footer class="drawer-foot"><span>${options.chapter.spineCount} 章 · ${nodes.length} 个目录锚点</span>
+      <footer class="drawer-foot"><span>${options.chapter.spineCount} ${unitLabel} · ${nodes.length} 个目录锚点</span>
         <button type="button" class="drawer-foot-action"${current ? '' : ' disabled'}>定位当前节</button></footer>`
     const input = panel.querySelector('input')!
     const list = panel.querySelector<HTMLElement>('.drawer-list')!
@@ -137,7 +148,7 @@ export function openDrawer(view: HTMLElement, options: DrawerOptions, initial: D
     }
     panel.querySelector<HTMLButtonElement>('.drawer-foot-action')!.onclick = locate
     list.onclick = event => {
-      const action = (event.target as Element).closest('button')
+      const action = event.target instanceof Element ? event.target.closest('button') : null
       const id = action?.dataset.fold ?? action?.dataset.node
       const node = nodes.find(item => item.id === id)
       if (!action || !node) return
@@ -159,7 +170,7 @@ export function openDrawer(view: HTMLElement, options: DrawerOptions, initial: D
         <button type="button" class="filter-clear" aria-label="清除搜索">${icon('close', 13)}</button></div>
       <div class="scope-row"><div class="tab-bar">
         <button type="button" class="tab-btn" data-scope="book">全书</button>
-        <button type="button" class="tab-btn" data-scope="chapter">本章</button>
+        <button type="button" class="tab-btn" data-scope="chapter">${options.book.kind === 'pdf' ? '本页' : '本章'}</button>
       </div><span aria-live="polite" data-search-status></span></div>
       </div><div class="drawer-list search-list"></div>
       <footer class="drawer-foot" hidden><span data-index-status></span><span>点击结果跳转</span></footer>`
@@ -182,7 +193,7 @@ export function openDrawer(view: HTMLElement, options: DrawerOptions, initial: D
           ...(scope === 'chapter' ? { chapterHref: options.chapter.chapterHref } : {}),
         }, controller.signal)
         matches = data.matches
-        foot.querySelector('[data-index-status]')!.textContent = data.indexed ? '全书索引已就绪' : '章节索引'
+        foot.querySelector('[data-index-status]')!.textContent = data.indexed ? '全书索引已就绪' : '局部索引'
         foot.hidden = !matches.length
         status.textContent = data.truncated ? '100+ 处（前 100）' : `${matches.length} 处`
         list.innerHTML = matches.map((match, index) => `<button type="button" class="hit-card" data-result="${index}">
@@ -218,10 +229,15 @@ export function openDrawer(view: HTMLElement, options: DrawerOptions, initial: D
       input.focus()
     }
     panel.querySelectorAll<HTMLButtonElement>('[data-scope]').forEach(button => {
-      button.onclick = () => { scope = button.dataset.scope as SearchScope; refresh() }
+      button.onclick = () => {
+        if (isSearchScope(button.dataset.scope)) {
+          scope = button.dataset.scope
+          refresh()
+        }
+      }
     })
     list.onclick = event => {
-      const button = (event.target as Element).closest<HTMLButtonElement>('[data-result]')
+      const button = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('[data-result]') : null
       const match = button && matches[Number(button.dataset.result)]
       if (match) jump({ href: match.chapterHref, blockId: match.blockId, pulse: true })
     }
@@ -229,12 +245,22 @@ export function openDrawer(view: HTMLElement, options: DrawerOptions, initial: D
     input.focus({ preventScroll: true })
   }
 
-  function renderHighlights() {
-    panel.innerHTML = `<div class="drawer-list search-list"><div class="empty-state">正在载入高亮…</div></div>
+  function renderCards() {
+    panel.innerHTML = `<div class="drawer-filter card-filter-bar">
+        <div class="chip-row" data-role-chips></div>
+        <div class="scope-row">
+          <div class="swatches" data-color-filter></div>
+          <span data-filter-summary></span>
+        </div>
+      </div>
+      <div class="drawer-list search-list"><div class="empty-state">正在载入标注与卡片…</div></div>
       <footer class="drawer-foot" hidden><span data-export-count></span><div class="drawer-foot-actions">
         <button type="button" class="icon-btn" data-export-copy>复制全部 MD</button>
-        ${options.attach ? '<button type="button" class="icon-btn is-subtle" data-export-attach>附全部到对话</button>' : ''}
+        ${options.attach ? '<button type="button" class="icon-btn is-subtle" data-export-attach>附全部卡片提纲到对话</button>' : ''}
       </div></footer>`
+    const roleChipsEl = panel.querySelector<HTMLElement>('[data-role-chips]')!
+    const colorFilterEl = panel.querySelector<HTMLElement>('[data-color-filter]')!
+    const filterSummaryEl = panel.querySelector<HTMLElement>('[data-filter-summary]')!
     const list = panel.querySelector<HTMLElement>('.drawer-list')!
     const foot = panel.querySelector<HTMLElement>('.drawer-foot')!
     const count = foot.querySelector('[data-export-count]')!
@@ -242,56 +268,177 @@ export function openDrawer(view: HTMLElement, options: DrawerOptions, initial: D
     const attach = foot.querySelector<HTMLButtonElement>('[data-export-attach]')
     const controller = new AbortController()
     request = controller
-    let values: SavedHighlight[] = []
-    function render() {
-      highlightCount = values.length
-      countBadge.textContent = String(highlightCount)
-      count.textContent = `共 ${highlightCount} 条`
-      foot.hidden = highlightCount === 0
-      list.innerHTML = values.map(value => `<div class="highlight-row">
-        <button type="button" class="hit-card" data-jump-hl="${html(value.id)}">
-          <span class="hit-meta"><span class="hit-ch"><span class="swatch-dot" style="background:var(--sr-dot-${value.color})"></span>${html(nodes.find(node => node.href === value.chapterHref)?.title ?? chapterLabel(value.chapterHref))}</span>
-          <span class="tag is-mono">${html(chapterLabel(value.chapterHref))} · ${html(value.blockId)}</span></span>
-          <span class="hit-snippet">${html(Array.from(value.quote.exact).slice(0, 150).join(''))}${Array.from(value.quote.exact).length > 150 ? '…' : ''}</span>
-          ${value.note ? `<span class="highlight-note">${html(value.note)}</span>` : ''}
-        </button><button type="button" class="icon-btn" data-delete-hl="${html(value.id)}" aria-label="删除高亮">${icon('trash', 14)}</button>
-      </div>`).join('') || '<div class="empty-state">这本书还没有高亮</div>'
+    let allValues: ReadingCard[] = []
+
+    const filteredCards = () => allValues.filter(card =>
+      (roleFilter === 'all' || card.role === roleFilter) &&
+      (colorFilter === 'all' || card.color === colorFilter),
+    )
+
+    function renderFilters() {
+      const roleOptions: { key: 'all' | CardRole; label: string }[] = [
+        { key: 'all', label: '全部' },
+        { key: 'highlight', label: '高亮' },
+        { key: 'excerpt', label: '摘录' },
+        { key: 'synthesis', label: '写作卡' },
+        { key: 'footnote-pin', label: '脚注' },
+      ]
+      roleChipsEl.innerHTML = roleOptions.map(opt => {
+        const active = roleFilter === opt.key
+        return `<button type="button" class="chip${active ? ' is-active' : ''}" data-role-chip="${opt.key}" aria-pressed="${active}">${opt.label}</button>`
+      }).join('')
+
+      colorFilterEl.innerHTML = `<button type="button" class="chip${colorFilter === 'all' ? ' is-active' : ''}" data-color-chip="all" aria-pressed="${colorFilter === 'all'}">全色</button>` +
+        colors.map(color => {
+          const active = colorFilter === color
+          return `<button type="button" class="swatch-dot${active ? ' is-selected' : ''}" data-color-chip="${color}" aria-label="筛选颜色 ${color}" aria-pressed="${active}" style="background:var(--sr-dot-${color})"></button>`
+        }).join('')
     }
+
+    function formatCardLocation(card: ReadingCard): string {
+      if (card.anchors.length === 0) return '独立综合卡'
+      const first = card.anchors[0]
+      const chTitle = nodes.find(node => node.href === first.chapterHref)?.title ?? chapterLabel(first.chapterHref)
+      const loc = first.pageLabel
+        ? `p.${first.pageLabel}`
+        : first.startBlockId
+          ? first.endBlockId && first.endBlockId !== first.startBlockId
+            ? `${first.startBlockId}-${first.endBlockId}`
+            : first.startBlockId
+          : chapterLabel(first.chapterHref)
+      const suffix = card.anchors.length > 1 ? ` · 共 ${card.anchors.length} 处` : ''
+      return `${chTitle} · ${loc}${suffix}`
+    }
+
+    function render() {
+      cardsCount = allValues.length
+      countBadge.textContent = String(cardsCount)
+      renderFilters()
+      const shown = filteredCards()
+      filterSummaryEl.textContent = shown.length === allValues.length ? `${allValues.length} 张` : `${shown.length} / ${allValues.length} 张`
+      count.textContent = `共 ${shown.length} 张`
+      foot.hidden = shown.length === 0
+
+      list.innerHTML = shown.map(card => {
+        const firstQuote = card.anchors.find(a => a.quote.exact.trim())?.quote.exact.trim() ?? ''
+        const clippedQuote = Array.from(firstQuote).slice(0, 150).join('') + (Array.from(firstQuote).length > 150 ? '…' : '')
+        const canDelete = card.sourceOrigin === 'local'
+        return `<div class="highlight-row">
+          <button type="button" class="hit-card" data-jump-card="${html(card.id)}">
+            <span class="hit-meta">
+              <span class="hit-ch">
+                <span class="swatch-dot" style="background:var(--sr-dot-${card.color})"></span>
+                <span>${html(roleLabels[card.role])}</span>
+                ${card.sourceOrigin === 'zotero-readonly' ? ' <span class="tag is-mono">Zotero</span>' : ''}
+                ${card.pin.pinned ? ' <span class="tag is-accent">已钉住</span>' : ''}
+              </span>
+              <span class="tag is-mono">${html(formatCardLocation(card))}</span>
+            </span>
+            ${card.title?.trim() ? `<strong class="card-row-title">${html(card.title.trim())}</strong>` : ''}
+            ${clippedQuote ? `<span class="hit-snippet">${html(clippedQuote)}</span>` : ''}
+            ${card.bodyMarkdown?.trim() ? `<span class="highlight-note">${html(card.bodyMarkdown.trim())}</span>` : ''}
+          </button>
+          <div class="card-row-actions">
+            <button type="button" class="icon-btn" data-pin-card="${html(card.id)}" title="钉到顶层悬浮层" aria-label="钉到顶层">${icon('pin', 13)}</button>
+            ${canDelete ? `<button type="button" class="icon-btn" data-delete-card="${html(card.id)}" title="删除卡片" aria-label="删除卡片">${icon('trash', 13)}</button>` : ''}
+          </div>
+        </div>`
+      }).join('') || `<div class="empty-state">${allValues.length === 0 ? '这本书还没有标注或卡片' : '没有符合当前筛选的卡片'}</div>`
+    }
+
     async function load() {
       const signal = controller.signal
+      const loadedCards: ReadingCard[] = []
+      let offset = 0
       while (!signal.aborted) {
-        const data = await call('list_highlights', { docId: options.book.docId, offset: values.length }, signal)
+        const data = await call('list_cards', { docId: options.book.docId, offset }, signal)
         if (signal.aborted) return
-        values.push(...data.highlights)
-        if (!data.hasMore) break
+        loadedCards.push(...data.cards)
+        offset += data.cards.length
+        if (!data.hasMore || data.cards.length === 0) break
       }
+      const legacyHighlights = await call('list_highlights', { docId: options.book.docId, limit: 200 }, signal)
+      if (signal.aborted) return
+      allValues = mergeChapterCards(loadedCards, legacyHighlights.highlights)
       render()
     }
+
     void load().catch(error => {
       if (controller.signal.aborted) return
       reportError(error)
-      list.innerHTML = '<div class="empty-state">无法载入高亮</div>'
+      list.innerHTML = '<div class="empty-state">无法载入标注与卡片</div>'
     })
-    const markdown = () => formatHighlightsMarkdown(options.book, options.toc, values)
-    copy.onclick = () => void options.copy(markdown(), copy).catch(reportError)
-    const attachMarkdown = options.attach
-    if (attach && attachMarkdown) attach.onclick = () => {
-      attach.disabled = true
-      const label = `${bookTitle(options.book)} 全部笔记 (${values.length} 条)`
-      void attachMarkdown(markdown(), label).then(close, error => {
-        reportError(error)
-        attach.disabled = false
-      })
+
+    roleChipsEl.onclick = event => {
+      const btn = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('[data-role-chip]') : null
+      if (!btn) return
+      const key = btn.dataset.roleChip
+      if (key === 'all' || isCardRole(key)) {
+        roleFilter = key
+        render()
+      }
     }
+
+    colorFilterEl.onclick = event => {
+      const btn = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('[data-color-chip]') : null
+      if (!btn) return
+      const key = btn.dataset.colorChip
+      if (key === 'all') {
+        colorFilter = 'all'
+        render()
+      } else if (isColor(key)) {
+        colorFilter = colorFilter === key ? 'all' : key
+        render()
+      }
+    }
+
+    const markdown = () => formatCardsMarkdown(options.book, options.toc, filteredCards())
+    copy.onclick = () => void options.copy(markdown(), copy).catch(reportError)
+
+    const attachMarkdown = options.attach
+    if (attach && attachMarkdown) {
+      attach.onclick = () => {
+        const shown = filteredCards()
+        if (!shown.length) return
+        attach.disabled = true
+        const isSubset = shown.length !== allValues.length
+        void call('build_context', {
+          docId: options.book.docId,
+          mode: 'cards',
+          ...(isSubset ? { cardIds: shown.map(item => item.id) } : {}),
+        }).then(built => attachMarkdown(built.markdownText, built.pillLabel))
+          .then(close, error => {
+            reportError(error)
+            attach.disabled = false
+          })
+      }
+    }
+
     list.onclick = event => {
-      const button = (event.target as Element).closest('button')
-      const value = values.find(entry => entry.id === (button?.dataset.jumpHl ?? button?.dataset.deleteHl))
-      if (!value || !button) return
-      if (button.dataset.jumpHl) jump({ href: value.chapterHref, blockId: value.blockId, pulse: true })
-      else {
+      const button = event.target instanceof Element ? event.target.closest('button') : null
+      if (!button) return
+      const id = button.dataset.jumpCard ?? button.dataset.pinCard ?? button.dataset.deleteCard
+      const card = allValues.find(entry => entry.id === id)
+      if (!card) return
+      if (button.dataset.pinCard) {
+        close()
+        options.pinCard(card)
+        return
+      }
+      if (button.dataset.jumpCard) {
+        const first = card.anchors[0]
+        if (first) {
+          jump({ href: first.chapterHref, blockId: first.startBlockId, pulse: true })
+        } else {
+          close()
+          options.pinCard(card)
+        }
+        return
+      }
+      if (button.dataset.deleteCard && card.sourceOrigin === 'local') {
         button.disabled = true
-        void options.remove(value.id).then(() => {
-          values = values.filter(entry => entry.id !== value.id)
+        void options.removeCard(card.id).then(() => {
+          allValues = allValues.filter(entry => entry.id !== card.id)
           if (!controller.signal.aborted) render()
         }, error => {
           reportError(error)
@@ -313,19 +460,22 @@ export function openDrawer(view: HTMLElement, options: DrawerOptions, initial: D
     if (tab === 'toc') renderTOC()
     if (tab === 'search') renderSearch()
     if (tab === 'highlights') {
-      renderHighlights()
-      dialog.querySelector<HTMLButtonElement>('[data-tab="highlights"]')!.focus()
+      renderCards()
+      dialog.querySelector<HTMLButtonElement>('[data-tab="highlights"]')?.focus()
     }
   }
 
   dialog.addEventListener('cancel', event => { event.preventDefault(); close() })
   dialog.onclick = event => {
-    if (event.target === dialog || (event.target as Element).closest('[data-close]')) close()
-    const button = (event.target as Element).closest<HTMLButtonElement>('[data-tab]')
-    if (button && button.dataset.tab !== tab) select(button.dataset.tab as DrawerTab)
+    if (event.target === dialog || (event.target instanceof Element && event.target.closest('[data-close]'))) close()
+    const button = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('[data-tab]') : null
+    if (button && (button.dataset.tab === 'toc' || button.dataset.tab === 'search' || button.dataset.tab === 'highlights') && button.dataset.tab !== tab) {
+      select(button.dataset.tab)
+    }
   }
   dialog.querySelector('.tab-bar')!.addEventListener('keydown', event => {
-    const key = (event as KeyboardEvent).key
+    if (!(event instanceof KeyboardEvent)) return
+    const key = event.key
     if (key !== 'ArrowLeft' && key !== 'ArrowRight') return
     const tabs: DrawerTab[] = ['toc', 'search', 'highlights']
     event.preventDefault()

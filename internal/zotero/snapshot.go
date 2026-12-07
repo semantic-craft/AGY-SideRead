@@ -52,7 +52,10 @@ func (l *Library) Close() error {
 func (l *Library) Load(ctx context.Context) (*Catalog, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	return l.loadLocked(ctx)
+}
 
+func (l *Library) loadLocked(ctx context.Context) (*Catalog, error) {
 	for range 4 {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -78,6 +81,27 @@ func (l *Library) Load(ctx context.Context) (*Catalog, error) {
 		return catalog, nil
 	}
 	return nil, errSourceChanged
+}
+
+func (l *Library) Annotations(ctx context.Context, attachmentKey string) ([]AnnotationItem, error) {
+	if attachmentKey == "" {
+		return []AnnotationItem{}, nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if _, err := l.loadLocked(ctx); err != nil {
+		return nil, err
+	}
+	db, err := openSnapshotDB(l.snapshot)
+	if err != nil {
+		return nil, err
+	}
+	items, err := readAnnotations(ctx, db, attachmentKey)
+	closeErr := db.Close()
+	if err != nil || closeErr != nil {
+		return nil, fmt.Errorf("read Zotero annotations: %w", errors.Join(err, closeErr))
+	}
+	return items, nil
 }
 
 func (l *Library) sourceState() (sourceState, error) {
@@ -135,12 +159,7 @@ func (l *Library) refresh(ctx context.Context, state sourceState) (string, *Cata
 	}
 
 	// SQLite must only map and lock the private copy of the WAL index.
-	path, err := filepath.Abs(filepath.Join(stage, dbName))
-	if err != nil {
-		return "", nil, err
-	}
-	dsn := url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro&_pragma=query_only(ON)"}
-	db, err := sql.Open("sqlite", dsn.String())
+	db, err := openSnapshotDB(stage)
 	if err != nil {
 		return "", nil, err
 	}
@@ -154,6 +173,15 @@ func (l *Library) refresh(ctx context.Context, state sourceState) (string, *Cata
 		return "", nil, err
 	}
 	return snapshot, catalog, nil
+}
+
+func openSnapshotDB(stage string) (*sql.DB, error) {
+	path, err := filepath.Abs(filepath.Join(stage, dbName))
+	if err != nil {
+		return nil, err
+	}
+	dsn := url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro&_pragma=query_only(ON)"}
+	return sql.Open("sqlite", dsn.String())
 }
 
 func copyFile(from, to string) error {

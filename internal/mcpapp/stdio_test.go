@@ -1,8 +1,11 @@
 package mcpapp
 
 import (
+	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
+	"fmt"
 	"image"
 	"image/png"
 	"io"
@@ -16,6 +19,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"golang.org/x/net/html"
+	_ "modernc.org/sqlite"
 )
 
 func TestStdioChild(t *testing.T) {
@@ -293,8 +297,13 @@ func TestStdioMarkdownRecentsAndSearch(t *testing.T) {
 
 func stdioTestSession(t *testing.T, dir, override string) (context.Context, *mcp.ClientSession) {
 	t.Helper()
+	return stdioTestSessionWithZotero(t, dir, filepath.Join(dir, "absent"), override)
+}
+
+func stdioTestSessionWithZotero(t *testing.T, dir, zoteroDir, override string) (context.Context, *mcp.ClientSession) {
+	t.Helper()
 	cmd := exec.Command(os.Args[0], "-test.run=^TestStdioChild$")
-	cmd.Env = append(os.Environ(), "AGY_SIDEREAD_STDIO_CHILD=1", "AGY_SIDEREAD_TEST_ZOTERO="+filepath.Join(dir, "absent"),
+	cmd.Env = append(os.Environ(), "AGY_SIDEREAD_STDIO_CHILD=1", "AGY_SIDEREAD_TEST_ZOTERO="+zoteroDir,
 		"AGY_SIDEREAD_TEST_DATA="+filepath.Join(dir, "data"), "AGY_SIDEREAD_TEST_HTML="+override)
 	return stdioSession(t, cmd)
 }
@@ -344,7 +353,7 @@ func TestStdioBinarySmoke(t *testing.T) {
 	if scripts != 1 || styles != 1 {
 		t.Fatalf("expected one inline script and style, got %d scripts and %d styles", scripts, styles)
 	}
-	t.Logf("initialize, tools/list (15), resources/read (single-file MCP App HTML, %d bytes) passed", len(page))
+	t.Logf("initialize, tools/list (19), resources/read (single-file MCP App HTML, %d bytes) passed", len(page))
 }
 
 func stdioSession(t *testing.T, cmd *exec.Cmd) (context.Context, *mcp.ClientSession) {
@@ -367,13 +376,14 @@ func stdioSession(t *testing.T, cmd *exec.Cmd) (context.Context, *mcp.ClientSess
 func assertToolContract(t *testing.T, ctx context.Context, session *mcp.ClientSession) {
 	t.Helper()
 	got, err := session.ListTools(ctx, nil)
-	if err != nil || len(got.Tools) != 15 {
+	if err != nil || len(got.Tools) != 19 {
 		t.Fatalf("tools/list: %+v %v", got, err)
 	}
 	appNames := map[string]bool{
 		"bootstrap": true, "list_books": true, "open_book": true, "get_chapter": true, "get_asset": true,
 		"save_progress": true, "save_prefs": true, "upsert_highlight": true, "delete_highlight": true,
-		"list_highlights": true, "search_book": true, "build_context": true,
+		"list_highlights": true, "upsert_card": true, "delete_card": true, "list_cards": true,
+		"save_reader_state": true, "search_book": true, "build_context": true,
 	}
 	seen := map[string]bool{}
 	for _, tool := range got.Tools {
@@ -430,4 +440,243 @@ func callTool(t *testing.T, ctx context.Context, session *mcp.ClientSession, nam
 		t.Fatal(err)
 	}
 	return content
+}
+
+func writeMinimalPDF(t *testing.T, path string) {
+	t.Helper()
+	var buf bytes.Buffer
+	buf.WriteString("%PDF-1.4\n")
+	offsets := make([]int, 11)
+	writeObj := func(id int, body string) {
+		offsets[id] = buf.Len()
+		fmt.Fprintf(&buf, "%d 0 obj\n%s\nendobj\n", id, body)
+	}
+	s1 := "BT\n/F1 18 Tf\n72 720 Td\n(Active Reading Introduction) Tj\n/F1 12 Tf\n0 -36 Td\n(Spatial cards anchor ideas directly to pages.) Tj\nET"
+	s2 := "BT\n/F1 16 Tf\n72 710 Td\n(Second Page Proofs) Tj\n/F1 12 Tf\n0 -34 Td\n(Cross-chapter multi-anchor synthesis verification.) Tj\nET"
+	writeObj(1, "<< /Type /Catalog /Pages 2 0 R /Outlines 8 0 R >>")
+	writeObj(2, "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>")
+	writeObj(3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 6 0 R >> >> /Contents 7 0 R >>")
+	writeObj(4, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 6 0 R >> >> /Contents 10 0 R >>")
+	writeObj(5, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>")
+	writeObj(6, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+	writeObj(7, fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", len(s1), s1))
+	writeObj(8, "<< /Type /Outlines /First 9 0 R /Last 9 0 R /Count 1 >>")
+	writeObj(9, "<< /Title (Intro Bookmark) /Parent 8 0 R /Dest [3 0 R /XYZ 0 792 0] >>")
+	writeObj(10, fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", len(s2), s2))
+	xrefStart := buf.Len()
+	buf.WriteString("xref\n0 11\n0000000000 65535 f \n")
+	for id := 1; id <= 10; id++ {
+		fmt.Fprintf(&buf, "%010d 00000 n \n", offsets[id])
+	}
+	fmt.Fprintf(&buf, "trailer\n<< /Size 11 /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", xrefStart)
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, buf.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStdioPDFZoteroCardsReaderStateAndContext(t *testing.T) {
+	dir := t.TempDir()
+	zoteroDir := filepath.Join(dir, "zotero")
+	if err := os.MkdirAll(zoteroDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	zoteroPDF := filepath.Join(zoteroDir, "storage", "ZPDF1", "paper.pdf")
+	writeMinimalPDF(t, zoteroPDF)
+	localPDF := filepath.Join(dir, "local-monograph.pdf")
+	writeMinimalPDF(t, localPDF)
+
+	db, err := sql.Open("sqlite", filepath.Join(zoteroDir, "zotero.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`
+		PRAGMA journal_mode = WAL;
+		CREATE TABLE items(itemID INTEGER PRIMARY KEY, key TEXT, libraryID INTEGER);
+		CREATE TABLE itemAttachments(itemID INTEGER, parentItemID INTEGER, contentType TEXT, path TEXT);
+		CREATE TABLE itemAnnotations(itemID INTEGER PRIMARY KEY, parentItemID INTEGER, type INTEGER, authorName TEXT, text TEXT, comment TEXT, color TEXT, pageLabel TEXT, sortIndex TEXT, position TEXT, isExternal INT);
+		CREATE TABLE deletedItems(itemID INTEGER);
+		CREATE TABLE fields(fieldID INTEGER, fieldName TEXT);
+		CREATE TABLE itemData(itemID INTEGER, fieldID INTEGER, valueID INTEGER);
+		CREATE TABLE itemDataValues(valueID INTEGER, value TEXT);
+		CREATE TABLE itemCreators(itemID INTEGER, creatorID INTEGER, creatorTypeID INTEGER, orderIndex INTEGER);
+		CREATE TABLE creatorTypes(creatorTypeID INTEGER, creatorType TEXT);
+		CREATE TABLE creators(creatorID INTEGER, firstName TEXT, lastName TEXT);
+		CREATE TABLE collections(collectionID INTEGER, collectionName TEXT, parentCollectionID INTEGER, key TEXT);
+		CREATE TABLE collectionItems(collectionID INTEGER, itemID INTEGER);
+		CREATE TABLE deletedCollections(collectionID INTEGER);
+		INSERT INTO items VALUES (1,'PARENT1',1),(2,'ZPDF1',1),(3,'ANN_HL',1),(4,'ANN_AREA',1);
+		INSERT INTO itemAttachments VALUES (2,1,'application/pdf','storage:paper.pdf');
+		INSERT INTO fields VALUES (1,'title');
+		INSERT INTO itemData VALUES (1,1,1);
+		INSERT INTO itemDataValues VALUES (1,'Zotero Active Paper');
+		INSERT INTO creators VALUES (1,'Vannevar','Bush');
+		INSERT INTO creatorTypes VALUES (1,'author');
+		INSERT INTO itemCreators VALUES (1,1,1,0);
+		INSERT INTO itemAnnotations VALUES
+			(3,2,1,'','Spatial cards anchor ideas','Zotero highlight comment','#2ea8e5','1','00000|000100|000100','{"pageIndex":0,"rects":[[72,670,320,695]]}',0),
+			(4,2,3,'','','Diagram area excerpt','#ffd400','1','00000|000200|000100','{"pageIndex":0,"rects":[[72,500,300,640]]}',0);
+	`)
+	if err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	db.Close()
+
+	ctx, session := stdioTestSessionWithZotero(t, dir, zoteroDir, "")
+	call := func(name string, args any) map[string]any {
+		t.Helper()
+		return callTool(t, ctx, session, name, args)
+	}
+
+	localTarget := call("open_sideread", map[string]any{"pdfPath": localPDF})
+	localDocID, _ := localTarget["targetDocId"].(string)
+	if localTarget["initialView"] != "reader" || !strings.HasPrefix(localDocID, "pdf:") {
+		t.Fatalf("open_sideread pdfPath failed: %+v", localTarget)
+	}
+
+	pdfList := call("sideread_app_list_books", map[string]any{"filter": "pdf"})
+	if pdfList["total"] != float64(2) {
+		t.Fatalf("expected 2 PDFs (Zotero + local), got %+v", pdfList)
+	}
+	for _, rawItem := range pdfList["items"].([]any) {
+		item := rawItem.(map[string]any)
+		if !strings.HasPrefix(item["coverDataUri"].(string), "data:image/jpeg;base64,") {
+			t.Fatalf("missing PDF cover thumbnail: %+v", item)
+		}
+	}
+
+	openedZotero := call("sideread_app_open_book", map[string]any{"docId": "zotero:ZPDF1"})
+	if openedZotero["spineCount"] != float64(3) || openedZotero["cardsCount"] != float64(2) {
+		t.Fatalf("unexpected Zotero PDF open result: %+v", openedZotero)
+	}
+	initCh := openedZotero["initialChapter"].(map[string]any)
+	pdfPage := initCh["pdfPage"].(map[string]any)
+	if pdfPage["assetHref"] != "pdf:page:0" || len(pdfPage["blocks"].([]any)) < 2 {
+		t.Fatalf("unexpected pdfPage layout: %+v", pdfPage)
+	}
+	inlineCards := initCh["cards"].([]any)
+	if len(inlineCards) != 2 {
+		t.Fatalf("expected 2 Zotero readonly inline cards, got %+v", inlineCards)
+	}
+
+	var cropHref string
+	for _, rc := range inlineCards {
+		cm := rc.(map[string]any)
+		if cm["sourceOrigin"] != "zotero-readonly" {
+			t.Fatalf("expected zotero-readonly origin: %+v", cm)
+		}
+		anc := cm["anchors"].([]any)[0].(map[string]any)
+		if h, _ := anc["cropAssetHref"].(string); strings.HasPrefix(h, "pdf:crop:0:") {
+			cropHref = h
+		}
+	}
+	if cropHref == "" {
+		t.Fatalf("missing cropAssetHref on type=3 Zotero area annotation: %+v", inlineCards)
+	}
+
+	cropAsset := call("sideread_app_get_asset", map[string]any{"docId": "zotero:ZPDF1", "assetHref": cropHref})
+	if cropAsset["mimeType"] != "image/jpeg" || !strings.HasPrefix(cropAsset["dataUri"].(string), "data:image/jpeg;base64,") {
+		t.Fatalf("crop asset failed: %+v", cropAsset)
+	}
+	pageAsset := call("sideread_app_get_asset", map[string]any{"docId": "zotero:ZPDF1", "assetHref": "pdf:page:0"})
+	if pageAsset["mimeType"] != "image/jpeg" {
+		t.Fatalf("page asset failed: %+v", pageAsset)
+	}
+
+	roMutate, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "sideread_app_delete_card",
+		Arguments: map[string]any{"id": "zotero-ann:ANN_HL"},
+	})
+	if err != nil || !roMutate.IsError {
+		t.Fatalf("expected zotero-readonly delete rejection, got %+v %v", roMutate, err)
+	}
+
+	ch3 := call("sideread_app_get_chapter", map[string]any{"docId": "zotero:ZPDF1", "chapterHref": "page:3"})
+	if !strings.Contains(ch3["html"].(string), "pdf-empty-note") {
+		t.Fatalf("expected scanned empty note on page 3: %+v", ch3)
+	}
+
+	searchRes := call("sideread_app_search_book", map[string]any{"docId": "zotero:ZPDF1", "scope": "book", "query": "multi-anchor"})
+	if len(searchRes["matches"].([]any)) != 1 || searchRes["matches"].([]any)[0].(map[string]any)["chapterHref"] != "page:2" {
+		t.Fatalf("PDF book search failed: %+v", searchRes)
+	}
+
+	call("sideread_app_save_reader_state", map[string]any{
+		"docId":            "zotero:ZPDF1",
+		"pdfMode":          "split",
+		"contextWindow":    1,
+		"highlightSqueeze": true,
+		"folds":            []any{map[string]any{"id": "f1", "chapterHref": "page:1", "fromBlockId": "b0", "toBlockId": "b1", "hiddenBlockCount": 2}},
+		"dogEars":          []any{map[string]any{"slot": 1, "label": "Proof", "chapterHref": "page:2", "blockId": "b0", "offsetRatio": 0.25}},
+		"groups":           []any{map[string]any{"id": "grp-claims", "title": "Key Claims", "color": "sage", "sortOrder": 1}},
+	})
+
+	multiCard := call("sideread_app_upsert_card", map[string]any{
+		"docId":        "zotero:ZPDF1",
+		"groupId":      "grp-claims",
+		"sortOrder":    1,
+		"role":         "excerpt",
+		"color":        "sage",
+		"title":        "Cross-Page Link",
+		"bodyMarkdown": "Connects intro to page 2 proof.",
+		"pin":          map[string]any{"pinned": true, "globalPin": true, "xRatio": 0.85, "yRatio": 0.2, "width": 260, "height": 180},
+		"anchors": []any{
+			map[string]any{
+				"docId": "zotero:ZPDF1", "chapterHref": "page:1", "kind": "flow",
+				"startBlockId": "b1", "quote": map[string]any{"exact": "Spatial cards anchor ideas directly to pages."},
+				"pageIndex": 0, "pageLabel": "1",
+			},
+			map[string]any{
+				"docId": "zotero:ZPDF1", "chapterHref": "page:2", "kind": "pdf-rect",
+				"quote":     map[string]any{"exact": "Cross-chapter multi-anchor synthesis verification."},
+				"pageIndex": 1, "pageLabel": "2",
+				"rects": []any{[]float64{0.1, 0.1, 0.7, 0.25}},
+			},
+		},
+	})["card"].(map[string]any)
+
+	synthCard := call("sideread_app_upsert_card", map[string]any{
+		"docId":        "zotero:ZPDF1",
+		"groupId":      "grp-claims",
+		"sortOrder":    2,
+		"role":         "synthesis",
+		"color":        "rose",
+		"title":        "Reader Takeaway",
+		"bodyMarkdown": "Zero-CGO WASM PDFium keeps startup fast.",
+	})["card"].(map[string]any)
+
+	listed := call("sideread_app_list_cards", map[string]any{"docId": "zotero:ZPDF1"})
+	if len(listed["cards"].([]any)) != 4 {
+		t.Fatalf("expected 4 total cards (2 Zotero + 2 local), got %+v", listed)
+	}
+
+	cardsCtx := call("sideread_app_build_context", map[string]any{
+		"docId":   "zotero:ZPDF1",
+		"mode":    "cards",
+		"cardIds": []string{"zotero-ann:ANN_HL", multiCard["id"].(string), synthCard["id"].(string)},
+	})
+	mdOut := cardsCtx["markdownText"].(string)
+	for _, want := range []string{"Zotero Active Paper", "### Key Claims", "Cross-Page Link", "Reader Takeaway", "Spatial cards anchor ideas", "Zero-CGO WASM PDFium"} {
+		if !strings.Contains(mdOut, want) {
+			t.Errorf("cards context missing %q:\n%s", want, mdOut)
+		}
+	}
+
+	call("sideread_app_save_progress", map[string]any{
+		"docId": "zotero:ZPDF1", "chapterHref": "page:2", "spineIndex": 1,
+		"blockId": "b1", "offsetRatio": 0.2, "percent": 66,
+	})
+	readCtx := call("sideread_get_reading_context", map[string]any{"docId": "zotero:ZPDF1", "includeHighlights": true})
+	if !strings.Contains(readCtx["chapterExcerpt"].(string), "multi-anchor") || len(readCtx["highlights"].([]any)) != 1 {
+		t.Fatalf("PDF reading context mismatch: %+v", readCtx)
+	}
+
+	call("sideread_app_delete_card", map[string]any{"id": synthCard["id"]})
+	reopened := call("sideread_app_open_book", map[string]any{"docId": "zotero:ZPDF1"})
+	if reopened["cardsCount"] != float64(3) || reopened["readerState"].(map[string]any)["pdfMode"] != "split" {
+		t.Fatalf("reopened readerState/cardsCount mismatch: %+v", reopened)
+	}
 }
