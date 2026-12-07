@@ -10,6 +10,7 @@ import (
 
 	"agy-sideread/internal/epub"
 	"agy-sideread/internal/markdown"
+	"agy-sideread/internal/pdf"
 	"agy-sideread/internal/store"
 	"agy-sideread/internal/zotero"
 )
@@ -85,17 +86,21 @@ type SearchOutput struct {
 }
 
 func (a *App) chapter(ctx context.Context, b zotero.BookItem, href string, index *int) (epub.ChapterContent, []epub.BlockText, error) {
-	if b.Kind == "epub" {
+	switch b.Kind {
+	case "epub":
 		return a.epubs.Chapter(ctx, b.SourcePath, b.DocID, href, index)
+	case "pdf":
+		return a.pdfs.Chapter(ctx, b.SourcePath, b.DocID, href, index)
+	default:
+		if (href != "" && href != markdown.ChapterHref) || (href == "" && index != nil && *index != 0) {
+			return epub.ChapterContent{}, nil, errors.New("Markdown has a single chapter, document.md")
+		}
+		doc, err := markdown.Open(b.SourcePath)
+		if err != nil {
+			return epub.ChapterContent{}, nil, err
+		}
+		return doc.Chapter, doc.Blocks, nil
 	}
-	if (href != "" && href != markdown.ChapterHref) || (href == "" && index != nil && *index != 0) {
-		return epub.ChapterContent{}, nil, errors.New("Markdown has a single chapter, document.md")
-	}
-	doc, err := markdown.Open(b.SourcePath)
-	if err != nil {
-		return epub.ChapterContent{}, nil, err
-	}
-	return doc.Chapter, doc.Blocks, nil
 }
 
 func (a *App) getChapter(ctx context.Context, in ChapterInput) (epub.ChapterContent, error) {
@@ -111,7 +116,7 @@ func (a *App) getChapter(ctx context.Context, in ChapterInput) (epub.ChapterCont
 	if err != nil {
 		return chapter, err
 	}
-	if err := a.inlineHighlights(ctx, &chapter, chapter); err != nil {
+	if err := a.inlineAnnotations(ctx, book, &chapter, chapter); err != nil {
 		return chapter, err
 	}
 	return chapter, a.indexChapter(ctx, book, stamp, chapter, blocks)
@@ -123,9 +128,12 @@ func (a *App) getAsset(ctx context.Context, in AssetInput) (AssetOutput, error) 
 		return AssetOutput{}, err
 	}
 	var out AssetOutput
-	if book.Kind == "epub" {
+	switch book.Kind {
+	case "epub":
 		out.DataURI, out.MIMEType, err = a.epubs.Asset(ctx, book.SourcePath, in.AssetHref)
-	} else {
+	case "pdf":
+		out.DataURI, out.MIMEType, err = a.pdfs.Asset(ctx, book.SourcePath, in.AssetHref)
+	default:
 		doc, openErr := markdown.Open(book.SourcePath)
 		if openErr != nil {
 			return out, openErr
@@ -186,21 +194,6 @@ func (a *App) listHighlights(ctx context.Context, in HighlightsInput) (Highlight
 	}
 	page, hasMore := paginateItems(highlights, in.Offset, in.Limit, (512<<10)-len(`{"highlights":[],"hasMore":true}`))
 	return HighlightsOutput{Highlights: page, HasMore: hasMore}, nil
-}
-
-func (a *App) inlineHighlights(ctx context.Context, chapter *epub.ChapterContent, base any) error {
-	highlights, err := a.store.Highlights(ctx, chapter.DocID, chapter.ChapterHref)
-	if err != nil || len(highlights) == 0 {
-		return err
-	}
-	payload, err := json.Marshal(base)
-	if err != nil {
-		return err
-	}
-	n := fitItems(highlights, min(256<<10, max(0, maxPayload-len(payload)-(32<<10))))
-	chapter.Highlights = highlights[:n]
-	chapter.HighlightsTruncated = n < len(highlights)
-	return nil
 }
 
 func paginateItems[T any](items []T, offset, limit, budget int) ([]T, bool) {
@@ -310,7 +303,8 @@ func (a *App) searchBook(ctx context.Context, in SearchInput) (SearchOutput, err
 }
 
 func (a *App) readChapterIndex(ctx context.Context, book zotero.BookItem, href string) (store.IndexedChapter, error) {
-	if book.Kind == "epub" {
+	switch book.Kind {
+	case "epub":
 		if href == "" {
 			info, err := a.epubs.Info(ctx, book.SourcePath)
 			if err != nil {
@@ -327,32 +321,79 @@ func (a *App) readChapterIndex(ctx context.Context, book zotero.BookItem, href s
 			}
 		}
 		return a.epubs.IndexChapter(ctx, book.SourcePath, href)
+	case "pdf":
+		info, err := a.pdfs.Info(ctx, book.SourcePath)
+		if err != nil {
+			return store.IndexedChapter{}, err
+		}
+		pageIdx := 0
+		if href == "" {
+			progress, err := a.store.Progress(ctx, book.DocID)
+			if err != nil {
+				return store.IndexedChapter{}, err
+			}
+			resumeHref, index := resumePDFPage(progress, info)
+			if resumeHref != "" {
+				if parsed, ok := pdf.ParsePageHref(resumeHref); ok {
+					pageIdx = parsed
+				}
+			} else if index != nil {
+				pageIdx = *index
+			}
+		} else {
+			parsed, ok := pdf.ParsePageHref(href)
+			if !ok {
+				return store.IndexedChapter{}, fmt.Errorf("invalid PDF page href %q", href)
+			}
+			pageIdx = parsed
+		}
+		return a.pdfs.IndexPage(ctx, book.SourcePath, pageIdx)
+	default:
+		chapter, blocks, err := a.chapter(ctx, book, href, nil)
+		return chapterEntry(chapter, blocks), err
 	}
-	chapter, blocks, err := a.chapter(ctx, book, href, nil)
-	return chapterEntry(chapter, blocks), err
 }
 
 func (a *App) readBookIndex(ctx context.Context, book zotero.BookItem) ([]store.IndexedChapter, error) {
-	if book.Kind == "markdown" {
+	switch book.Kind {
+	case "markdown":
 		entry, err := a.readChapterIndex(ctx, book, "")
 		return []store.IndexedChapter{entry}, err
-	}
-	info, err := a.epubs.Info(ctx, book.SourcePath)
-	if err != nil {
-		return nil, err
-	}
-	entries := make([]store.IndexedChapter, 0, len(info.Spine))
-	for _, item := range info.Spine {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		entry, err := a.epubs.IndexChapter(ctx, book.SourcePath, item.Href)
+	case "pdf":
+		info, err := a.pdfs.Info(ctx, book.SourcePath)
 		if err != nil {
 			return nil, err
 		}
-		entries = append(entries, entry)
+		entries := make([]store.IndexedChapter, 0, info.PageCount)
+		for i := 0; i < info.PageCount; i++ {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			entry, err := a.pdfs.IndexPage(ctx, book.SourcePath, i)
+			if err != nil {
+				return nil, err
+			}
+			entries = append(entries, entry)
+		}
+		return entries, nil
+	default:
+		info, err := a.epubs.Info(ctx, book.SourcePath)
+		if err != nil {
+			return nil, err
+		}
+		entries := make([]store.IndexedChapter, 0, len(info.Spine))
+		for _, item := range info.Spine {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			entry, err := a.epubs.IndexChapter(ctx, book.SourcePath, item.Href)
+			if err != nil {
+				return nil, err
+			}
+			entries = append(entries, entry)
+		}
+		return entries, nil
 	}
-	return entries, nil
 }
 
 type ReadingContextInput struct {
@@ -368,12 +409,13 @@ type ReadingContextOutput struct {
 }
 
 type BuildContextInput struct {
-	DocID       string `json:"docId"`
-	Mode        string `json:"mode"`
-	ChapterHref string `json:"chapterHref"`
-	BlockID     string `json:"blockId,omitempty"`
-	Quote       string `json:"quote,omitempty"`
-	Note        string `json:"note,omitempty"`
+	DocID       string   `json:"docId"`
+	Mode        string   `json:"mode"`
+	ChapterHref string   `json:"chapterHref,omitempty"`
+	BlockID     string   `json:"blockId,omitempty"`
+	Quote       string   `json:"quote,omitempty"`
+	Note        string   `json:"note,omitempty"`
+	CardIDs     []string `json:"cardIds,omitempty"`
 }
 
 type BuildContextOutput struct {
@@ -398,12 +440,19 @@ func (a *App) readingContext(ctx context.Context, in ReadingContextInput) (Readi
 		return out, err
 	}
 	href, index := progress.ChapterHref, &progress.SpineIndex
-	if book.Kind == "epub" {
+	switch book.Kind {
+	case "epub":
 		info, err := a.epubs.Info(ctx, book.SourcePath)
 		if err != nil {
 			return out, err
 		}
 		href, index = resumeChapter(progress, info)
+	case "pdf":
+		info, err := a.pdfs.Info(ctx, book.SourcePath)
+		if err != nil {
+			return out, err
+		}
+		href, index = resumePDFPage(progress, info)
 	}
 	ch, blocks, err := a.chapter(ctx, book, href, index)
 	if err != nil {
@@ -423,8 +472,11 @@ func (a *App) readingContext(ctx context.Context, in ReadingContextInput) (Readi
 
 func (a *App) buildContext(ctx context.Context, in BuildContextInput) (BuildContextOutput, error) {
 	var out BuildContextOutput
+	if in.Mode == "cards" {
+		return a.buildCardsContext(ctx, in)
+	}
 	if in.Mode != "selection" && in.Mode != "chapter" {
-		return out, errors.New("context mode must be selection or chapter")
+		return out, errors.New("context mode must be selection, chapter or cards")
 	}
 	book, err := a.lookup(ctx, in.DocID)
 	if err != nil {
@@ -452,33 +504,41 @@ func (a *App) buildContext(ctx context.Context, in BuildContextInput) (BuildCont
 		}
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "**%s**", markdownLabel(book.Title))
-	if book.Authors != "" {
-		fmt.Fprintf(&b, " — %s", markdownLabel(book.Authors))
-	}
-	if book.Kind == "epub" {
-		fmt.Fprintf(&b, "\n\n- Zotero itemKey: %s", codeSpan(book.ItemKey()))
-	} else {
-		fmt.Fprintf(&b, "\n\n- File: %s", codeSpan(book.SourcePath))
-	}
+	writeBookHeader(&b, book)
 	fmt.Fprintf(&b, "\n- Chapter: %s", markdownLabel(ch.Title))
 	if in.BlockID != "" {
 		fmt.Fprintf(&b, "\n- Block: %s", codeSpan(in.BlockID))
 	}
 	if quote != "" {
 		b.WriteString("\n\n")
-		for i, line := range strings.Split(quote, "\n") {
-			if i != 0 {
-				b.WriteByte('\n')
-			}
-			b.WriteString("> ")
-			b.WriteString(line)
-		}
+		writeBlockquote(&b, quote)
 	}
 	if in.Note != "" {
 		fmt.Fprintf(&b, "\n\nNote: %s", in.Note)
 	}
 	return BuildContextOutput{PillLabel: book.Title, MarkdownText: b.String()}, nil
+}
+
+func writeBookHeader(b *strings.Builder, book zotero.BookItem) {
+	fmt.Fprintf(b, "**%s**", markdownLabel(book.Title))
+	if book.Authors != "" {
+		fmt.Fprintf(b, " — %s", markdownLabel(book.Authors))
+	}
+	if strings.HasPrefix(book.DocID, "zotero:") {
+		fmt.Fprintf(b, "\n\n- Zotero itemKey: %s", codeSpan(book.ItemKey()))
+	} else {
+		fmt.Fprintf(b, "\n\n- File: %s", codeSpan(book.SourcePath))
+	}
+}
+
+func writeBlockquote(b *strings.Builder, quote string) {
+	for i, line := range strings.Split(quote, "\n") {
+		if i != 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString("> ")
+		b.WriteString(line)
+	}
 }
 
 func excerpt(blocks []epub.BlockText, blockID string, limit int) string {

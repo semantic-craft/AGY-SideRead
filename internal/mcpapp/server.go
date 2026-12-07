@@ -12,6 +12,7 @@ import (
 	"sync"
 
 	"agy-sideread/internal/epub"
+	"agy-sideread/internal/pdf"
 	"agy-sideread/internal/store"
 	"agy-sideread/internal/zotero"
 
@@ -33,6 +34,7 @@ type App struct {
 	store   *store.Store
 	library *zotero.Library
 	epubs   *epub.Cache
+	pdfs    *pdf.Cache
 	indexMu sync.Mutex
 }
 
@@ -42,8 +44,11 @@ func New(zoteroDir, dataDir, htmlPath string) (*App, error) {
 		return nil, err
 	}
 	a := &App{
-		server: mcp.NewServer(&mcp.Implementation{Name: "agy-sideread", Version: "0.1.0"}, nil),
-		store:  db, library: zotero.New(zoteroDir, dataDir), epubs: epub.NewCache(4),
+		server:  mcp.NewServer(&mcp.Implementation{Name: "agy-sideread", Version: "0.1.0"}, nil),
+		store:   db,
+		library: zotero.New(zoteroDir, dataDir),
+		epubs:   epub.NewCache(4),
+		pdfs:    pdf.NewCache(4),
 	}
 	meta := mcp.Meta{"ui": map[string]any{"prefersBorder": false}}
 	a.server.AddResource(&mcp.Resource{URI: PaneURI, Name: "SideRead", MIMEType: paneMIME, Meta: meta},
@@ -72,6 +77,7 @@ func (a *App) Run(ctx context.Context) error {
 
 func (a *App) Close() error {
 	a.epubs.Close()
+	a.pdfs.Close()
 	return errors.Join(a.library.Close(), a.store.Close())
 }
 
@@ -116,23 +122,27 @@ func (a *App) registerTools() {
 			{"type": "aux_pane", "title": "SideRead"}, {"type": "global", "title": "SideRead"},
 		}},
 	}
-	addTool(a, "open_sideread", "Open the SideRead shelf or resume a Zotero EPUB or local Markdown document.", openMeta, (16<<10)-128, a.openSideRead)
-	addTool(a, "sideread_list_library", "Find Zotero EPUBs and recently opened Markdown documents.", nil, maxPayload, a.listLibrary)
+	addTool(a, "open_sideread", "Open the SideRead shelf or resume a Zotero EPUB/PDF or local PDF/Markdown document.", openMeta, (16<<10)-128, a.openSideRead)
+	addTool(a, "sideread_list_library", "Find Zotero EPUBs/PDFs and recently opened local PDF or Markdown documents.", nil, maxPayload, a.listLibrary)
 	addTool(a, "sideread_get_reading_context", "Read the active book, reading position, chapter excerpt and optional highlights.",
 		mcp.Meta{"ui": map[string]any{"visibility": []string{"model"}}}, maxPayload, a.readingContext)
 
 	addAppTool(a, "bootstrap", "Load reader preferences, collections and recent documents.", a.bootstrap, treeOutputSchema[BootstrapOutput, zotero.CollectionNode]("collection"))
 	addAppTool(a, "list_books", "List SideRead shelf books by query, collection and page.", a.listBooks)
-	addAppTool(a, "open_book", "Open a shelf document or a local Markdown path.", a.openBook, treeOutputSchema[OpenBookOutput, epub.TOCNode]("tocNode"))
-	addAppTool(a, "get_chapter", "Load a chapter by href or zero-based spine index.", a.getChapter)
-	addAppTool(a, "get_asset", "Load an image referred to by a SideRead chapter.", a.getAsset)
+	addAppTool(a, "open_book", "Open a shelf document or a local PDF/Markdown path.", a.openBook, treeOutputSchema[OpenBookOutput, epub.TOCNode]("tocNode"))
+	addAppTool(a, "get_chapter", "Load a chapter or PDF page by href or zero-based spine index.", a.getChapter)
+	addAppTool(a, "get_asset", "Load an image, PDF page or cropped excerpt referred to by SideRead.", a.getAsset)
 	addAppTool(a, "save_progress", "Persist the current reading position.", a.saveProgress)
 	addAppTool(a, "save_prefs", "Persist typography and theme preferences.", a.savePrefs)
 	addAppTool(a, "upsert_highlight", "Save a text highlight and optional note.", a.upsertHighlight)
 	addAppTool(a, "delete_highlight", "Remove a saved highlight by ID.", a.deleteHighlight)
 	addAppTool(a, "list_highlights", "List highlights for a document.", a.listHighlights)
+	addAppTool(a, "upsert_card", "Save or update an active-reading card, multi-anchors and pin geometry.", a.upsertCard)
+	addAppTool(a, "delete_card", "Remove a local active-reading card by ID.", a.deleteCard)
+	addAppTool(a, "list_cards", "List active-reading cards for a document, chapter or board.", a.listCards)
+	addAppTool(a, "save_reader_state", "Persist document reader mode, folds, dog-ears and card groups.", a.saveReaderState)
 	addAppTool(a, "search_book", "Search a chapter or all chapters of a document.", a.searchBook)
-	addAppTool(a, "build_context", "Build a Markdown citation with a selected quote or chapter excerpt.", a.buildContext)
+	addAppTool(a, "build_context", "Build a Markdown citation with a selected quote, chapter excerpt or card outline.", a.buildContext)
 }
 
 // The SDK's schema inference cannot follow the recursive TOC and collection trees.

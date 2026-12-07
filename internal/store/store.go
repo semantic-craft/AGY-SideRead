@@ -67,6 +67,53 @@ CREATE TABLE IF NOT EXISTS chapter_blocks (
 CREATE VIRTUAL TABLE IF NOT EXISTS chapter_fts USING fts5(
 	doc_id UNINDEXED, chapter_href UNINDEXED, block_id UNINDEXED, text, tokenize='trigram'
 );
+CREATE TABLE IF NOT EXISTS cards (
+	id TEXT PRIMARY KEY,
+	doc_id TEXT NOT NULL,
+	item_key TEXT NOT NULL,
+	board_id TEXT NOT NULL,
+	group_id TEXT NOT NULL,
+	sort_order INTEGER NOT NULL,
+	role TEXT NOT NULL,
+	color TEXT NOT NULL,
+	title TEXT NOT NULL,
+	body_markdown TEXT NOT NULL,
+	source_origin TEXT NOT NULL,
+	pin_json TEXT NOT NULL,
+	created_at INTEGER NOT NULL,
+	updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS cards_doc_sort ON cards(doc_id, sort_order, created_at);
+CREATE INDEX IF NOT EXISTS cards_board_sort ON cards(board_id, sort_order, created_at);
+CREATE TABLE IF NOT EXISTS card_anchors (
+	card_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+	position INTEGER NOT NULL,
+	id TEXT NOT NULL,
+	doc_id TEXT NOT NULL,
+	chapter_href TEXT NOT NULL,
+	kind TEXT NOT NULL,
+	start_block_id TEXT NOT NULL,
+	end_block_id TEXT NOT NULL,
+	exact TEXT NOT NULL,
+	prefix TEXT NOT NULL,
+	suffix TEXT NOT NULL,
+	page_index INTEGER NOT NULL,
+	page_label TEXT NOT NULL,
+	rects_json TEXT NOT NULL,
+	crop_asset_href TEXT NOT NULL,
+	PRIMARY KEY(card_id, position)
+);
+CREATE INDEX IF NOT EXISTS card_anchors_doc_chapter ON card_anchors(doc_id, chapter_href);
+CREATE TABLE IF NOT EXISTS doc_reader_state (
+	doc_id TEXT PRIMARY KEY,
+	pdf_mode TEXT NOT NULL,
+	context_window INTEGER NOT NULL,
+	highlight_squeeze INTEGER NOT NULL,
+	folds_json TEXT NOT NULL,
+	dog_ears_json TEXT NOT NULL,
+	groups_json TEXT NOT NULL,
+	updated_at INTEGER NOT NULL
+);
 `
 
 func Open(dir string) (*Store, error) {
@@ -94,6 +141,10 @@ func Open(dir string) (*Store, error) {
 	if _, err := db.Exec(schema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("initialize reader database: %w", err)
+	}
+	if err := migrateHighlightsToCards(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate highlights to cards: %w", err)
 	}
 	return &Store{db: db}, nil
 }

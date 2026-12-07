@@ -101,6 +101,94 @@ func TestSnapshotCatalog(t *testing.T) {
 	if err != nil || len(updated.Books) != 2 {
 		t.Fatalf("WAL refresh: %+v %v", updated.Books, err)
 	}
+	if anns, err := library.Annotations(ctx, "CN"); err != nil || len(anns) != 0 {
+		t.Fatalf("annotations without itemAnnotations table: %+v %v", anns, err)
+	}
+}
+
+func TestPDFCatalogEditionsAndAnnotations(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	file := filepath.Join(dir, "zotero.sqlite")
+	db, err := sql.Open("sqlite", file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	_, err = db.Exec(`
+		PRAGMA journal_mode = WAL;
+		CREATE TABLE items(itemID INTEGER PRIMARY KEY, key TEXT, libraryID INTEGER);
+		CREATE TABLE itemAttachments(itemID INTEGER, parentItemID INTEGER, contentType TEXT, path TEXT);
+		CREATE TABLE itemAnnotations(itemID INTEGER PRIMARY KEY, parentItemID INTEGER, type INTEGER, authorName TEXT, text TEXT, comment TEXT, color TEXT, pageLabel TEXT, sortIndex TEXT, position TEXT, isExternal INT);
+		CREATE TABLE deletedItems(itemID INTEGER);
+		CREATE TABLE fields(fieldID INTEGER, fieldName TEXT);
+		CREATE TABLE itemData(itemID INTEGER, fieldID INTEGER, valueID INTEGER);
+		CREATE TABLE itemDataValues(valueID INTEGER, value TEXT);
+		CREATE TABLE itemCreators(itemID INTEGER, creatorID INTEGER, creatorTypeID INTEGER, orderIndex INTEGER);
+		CREATE TABLE creatorTypes(creatorTypeID INTEGER, creatorType TEXT);
+		CREATE TABLE creators(creatorID INTEGER, firstName TEXT, lastName TEXT);
+		CREATE TABLE collections(collectionID INTEGER, collectionName TEXT, parentCollectionID INTEGER, key TEXT);
+		CREATE TABLE collectionItems(collectionID INTEGER, itemID INTEGER);
+		CREATE TABLE deletedCollections(collectionID INTEGER);
+		INSERT INTO items VALUES
+			(10,'MIXED',1),(11,'APDF',1),(12,'ZEPUB',1),
+			(20,'PDFONLY',1),(21,'DOCPDF',1),
+			(30,'ANN1',1),(31,'ANN2',1),(32,'ANNDEL',1);
+		INSERT INTO itemAttachments VALUES
+			(11,10,'application/pdf','storage:paper.pdf'),
+			(12,10,'application/epub+zip','storage:paper.epub'),
+			(21,20,'','storage:scan.PDF');
+		INSERT INTO fields VALUES (1,'title');
+		INSERT INTO itemData VALUES (10,1,1),(20,1,2);
+		INSERT INTO itemDataValues VALUES (1,'Mixed Format Work'),(2,'Scanned Monograph');
+		INSERT INTO itemAnnotations VALUES
+			(30,11,1,'','Key theorem','Important step','#5fb236','4','00003|000100|000200','{"pageIndex":3,"rects":[[72,500,300,516]]}',0),
+			(31,11,3,'','','Figure 2 diagram','#ff6666','5','00004|000050|000100','{"pageIndex":4,"rects":[[100,200,400,450]]}',0),
+			(32,11,1,'','Deleted','','','','','',0);
+		INSERT INTO deletedItems VALUES (32);
+	`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := sourceTimes(t, file)
+	library := New(dir, t.TempDir())
+	t.Cleanup(func() { library.Close() })
+
+	catalog, err := library.Load(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(catalog.Books) != 3 {
+		t.Fatalf("expected 3 books, got %+v", catalog.Books)
+	}
+	pdfBook, ok := catalog.Lookup("zotero:APDF")
+	if !ok || pdfBook.Kind != "pdf" || pdfBook.EditionLabel != "PDF" {
+		t.Fatalf("unexpected PDF sibling: %+v", pdfBook)
+	}
+	epubBook, ok := catalog.Lookup("zotero:ZEPUB")
+	if !ok || epubBook.Kind != "epub" || epubBook.EditionLabel != "EPUB" {
+		t.Fatalf("unexpected EPUB sibling: %+v", epubBook)
+	}
+	if pref, ok := catalog.Lookup("MIXED"); !ok || pref.AttachmentKey != "ZEPUB" || pref.Kind != "epub" {
+		t.Fatalf("parent lookup did not prefer epub over pdf: %+v", pref)
+	}
+	if soloPDF, ok := catalog.Lookup("PDFONLY"); !ok || soloPDF.AttachmentKey != "DOCPDF" || soloPDF.Kind != "pdf" {
+		t.Fatalf("PDF-only parent lookup failed: %+v", soloPDF)
+	}
+
+	anns, err := library.Annotations(ctx, "APDF")
+	if err != nil || len(anns) != 2 {
+		t.Fatalf("annotations: %+v %v", anns, err)
+	}
+	if anns[0].Key != "ANN1" || anns[0].Color != "sage" || anns[0].PageIndex != 3 || len(anns[0].Rects) != 1 || anns[0].Text != "Key theorem" {
+		t.Fatalf("first annotation: %+v", anns[0])
+	}
+	if anns[1].Key != "ANN2" || anns[1].Type != 3 || anns[1].Color != "rose" || anns[1].PageIndex != 4 || anns[1].Comment != "Figure 2 diagram" {
+		t.Fatalf("second annotation: %+v", anns[1])
+	}
+	if after := sourceTimes(t, file); after != before {
+		t.Fatalf("source mtimes changed: %v -> %v", before, after)
+	}
 }
 
 func sourceTimes(t *testing.T, file string) [3]int64 {

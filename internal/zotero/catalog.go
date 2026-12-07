@@ -76,7 +76,7 @@ type collectionRow struct {
 }
 
 const booksQuery = `
-SELECT a.itemID, COALESCE(p.itemID,0), a.key, COALESCE(p.key,''), COALESCE(att.path,''),
+SELECT a.itemID, COALESCE(p.itemID,0), a.key, COALESCE(p.key,''), COALESCE(att.contentType,''), COALESCE(att.path,''),
 	COALESCE((SELECT v.value FROM itemData d JOIN fields f USING(fieldID) JOIN itemDataValues v USING(valueID)
 		WHERE f.fieldName='title' AND d.itemID IN (p.itemID,a.itemID)
 		ORDER BY d.itemID=a.itemID LIMIT 1),''),
@@ -91,7 +91,9 @@ SELECT a.itemID, COALESCE(p.itemID,0), a.key, COALESCE(p.key,''), COALESCE(att.p
 	) WHERE name<>''),'')
 FROM itemAttachments att JOIN items a ON a.itemID=att.itemID
 LEFT JOIN items p ON p.itemID=att.parentItemID
-WHERE (att.contentType='application/epub+zip' OR lower(COALESCE(att.path,'')) LIKE '%.epub')
+WHERE (att.contentType IN ('application/epub+zip','application/pdf')
+	OR lower(COALESCE(att.path,'')) LIKE '%.epub'
+	OR lower(COALESCE(att.path,'')) LIKE '%.pdf')
 	AND NOT EXISTS(SELECT 1 FROM deletedItems d WHERE d.itemID IN (a.itemID,p.itemID))
 ORDER BY a.key, a.itemID`
 
@@ -105,8 +107,8 @@ func readBooks(ctx context.Context, db *sql.DB, dir string) ([]bookRow, error) {
 	var linkedDir *string
 	for rows.Next() {
 		var b bookRow
-		var attachedPath string
-		if err := rows.Scan(&b.attachmentID, &b.parentID, &b.AttachmentKey, &b.ParentItemKey, &attachedPath,
+		var contentType, attachedPath string
+		if err := rows.Scan(&b.attachmentID, &b.parentID, &b.AttachmentKey, &b.ParentItemKey, &contentType, &attachedPath,
 			&b.Title, &b.Language, &b.Authors); err != nil {
 			return nil, err
 		}
@@ -114,7 +116,11 @@ func readBooks(ctx context.Context, db *sql.DB, dir string) ([]bookRow, error) {
 			base := linkedBase(dir)
 			linkedDir = &base
 		}
-		b.DocID, b.Kind = "zotero:"+b.AttachmentKey, "epub"
+		kind := "epub"
+		if strings.EqualFold(contentType, "application/pdf") || strings.HasSuffix(strings.ToLower(attachedPath), ".pdf") {
+			kind = "pdf"
+		}
+		b.DocID, b.Kind = "zotero:"+b.AttachmentKey, kind
 		b.SourcePath = attachmentPath(dir, b.AttachmentKey, attachedPath, linkedDir)
 		if attachedPath != "" {
 			attachedPath = strings.TrimPrefix(strings.TrimPrefix(attachedPath, "storage:"), "attachments:")
@@ -210,7 +216,28 @@ func cleanFilename(name string) string {
 	return strings.Join(strings.Fields(strings.ReplaceAll(name, "_", " ")), " ")
 }
 
-func editions(books []bookRow) {
+func languageEdition(hint string) string {
+	lower := strings.ToLower(hint)
+	switch {
+	case strings.Contains(lower, "中文版"), strings.Contains(lower, "中译"), strings.Contains(lower, "chinese"):
+		return "中文版"
+	case strings.Contains(lower, "英文"), strings.Contains(lower, "english"), strings.Contains(lower, "original"):
+		return "英文原版"
+	case strings.ContainsFunc(hint, func(r rune) bool { return unicode.Is(unicode.Han, r) }):
+		return "中文版"
+	default:
+		return ""
+	}
+}
+
+func formatLabel(kind string) string {
+	if kind == "pdf" {
+		return "PDF"
+	}
+	return "EPUB"
+}
+
+func assignEditionLabels(books []bookRow) {
 	groups := map[int64][]int{}
 	for i, book := range books {
 		if book.parentID != 0 {
@@ -221,22 +248,62 @@ func editions(books []bookRow) {
 		if len(indexes) < 2 {
 			continue
 		}
-		counts := map[string]int{}
+		kindCounts := map[string]int{}
 		for _, i := range indexes {
-			b := &books[i]
-			hint := cleanFilename(b.FilePath)
-			label := hint
-			lower := strings.ToLower(hint)
-			switch {
-			case strings.Contains(lower, "中文版"), strings.Contains(lower, "中译"), strings.Contains(lower, "chinese"):
-				label = "中文版"
-			case strings.Contains(lower, "英文"), strings.Contains(lower, "english"), strings.Contains(lower, "original"):
-				label = "英文原版"
-			case strings.ContainsFunc(hint, func(r rune) bool { return unicode.Is(unicode.Han, r) }):
-				label = "中文版"
+			kindCounts[books[i].Kind]++
+		}
+		mixedFormats := len(kindCounts) > 1
+
+		if !mixedFormats {
+			counts := map[string]int{}
+			for _, i := range indexes {
+				b := &books[i]
+				hint := cleanFilename(b.FilePath)
+				label := languageEdition(hint)
+				if label == "" {
+					label = hint
+				}
+				if label == "" {
+					label = b.AttachmentKey
+				}
+				b.EditionLabel = label
+				counts[label]++
 			}
-			if label == "" {
-				label = b.AttachmentKey
+			names := map[string]int{}
+			for _, i := range indexes {
+				b := &books[i]
+				if counts[b.EditionLabel] > 1 {
+					b.EditionLabel = cleanFilename(b.FilePath)
+				}
+				names[b.EditionLabel]++
+			}
+			for _, i := range indexes {
+				b := &books[i]
+				if b.EditionLabel == "" || names[b.EditionLabel] > 1 {
+					b.EditionLabel = strings.TrimSpace(b.EditionLabel + " " + b.AttachmentKey)
+				}
+			}
+			continue
+		}
+
+		langs := make([]string, len(indexes))
+		sameLang := true
+		for pos, i := range indexes {
+			langs[pos] = languageEdition(cleanFilename(books[i].FilePath))
+			if pos > 0 && langs[pos] != langs[0] {
+				sameLang = false
+			}
+		}
+
+		counts := map[string]int{}
+		for pos, i := range indexes {
+			b := &books[i]
+			fmtTag := formatLabel(b.Kind)
+			label := fmtTag
+			if !sameLang && langs[pos] != "" {
+				label = langs[pos] + " " + fmtTag
+			} else if kindCounts[b.Kind] > 1 && langs[pos] != "" {
+				label = langs[pos] + " " + fmtTag
 			}
 			b.EditionLabel = label
 			counts[label]++
@@ -245,7 +312,10 @@ func editions(books []bookRow) {
 		for _, i := range indexes {
 			b := &books[i]
 			if counts[b.EditionLabel] > 1 {
-				b.EditionLabel = cleanFilename(b.FilePath)
+				hint := cleanFilename(b.FilePath)
+				if hint != "" {
+					b.EditionLabel = hint + " (" + formatLabel(b.Kind) + ")"
+				}
 			}
 			names[b.EditionLabel]++
 		}
@@ -263,7 +333,7 @@ func readCatalog(ctx context.Context, db *sql.DB, dir string) (*Catalog, error) 
 	if err != nil {
 		return nil, err
 	}
-	editions(books)
+	assignEditionLabels(books)
 	collections, err := readCollections(ctx, db, books)
 	if err != nil {
 		return nil, err
@@ -277,8 +347,10 @@ func readCatalog(ctx context.Context, db *sql.DB, dir string) (*Catalog, error) 
 		if _, ok := catalog.attachments[b.AttachmentKey]; !ok {
 			catalog.attachments[b.AttachmentKey] = index
 		}
-		if _, ok := catalog.parents[b.ParentItemKey]; b.ParentItemKey != "" && !ok {
-			catalog.parents[b.ParentItemKey] = index
+		if prev, ok := catalog.parents[b.ParentItemKey]; b.ParentItemKey != "" {
+			if !ok || (catalog.Books[prev].Kind != "epub" && b.Kind == "epub") {
+				catalog.parents[b.ParentItemKey] = index
+			}
 		}
 	}
 	return catalog, nil
