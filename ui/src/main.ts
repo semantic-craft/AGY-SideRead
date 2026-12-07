@@ -62,7 +62,15 @@ async function open(input: BookInput, signal: AbortSignal, target?: OpenTarget) 
       const boot = state.boot!
       shelf(boot)
     })
-  }, switchScreen())
+  }, switchScreen(), nextTarget => {
+    if (!nextTarget.targetDocId) return
+    void run(async signal => {
+      await reader?.finish()
+      signal.throwIfAborted()
+      rememberProgress()
+      await open({ docId: nextTarget.targetDocId! }, signal, nextTarget)
+    })
+  })
   if (target?.targetQuery?.trim()) reader.drawer('search', target.targetQuery)
 }
 

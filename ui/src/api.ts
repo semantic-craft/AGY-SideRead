@@ -1,9 +1,10 @@
 import { App, applyDocumentTheme, applyHostStyleVariables } from '@modelcontextprotocol/ext-apps'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
-import { state, ToolQueue } from './state.ts'
+import { escapeHTML, state, ToolQueue } from './state.ts'
 import type {
   Appearance, Book, BookInput, BookListInput, BookOpening, Bootstrap, Chapter, ContextInput,
-  HighlightInput, OpenTarget, Prefs, Progress, SavedHighlight, SearchResult, SearchScope,
+  HighlightInput, ListCardsInput, OpenTarget, Prefs, Progress, ReadingCard, SavedHighlight,
+  SaveReaderStateInput, SearchResult, SearchScope, UpsertCardInput,
 } from './state.ts'
 
 type Tools = {
@@ -17,12 +18,16 @@ type Tools = {
   upsert_highlight: [HighlightInput, { highlight: SavedHighlight }]
   delete_highlight: [{ id: string }, { ok: boolean }]
   list_highlights: [{ docId: string; chapterHref?: string; limit?: number; offset?: number }, { highlights: SavedHighlight[]; hasMore?: boolean }]
+  upsert_card: [UpsertCardInput, { card: ReadingCard }]
+  delete_card: [{ id: string }, { ok: boolean }]
+  list_cards: [ListCardsInput, { cards: ReadingCard[]; hasMore?: boolean }]
+  save_reader_state: [SaveReaderStateInput, { ok: boolean }]
   search_book: [{ docId: string; query: string; scope: SearchScope; chapterHref?: string }, SearchResult]
   build_context: [ContextInput, { pillLabel: string; markdownText: string }]
 }
 const app = new App({ name: 'SideRead', version: '0.1.0' }, {})
 const queue = new ToolQueue()
-const scheme = matchMedia('(prefers-color-scheme: dark)')
+const scheme = typeof matchMedia === 'function' ? matchMedia('(prefers-color-scheme: dark)') : undefined
 let hostTheme: Appearance | undefined
 let caps: ReturnType<App['getHostCapabilities']>
 
@@ -54,7 +59,7 @@ export function reportError(error: unknown) {
 export function applyPrefs() {
   const root = document.documentElement
   const { themeMode, fontFamily, fontSize, lineHeight } = state.prefs
-  const appearance = themeMode === 'host' ? hostTheme ?? (scheme.matches ? 'dark' : 'light') : themeMode
+  const appearance = themeMode === 'host' ? hostTheme ?? (scheme?.matches ? 'dark' : 'light') : themeMode
   applyDocumentTheme(appearance)
   root.dataset.appearance = appearance
   root.dataset.themeMode = themeMode
@@ -109,7 +114,7 @@ export async function connect(onOpen: (target?: OpenTarget) => void, onCancel: (
   await app.connect()
   caps = app.getHostCapabilities()
   applyHost(app.getHostContext())
-  scheme.addEventListener('change', applyPrefs)
+  scheme?.addEventListener('change', applyPrefs)
   connected = true
   open()
 }
@@ -147,14 +152,4 @@ export function savePrefs(prefs: Prefs) {
 
 export const prefsSaved = () => savingPrefs
 
-export function escapeHTML(text: string) {
-  return text.replace(/[&<>"']/g, character => {
-    switch (character) {
-      case '&': return '&amp;'
-      case '<': return '&lt;'
-      case '>': return '&gt;'
-      case '"': return '&quot;'
-      default: return '&#39;'
-    }
-  })
-}
+export { escapeHTML }

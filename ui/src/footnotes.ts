@@ -19,7 +19,7 @@ export function cleanPreviewText(text: string) {
 
 function readableText(node: Node): string {
   if (node.nodeType === Node.TEXT_NODE) return (node.textContent ?? '').replace(/\s+/g, ' ')
-  if (!(node instanceof Element) || node.classList.contains('note-card')) return ''
+  if (!(node instanceof Element) || node.matches('.note-card, .card-beacon, .fold-bar')) return ''
   if (node.matches('br')) return ' '
   if (node.matches('a') && /^(?:↩[\uFE0E\uFE0F]?|↑)$/u.test(node.textContent.trim())) return ''
   const text = Array.from(node.childNodes, readableText).join('')

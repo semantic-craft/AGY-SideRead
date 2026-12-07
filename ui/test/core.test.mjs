@@ -256,3 +256,248 @@ test('copyFallback mounts inside open modal dialog, restores focus, falls back t
     delete globalThis.matchMedia
   }
 })
+
+test('blocksBetween resolves forward, backward, single, and unknown block ranges', () => {
+  const ids = ['b0', 'b1', 'b2', 'b3', 'b4']
+  assert.deepEqual(state.blocksBetween(ids, 'b1', 'b3'), ['b1', 'b2', 'b3'])
+  assert.deepEqual(state.blocksBetween(ids, 'b3', 'b1'), ['b1', 'b2', 'b3'])
+  assert.deepEqual(state.blocksBetween(ids, 'b2', 'b2'), ['b2'])
+  assert.deepEqual(state.blocksBetween(ids, 'b2', ''), ['b2'])
+  assert.deepEqual(state.blocksBetween(ids, 'b9', 'b2'), [])
+  assert.deepEqual(state.blocksBetween(ids, '', 'b2'), [])
+})
+
+test('cross-block quotes capture multi-block exact text and disambiguate repeated spans', () => {
+  const blocks = [
+    { blockId: 'b0', text: '导言前缀文字：关键命题在此首次出现。' },
+    { blockId: 'b1', text: '中间桥梁段落完整保留。' },
+    { blockId: 'b2', text: '结尾印证句落点。后文另有补充。' },
+    { blockId: 'b3', text: '另一处干扰：关键命题在此首次出现。\n\n中间桥梁段落完整保留。\n\n结尾印证句落点。完全不同的后缀！' },
+  ]
+  const startInFirst = blocks[0].text.indexOf('关键命题')
+  const endInLast = blocks[2].text.indexOf('后文')
+  const quote = highlights.buildCrossBlockQuote(blocks.slice(0, 3), startInFirst, endInLast)
+  assert.equal(quote.exact, '关键命题在此首次出现。\n\n中间桥梁段落完整保留。\n\n结尾印证句落点。')
+  assert.equal(quote.prefix, '导言前缀文字：')
+  assert.equal(quote.suffix, '后文另有补充。')
+
+  const resolved = highlights.resolveFlowQuoteSpan(blocks, 'b0', 'b2', quote)
+  assert.deepEqual(resolved, [
+    { blockId: 'b0', start: startInFirst, end: blocks[0].text.length },
+    { blockId: 'b1', start: 0, end: blocks[1].text.length },
+    { blockId: 'b2', start: 0, end: endInLast },
+  ])
+
+  const singleLineFallback = highlights.resolveFlowQuoteSpan(blocks, 'b0', 'b2', {
+    ...quote,
+    exact: quote.exact.replaceAll('\n\n', '\n'),
+  })
+  assert.deepEqual(singleLineFallback, resolved)
+
+  const repeatedBlocks = [
+    { blockId: 'b10', text: '甲前缀：相同开头' },
+    { blockId: 'b11', text: '相同结尾：乙后缀' },
+  ]
+  const q2 = highlights.buildCrossBlockQuote(repeatedBlocks, 4, 4)
+  assert.deepEqual(highlights.resolveFlowQuoteSpan(repeatedBlocks, 'b10', 'b11', q2), [
+    { blockId: 'b10', start: 4, end: 8 },
+    { blockId: 'b11', start: 0, end: 4 },
+  ])
+})
+
+test('computeVisibleBlocks resolves manual CollapseRange folds and HighlightSqueeze context windows 0, 1, 2', () => {
+  const blockIds = ['b0', 'b1', 'b2', 'b3', 'b4', 'b5', 'b6', 'b7']
+  const manualFold = { id: 'f1', chapterHref: 'ch1.xhtml', fromBlockId: 'b1', toBlockId: 'b2', hiddenBlockCount: 2 }
+
+  const manualOnly = state.computeVisibleBlocks(blockIds, [manualFold], false, 2, [])
+  assert.deepEqual([...manualOnly.hiddenBlockIds], ['b1', 'b2'])
+  assert.deepEqual([...manualOnly.visibleBlockIds], ['b0', 'b3', 'b4', 'b5', 'b6', 'b7'])
+  assert.deepEqual(manualOnly.gaps, [{
+    kind: 'manual',
+    fromBlockId: 'b1',
+    toBlockId: 'b2',
+    blockIds: ['b1', 'b2'],
+    count: 2,
+    foldIds: ['f1'],
+  }])
+
+  const squeeze0 = state.computeVisibleBlocks(blockIds, [], true, 0, ['b3'])
+  assert.deepEqual([...squeeze0.visibleBlockIds], ['b3'])
+  assert.deepEqual(squeeze0.gaps.map(g => ({ kind: g.kind, from: g.fromBlockId, to: g.toBlockId, count: g.count })), [
+    { kind: 'squeeze', from: 'b0', to: 'b2', count: 3 },
+    { kind: 'squeeze', from: 'b4', to: 'b7', count: 4 },
+  ])
+
+  const squeeze1 = state.computeVisibleBlocks(blockIds, [], true, 1, ['b3'])
+  assert.deepEqual([...squeeze1.visibleBlockIds], ['b2', 'b3', 'b4'])
+  assert.deepEqual(squeeze1.gaps.map(g => [g.fromBlockId, g.toBlockId, g.count]), [
+    ['b0', 'b1', 2],
+    ['b5', 'b7', 3],
+  ])
+
+  const squeeze2 = state.computeVisibleBlocks(blockIds, [], true, 2, ['b3'])
+  assert.deepEqual([...squeeze2.visibleBlockIds], ['b1', 'b2', 'b3', 'b4', 'b5'])
+  assert.deepEqual(squeeze2.gaps.map(g => [g.fromBlockId, g.toBlockId, g.count]), [
+    ['b0', 'b0', 1],
+    ['b6', 'b7', 2],
+  ])
+
+  const tempExpanded = state.computeVisibleBlocks(blockIds, [manualFold], true, 0, ['b5'], ['b0'])
+  assert.deepEqual([...tempExpanded.visibleBlockIds], ['b0', 'b5'])
+  assert.deepEqual(tempExpanded.gaps.map(g => ({ kind: g.kind, from: g.fromBlockId, to: g.toBlockId })), [
+    { kind: 'manual', from: 'b1', to: 'b2' },
+    { kind: 'squeeze', from: 'b3', to: 'b4' },
+    { kind: 'squeeze', from: 'b6', to: 'b7' },
+  ])
+})
+
+test('foldsBetweenAnchors collapses strictly intermediate blocks across multi-referent anchors', () => {
+  const blockIds = ['b0', 'b1', 'b2', 'b3', 'b4', 'b5', 'b6', 'b7', 'b8', 'b9']
+  const anchors = [
+    { id: 'a1', docId: 'd1', chapterHref: 'ch1.xhtml', kind: 'flow', startBlockId: 'b1', endBlockId: 'b2', quote: { exact: 'one' }, pageIndex: 0 },
+    { id: 'a2', docId: 'd1', chapterHref: 'ch1.xhtml', kind: 'flow', startBlockId: 'b5', endBlockId: 'b5', quote: { exact: 'two' }, pageIndex: 0 },
+    { id: 'a3', docId: 'd1', chapterHref: 'ch1.xhtml', kind: 'flow', startBlockId: 'b8', endBlockId: 'b9', quote: { exact: 'three' }, pageIndex: 0 },
+    { id: 'a4', docId: 'd1', chapterHref: 'ch2.xhtml', kind: 'flow', startBlockId: 'b0', endBlockId: 'b0', quote: { exact: 'other chapter' }, pageIndex: 0 },
+  ]
+  const folds = state.foldsBetweenAnchors(blockIds, anchors, 'ch1.xhtml')
+  assert.deepEqual(folds, [
+    { id: 'fold-ch1.xhtml-b3-b4', chapterHref: 'ch1.xhtml', fromBlockId: 'b3', toBlockId: 'b4', hiddenBlockCount: 2 },
+    { id: 'fold-ch1.xhtml-b6-b7', chapterHref: 'ch1.xhtml', fromBlockId: 'b6', toBlockId: 'b7', hiddenBlockCount: 2 },
+  ])
+
+  const adjacentOnly = state.foldsBetweenAnchors(blockIds, [
+    { id: 'x1', docId: 'd1', chapterHref: 'ch1.xhtml', kind: 'flow', startBlockId: 'b2', quote: { exact: 'a' }, pageIndex: 0 },
+    { id: 'x2', docId: 'd1', chapterHref: 'ch1.xhtml', kind: 'flow', startBlockId: 'b3', quote: { exact: 'b' }, pageIndex: 0 },
+  ], 'ch1.xhtml')
+  assert.deepEqual(adjacentOnly, [])
+})
+
+test('dog-ear slots capture, clone folds immutably, swap in sorted order, and clear cleanly', () => {
+  const activeFolds = [{ id: 'f1', chapterHref: 'p1', fromBlockId: 'b1', toBlockId: 'b3', hiddenBlockCount: 3 }]
+  let slots = state.upsertDogEar([], {
+    slot: 2,
+    label: 'Page 2 · b4',
+    chapterHref: 'page:2',
+    blockId: 'b4',
+    offsetRatio: 1.4,
+    folds: activeFolds,
+  })
+  activeFolds[0].fromBlockId = 'mutated'
+  assert.equal(state.getDogEar(slots, 2)?.folds?.[0].fromBlockId, 'b1')
+  assert.equal(state.getDogEar(slots, 2)?.offsetRatio, 1)
+
+  slots = state.upsertDogEar(slots, {
+    slot: 1,
+    label: 'Page 1 · b0',
+    chapterHref: 'page:1',
+    blockId: 'b0',
+    offsetRatio: -0.2,
+    folds: [],
+  })
+  assert.deepEqual(slots.map(s => s.slot), [1, 2])
+  assert.equal(state.getDogEar(slots, 1)?.offsetRatio, 0)
+
+  slots = state.upsertDogEar(slots, {
+    slot: 2,
+    label: 'Page 3 · b2',
+    chapterHref: 'page:3',
+    blockId: 'b2',
+    offsetRatio: 0.35,
+  })
+  assert.equal(slots.length, 2)
+  assert.equal(state.getDogEar(slots, 2)?.chapterHref, 'page:3')
+
+  slots = state.removeDogEar(slots, 1)
+  assert.equal(state.getDogEar(slots, 1), undefined)
+  assert.deepEqual(slots.map(s => s.slot), [2])
+})
+
+test('local file path parser and multi-anchor helpers handle PDF, Markdown, and parallel detection', async () => {
+  globalThis.matchMedia = () => ({ matches: false })
+  try {
+    const { parseLocalFileInput } = await import('../src/shelf.ts')
+    const { anchorChipLabel, findParallelAnchorGroup } = await import('../src/pin-layer.ts')
+
+    assert.deepEqual(parseLocalFileInput(' /tmp/paper.PDF '), { pdfPath: '/tmp/paper.PDF' })
+    assert.deepEqual(parseLocalFileInput('/tmp/notes.md'), { markdownPath: '/tmp/notes.md' })
+    assert.deepEqual(parseLocalFileInput('/tmp/notes.MARKDOWN'), { markdownPath: '/tmp/notes.MARKDOWN' })
+    assert.equal(parseLocalFileInput('/tmp/archive.epub'), undefined)
+    assert.equal(parseLocalFileInput('   '), undefined)
+
+    const card = {
+      id: 'c1',
+      docId: 'zotero:DOC1',
+      sortOrder: 0,
+      role: 'excerpt',
+      color: 'sage',
+      sourceOrigin: 'local',
+      pin: { pinned: true, minimized: false, globalPin: true, xRatio: 0.5, yRatio: 0.1, width: 292, height: 220 },
+      createdAt: 1,
+      updatedAt: 1,
+      anchors: [
+        { id: 'a1', docId: 'zotero:DOC1', chapterHref: 'page:1', kind: 'flow', startBlockId: 'b1', endBlockId: 'b3', quote: { exact: 'q1' }, pageIndex: 0, pageLabel: '12' },
+        { id: 'a2', docId: 'zotero:DOC1', chapterHref: 'page:1', kind: 'flow', startBlockId: 'b8', endBlockId: 'b8', quote: { exact: 'q2' }, pageIndex: 0, pageLabel: '12' },
+      ],
+    }
+    assert.equal(anchorChipLabel(card.anchors[0], 'zotero:DOC1'), 'p.12 · b1-b3')
+    assert.equal(anchorChipLabel(card.anchors[1], 'zotero:OTHER'), '跨书 · p.12 · b8')
+    assert.deepEqual(findParallelAnchorGroup(card, 'zotero:DOC1'), { chapterHref: 'page:1', firstBlockId: 'b1' })
+    assert.equal(findParallelAnchorGroup(card, 'zotero:OTHER'), undefined)
+  } finally {
+    delete globalThis.matchMedia
+  }
+})
+
+test('formatCardsMarkdown and cardToUpsertInput preserve multi-anchor metadata, Zotero origin, and pin geometry', () => {
+  const book = {
+    kind: 'pdf',
+    docId: 'zotero:ZPDF1',
+    title: 'Active Paper',
+    authors: 'Bush',
+    parentItemKey: 'PARENT1',
+    attachmentKey: 'ZPDF1',
+    hasProgress: true,
+    progressPct: 50,
+  }
+  const toc = [{ id: 't1', title: 'Introduction', href: 'page:1', level: 1 }]
+  const card = {
+    id: 'c-local',
+    docId: 'zotero:ZPDF1',
+    itemKey: 'PARENT1',
+    boardId: 'zotero:ZPDF1',
+    groupId: 'grp1',
+    sortOrder: 2,
+    role: 'excerpt',
+    color: 'sky',
+    title: 'Synthesis Claim',
+    bodyMarkdown: 'Connects two sections.',
+    sourceOrigin: 'local',
+    pin: { pinned: true, minimized: false, globalPin: true, xRatio: 0.4, yRatio: 0.2, width: 300, height: 220 },
+    createdAt: 10,
+    updatedAt: 20,
+    anchors: [
+      { id: 'a1', docId: 'zotero:ZPDF1', chapterHref: 'page:1', kind: 'flow', startBlockId: 'b1', endBlockId: 'b2', quote: { exact: 'First passage' }, pageIndex: 0, pageLabel: '1' },
+      { id: 'a2', docId: 'zotero:ZPDF1', chapterHref: 'page:2', kind: 'pdf-rect', quote: { exact: 'Second passage' }, pageIndex: 1, pageLabel: '2', rects: [[0.1, 0.1, 0.5, 0.2]] },
+    ],
+  }
+  const roCard = {
+    ...card,
+    id: 'zotero-ann:RO1',
+    sourceOrigin: 'zotero-readonly',
+    title: '',
+    anchors: [card.anchors[1]],
+  }
+
+  const md = highlights.formatCardsMarkdown(book, toc, [card, roCard])
+  assert.match(md, /# 《Active Paper》标注与卡片（2 张）/)
+  assert.match(md, /Zotero itemKey: `PARENT1`/)
+  assert.match(md, /\*\*\[摘录\]\*\* Synthesis Claim/)
+  assert.match(md, /来源：p\.1 · `b1`-`b2`/)
+  assert.match(md, /\*\*\[摘录 · Zotero\]\*\*/)
+
+  const upsert = state.cardToUpsertInput(card, { color: 'rose' })
+  assert.equal(upsert.color, 'rose')
+  assert.deepEqual(upsert.pin, card.pin)
+  assert.equal(upsert.groupId, 'grp1')
+  assert.equal(upsert.anchors?.length, 2)
+})
