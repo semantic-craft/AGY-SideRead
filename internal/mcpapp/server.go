@@ -126,8 +126,11 @@ func (a *App) registerTools() {
 	addTool(a, "sideread_list_library", "Find Zotero EPUBs/PDFs and recently opened local PDF or Markdown documents.", nil, maxPayload, a.listLibrary)
 	addTool(a, "sideread_get_reading_context", "Read the active book, reading position, chapter excerpt and optional highlights.",
 		mcp.Meta{"ui": map[string]any{"visibility": []string{"model"}}}, maxPayload, a.readingContext)
+	addTool(a, "sideread_set_recommendations", "Pin project-relevant Zotero and external reading recommendations onto the SideRead shelf, or clear them.",
+		nil, maxPayload, a.setRecommendations)
 
 	addAppTool(a, "bootstrap", "Load reader preferences, collections and recent documents.", a.bootstrap, treeOutputSchema[BootstrapOutput, zotero.CollectionNode]("collection"))
+	addAppTool(a, "clear_recommendations", "Clear pinned project reading recommendations from the SideRead shelf.", a.clearRecommendations)
 	addAppTool(a, "list_books", "List SideRead shelf books by query, collection and page.", a.listBooks)
 	addAppTool(a, "open_book", "Open a shelf document or a local PDF/Markdown path.", a.openBook, treeOutputSchema[OpenBookOutput, epub.TOCNode]("tocNode"))
 	addAppTool(a, "get_chapter", "Load a chapter or PDF page by href or zero-based spine index.", a.getChapter)

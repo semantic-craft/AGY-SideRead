@@ -964,3 +964,41 @@ test('mountHighlights and mountPDFPageStage isolate cross-book anchors and prese
     delete globalThis.matchMedia
   }
 })
+
+test('recommendation prompt builders cover discovery workflow and external import details cleanly', () => {
+  const discover = state.buildDiscoverPrompt()
+  assert.match(discover, /sideread-recommend/)
+  assert.match(discover, /zsemantic/)
+  assert.match(discover, /search-router/)
+  assert.match(discover, /sideread_set_recommendations/)
+  assert.match(discover, /open_sideread/)
+  assert.match(discover, /zlib/)
+
+  const fullPrompt = state.buildExternalImportPrompt({
+    id: 'rec-2',
+    kind: 'external',
+    title: 'Code Without Copyright',
+    authors: 'Amol Maitra',
+    year: '2026',
+    reason: 'Core comparative paper',
+    doi: '10.2139/ssrn.12345',
+    url: 'https://example.org/paper.pdf',
+    source: 'exa',
+  })
+  assert.match(fullPrompt, /题名：Code Without Copyright/)
+  assert.match(fullPrompt, /作者：Amol Maitra/)
+  assert.match(fullPrompt, /年份：2026/)
+  assert.match(fullPrompt, /DOI：10\.2139\/ssrn\.12345/)
+  assert.match(fullPrompt, /链接：https:\/\/example\.org\/paper\.pdf/)
+  assert.match(fullPrompt, /zlib/)
+  assert.match(fullPrompt, /open_sideread/)
+
+  const minimalPrompt = state.buildExternalImportPrompt({
+    id: 'rec-3',
+    kind: 'external',
+    title: 'Minimal Title',
+    reason: 'Direct hit',
+  })
+  assert.match(minimalPrompt, /题名：Minimal Title/)
+  assert.doesNotMatch(minimalPrompt, /作者：|年份：|DOI：|链接：|undefined/)
+})
