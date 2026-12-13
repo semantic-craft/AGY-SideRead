@@ -275,11 +275,34 @@ export type OpenTarget = {
   targetBlockId?: string
   targetQuery?: string
 }
+export type RecommendationKind = 'library' | 'external'
+export type RecommendationItem = {
+  id: string
+  kind: RecommendationKind
+  title: string
+  authors?: string
+  year?: string
+  reason: string
+  badge?: string
+  zoteroKey?: string
+  docId?: string
+  bookKind?: BookKind
+  doi?: string
+  url?: string
+  source?: string
+}
+export type RecommendationSet = {
+  projectLabel: string
+  summary?: string
+  items: RecommendationItem[]
+  updatedAt?: number
+}
 export type Bootstrap = {
   prefs: Prefs
   collections: Collection[]
   recent: Book[]
   activeDocId?: string
+  recommendations?: RecommendationSet
   zoteroAvailable: boolean
   zoteroError?: string
 }
@@ -653,6 +676,27 @@ export const bookTitle = (book: Book) => book.kind === 'epub'
   : book.title
 
 export const percent = (value: number) => Math.round(Math.min(100, Math.max(0, value)))
+
+export function buildDiscoverPrompt(): string {
+  return [
+    '请按 `sideread-recommend` 流程为当前工作区发现相关文献：',
+    '1. 先阅读当前项目核心文档（如 PROJECT.md、AGENTS.md、docs/argument-state.md、README.md 或活动草稿标题）提炼主题与中英检索词；',
+    '2. 执行 Zotero 全库检索（优先 `zsemantic` / `zfulltext` 混合检索，并补检索引后新入库条目）及站外 Exa 学术补充（`search-router` academic_en）；',
+    '3. 调用 `sideread_set_recommendations` 将结果固定到 SideRead 书架顶部，并用 `open_sideread` 打开排名第一的本地匹配文献；',
+    '4. 站外文献仅作推荐展示，未经我明确确认前不要自动下载或导入 Zotero（确认后按开放获取/arXiv/SSRN 优先、`zlib` 专著兜底执行）。',
+  ].join('\n')
+}
+
+export function buildExternalImportPrompt(item: RecommendationItem): string {
+  const details = [
+    `题名：${item.title}`,
+    item.authors ? `作者：${item.authors}` : '',
+    item.year ? `年份：${item.year}` : '',
+    item.doi ? `DOI：${item.doi}` : '',
+    item.url ? `链接：${item.url}` : '',
+  ].filter(Boolean).join('\n')
+  return `请确认并执行以下站外文献的获取与入库：\n${details}\n\n请优先按来源获取（arXiv/开放获取直接拉 PDF，SSRN/学术期刊走 \`browser-scholar\` 或开放链接，出版专著再走 \`zlib\` 搜索下载），查重核验 Zotero 后导入条目并挂载附件，验证入库后使用 \`open_sideread\` 在 SideRead 中打开阅读。`
+}
 
 export function escapeHTML(text: string): string {
   return text.replace(/[&<>"']/g, character => {

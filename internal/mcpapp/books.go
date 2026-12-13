@@ -54,12 +54,13 @@ type ListBooksOutput struct {
 }
 
 type BootstrapOutput struct {
-	Prefs           store.ReaderPrefs       `json:"prefs"`
-	Collections     []zotero.CollectionNode `json:"collections"`
-	Recent          []zotero.BookItem       `json:"recent"`
-	ActiveDocID     string                  `json:"activeDocId,omitempty"`
-	ZoteroAvailable bool                    `json:"zoteroAvailable"`
-	ZoteroError     string                  `json:"zoteroError,omitempty"`
+	Prefs           store.ReaderPrefs        `json:"prefs"`
+	Collections     []zotero.CollectionNode  `json:"collections"`
+	Recent          []zotero.BookItem        `json:"recent"`
+	ActiveDocID     string                   `json:"activeDocId,omitempty"`
+	Recommendations *store.RecommendationSet `json:"recommendations,omitempty"`
+	ZoteroAvailable bool                     `json:"zoteroAvailable"`
+	ZoteroError     string                   `json:"zoteroError,omitempty"`
 }
 
 type OpenBookInput struct {
@@ -274,6 +275,10 @@ func (a *App) bootstrap(ctx context.Context, _ struct{}) (BootstrapOutput, error
 	}
 	out.ActiveDocID = firstAvailable(recent).DocID
 	out.Recent = recent[:min(24, len(recent))]
+	out.Recommendations, err = a.store.Recommendations(ctx)
+	if err != nil {
+		return out, err
+	}
 	return out, a.attachProgress(ctx, out.Recent)
 }
 

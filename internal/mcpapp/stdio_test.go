@@ -353,7 +353,7 @@ func TestStdioBinarySmoke(t *testing.T) {
 	if scripts != 1 || styles != 1 {
 		t.Fatalf("expected one inline script and style, got %d scripts and %d styles", scripts, styles)
 	}
-	t.Logf("initialize, tools/list (19), resources/read (single-file MCP App HTML, %d bytes) passed", len(page))
+	t.Logf("initialize, tools/list (21), resources/read (single-file MCP App HTML, %d bytes) passed", len(page))
 }
 
 func stdioSession(t *testing.T, cmd *exec.Cmd) (context.Context, *mcp.ClientSession) {
@@ -376,11 +376,11 @@ func stdioSession(t *testing.T, cmd *exec.Cmd) (context.Context, *mcp.ClientSess
 func assertToolContract(t *testing.T, ctx context.Context, session *mcp.ClientSession) {
 	t.Helper()
 	got, err := session.ListTools(ctx, nil)
-	if err != nil || len(got.Tools) != 19 {
+	if err != nil || len(got.Tools) != 21 {
 		t.Fatalf("tools/list: %+v %v", got, err)
 	}
 	appNames := map[string]bool{
-		"bootstrap": true, "list_books": true, "open_book": true, "get_chapter": true, "get_asset": true,
+		"bootstrap": true, "clear_recommendations": true, "list_books": true, "open_book": true, "get_chapter": true, "get_asset": true,
 		"save_progress": true, "save_prefs": true, "upsert_highlight": true, "delete_highlight": true,
 		"list_highlights": true, "upsert_card": true, "delete_card": true, "list_cards": true,
 		"save_reader_state": true, "search_book": true, "build_context": true,
@@ -394,6 +394,9 @@ func assertToolContract(t *testing.T, ctx context.Context, session *mcp.ClientSe
 				t.Errorf("%s metadata: %+v", tool.Name, tool.Meta)
 			}
 		}
+		if tool.Name == "sideread_set_recommendations" && ui["visibility"] != nil {
+			t.Errorf("sideread_set_recommendations must be model-visible, got visibility=%+v", ui["visibility"])
+		}
 		if tool.Name == "open_sideread" {
 			want := []any{map[string]any{"type": "aux_pane", "title": "SideRead"}, map[string]any{"type": "global", "title": "SideRead"}}
 			antigravity, _ := tool.Meta["com.google.antigravity/ui"].(map[string]any)
@@ -402,7 +405,7 @@ func assertToolContract(t *testing.T, ctx context.Context, session *mcp.ClientSe
 			}
 		}
 	}
-	for _, name := range []string{"open_sideread", "sideread_list_library", "sideread_get_reading_context"} {
+	for _, name := range []string{"open_sideread", "sideread_list_library", "sideread_get_reading_context", "sideread_set_recommendations"} {
 		if !seen[name] {
 			t.Errorf("missing public tool %s", name)
 		}
@@ -679,4 +682,185 @@ func TestStdioPDFZoteroCardsReaderStateAndContext(t *testing.T) {
 	if reopened["cardsCount"] != float64(3) || reopened["readerState"].(map[string]any)["pdfMode"] != "split" {
 		t.Fatalf("reopened readerState/cardsCount mismatch: %+v", reopened)
 	}
+}
+
+func TestStdioRecommendationsLifecycle(t *testing.T) {
+	dir := t.TempDir()
+	zoteroDir := filepath.Join(dir, "zotero")
+	if err := os.MkdirAll(zoteroDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	writeMinimalPDF(t, filepath.Join(zoteroDir, "storage", "ZPDF1", "paper.pdf"))
+	localMD := filepath.Join(dir, "notes.md")
+	if err := os.WriteFile(localMD, []byte("# Local Note\n\nBody text."), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err := sql.Open("sqlite", filepath.Join(zoteroDir, "zotero.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`
+		PRAGMA journal_mode = WAL;
+		CREATE TABLE items(itemID INTEGER PRIMARY KEY, key TEXT, libraryID INTEGER);
+		CREATE TABLE itemAttachments(itemID INTEGER, parentItemID INTEGER, contentType TEXT, path TEXT);
+		CREATE TABLE deletedItems(itemID INTEGER);
+		CREATE TABLE fields(fieldID INTEGER, fieldName TEXT);
+		CREATE TABLE itemData(itemID INTEGER, fieldID INTEGER, valueID INTEGER);
+		CREATE TABLE itemDataValues(valueID INTEGER, value TEXT);
+		CREATE TABLE itemCreators(itemID INTEGER, creatorID INTEGER, creatorTypeID INTEGER, orderIndex INTEGER);
+		CREATE TABLE creatorTypes(creatorTypeID INTEGER, creatorType TEXT);
+		CREATE TABLE creators(creatorID INTEGER, firstName TEXT, lastName TEXT);
+		CREATE TABLE collections(collectionID INTEGER, collectionName TEXT, parentCollectionID INTEGER, key TEXT);
+		CREATE TABLE collectionItems(collectionID INTEGER, itemID INTEGER);
+		CREATE TABLE deletedCollections(collectionID INTEGER);
+		INSERT INTO items VALUES (1,'PARENT_PDF',1),(2,'ZPDF1',1),(3,'PARENT_EPUB',1),(4,'ZEPUB1',1),(5,'META_ONLY',1);
+		INSERT INTO itemAttachments VALUES
+			(2,1,'application/pdf','storage:paper.pdf'),
+			(4,3,'application/epub+zip','storage:book.epub');
+		INSERT INTO fields VALUES (1,'title');
+		INSERT INTO itemData VALUES (1,1,1),(3,1,2);
+		INSERT INTO itemDataValues VALUES (1,'Code Without Copyright'),(2,'Digital Copyright History');
+		INSERT INTO creators VALUES (1,'Amol','Maitra'),(2,'Pamela','Samuelson');
+		INSERT INTO creatorTypes VALUES (1,'author');
+		INSERT INTO itemCreators VALUES (1,1,1,0),(3,2,1,0);
+	`)
+	if err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	db.Close()
+
+	ctx, session := stdioTestSessionWithZotero(t, dir, zoteroDir, "")
+	call := func(name string, args any) map[string]any {
+		t.Helper()
+		return callTool(t, ctx, session, name, args)
+	}
+
+	mdTarget := call("open_sideread", map[string]any{"markdownPath": localMD})
+	mdDocID := mdTarget["targetDocId"].(string)
+
+	setOut := call("sideread_set_recommendations", map[string]any{
+		"projectLabel": "论文 19",
+		"summary":      "软件著作权之死核心文献",
+		"items": []any{
+			map[string]any{
+				"kind":      "library",
+				"zoteroKey": "ZPDF1",
+				"reason":    "直接讨论生成式代码与版权失灵",
+				"badge":     "书库新发现",
+				"source":    "zsemantic",
+			},
+			map[string]any{
+				"kind":      "library",
+				"zoteroKey": "PARENT_EPUB",
+				"reason":    "早期软件版权争论史",
+				"source":    "zotero",
+			},
+			map[string]any{
+				"kind":      "library",
+				"title":     "Metadata Only Article",
+				"zoteroKey": "META_ONLY",
+				"docId":     "zotero:STALE",
+				"reason":    "仅条目元数据，无本地可读附件",
+			},
+			map[string]any{
+				"kind":   "library",
+				"docId":  mdDocID,
+				"reason": "本地工作区研究笔记",
+			},
+			map[string]any{
+				"kind":    "external",
+				"title":   "Zero-Cost Clean-Room Reimplementation",
+				"authors": "Jane Doe",
+				"year":    "2026",
+				"reason":  "站外最新实证研究",
+				"badge":   "Exa 推荐",
+				"doi":     "10.1234/cleanroom",
+				"url":     "https://example.org/cleanroom",
+				"source":  "exa",
+				"docId":   "zotero:FORCED_CLEAR",
+			},
+		},
+	})
+	if setOut["cleared"] != false {
+		t.Fatalf("expected cleared=false, got %+v", setOut)
+	}
+	recs := setOut["recommendations"].(map[string]any)
+	items := recs["items"].([]any)
+	if recs["projectLabel"] != "论文 19" || len(items) != 5 {
+		t.Fatalf("unexpected recommendations output: %+v", recs)
+	}
+	pdfItem := items[0].(map[string]any)
+	if pdfItem["docId"] != "zotero:ZPDF1" || pdfItem["bookKind"] != "pdf" || pdfItem["title"] != "Code Without Copyright" || pdfItem["authors"] != "Amol Maitra" {
+		t.Fatalf("PDF recommendation resolution mismatch: %+v", pdfItem)
+	}
+	epubItem := items[1].(map[string]any)
+	if epubItem["docId"] != "zotero:ZEPUB1" || epubItem["bookKind"] != "epub" || epubItem["title"] != "Digital Copyright History" {
+		t.Fatalf("EPUB recommendation resolution mismatch: %+v", epubItem)
+	}
+	metaOnlyItem := items[2].(map[string]any)
+	if metaOnlyItem["zoteroKey"] != "META_ONLY" || metaOnlyItem["docId"] != nil {
+		t.Fatalf("expected missing attachment to clear docId and keep zoteroKey: %+v", metaOnlyItem)
+	}
+	localItem := items[3].(map[string]any)
+	if localItem["docId"] != mdDocID || localItem["bookKind"] != "markdown" || localItem["title"] != "Local Note" {
+		t.Fatalf("local markdown recommendation mismatch: %+v", localItem)
+	}
+	extItem := items[4].(map[string]any)
+	if extItem["docId"] != nil || extItem["doi"] != "10.1234/cleanroom" || extItem["source"] != "exa" {
+		t.Fatalf("external recommendation mismatch: %+v", extItem)
+	}
+
+	if err := session.Close(); err != nil {
+		t.Fatal(err)
+	}
+	ctx, session = stdioTestSessionWithZotero(t, dir, zoteroDir, "")
+
+	boot := call("sideread_app_bootstrap", map[string]any{})
+	bootRecs := boot["recommendations"].(map[string]any)
+	if bootRecs["projectLabel"] != "论文 19" || len(bootRecs["items"].([]any)) != 5 {
+		t.Fatalf("bootstrap recommendations mismatch after restart: %+v", boot)
+	}
+
+	clearedApp := call("sideread_app_clear_recommendations", map[string]any{})
+	if clearedApp["ok"] != true {
+		t.Fatalf("app clear failed: %+v", clearedApp)
+	}
+	bootAfterClear := call("sideread_app_bootstrap", map[string]any{})
+	if bootAfterClear["recommendations"] != nil {
+		t.Fatalf("expected cleared recommendations in bootstrap, got %+v", bootAfterClear["recommendations"])
+	}
+
+	call("sideread_set_recommendations", map[string]any{
+		"projectLabel": "Reloaded",
+		"items":        []any{map[string]any{"kind": "external", "title": "Paper", "reason": "Why"}},
+	})
+	clearedModel := call("sideread_set_recommendations", map[string]any{"clear": true})
+	if clearedModel["cleared"] != true {
+		t.Fatalf("expected model clear=true, got %+v", clearedModel)
+	}
+	bootFinal := call("sideread_app_bootstrap", map[string]any{})
+	if bootFinal["recommendations"] != nil {
+		t.Fatalf("expected cleared recommendations after model clear, got %+v", bootFinal["recommendations"])
+	}
+
+	t.Run("zotero unavailable", func(t *testing.T) {
+		noZotCtx, noZotSession := stdioTestSession(t, t.TempDir(), "")
+		res := callTool(t, noZotCtx, noZotSession, "sideread_set_recommendations", map[string]any{
+			"projectLabel": "Offline Project",
+			"items": []any{
+				map[string]any{
+					"kind":      "library",
+					"title":     "Offline Zotero Reference",
+					"zoteroKey": "ABC12345",
+					"reason":    "Saved while Zotero snapshot unavailable",
+				},
+			},
+		})
+		offlineItems := res["recommendations"].(map[string]any)["items"].([]any)
+		if len(offlineItems) != 1 || offlineItems[0].(map[string]any)["zoteroKey"] != "ABC12345" {
+			t.Fatalf("unexpected offline library recommendation: %+v", res)
+		}
+	})
 }

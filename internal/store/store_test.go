@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"math"
+	"strings"
 	"testing"
 )
 
@@ -311,5 +312,96 @@ func TestCardsMigrationSyncAndReaderState(t *testing.T) {
 	if err != nil || gotState.PDFMode != "split" || !gotState.HighlightSqueeze || len(gotState.Folds) != 1 ||
 		len(gotState.DogEars) != 1 || len(gotState.Groups) != 1 || gotState.Folds[0].ID == "" {
 		t.Fatalf("persisted reader state: %+v %v", gotState, err)
+	}
+}
+
+func TestRecommendationsStore(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	if got, err := s.Recommendations(ctx); err != nil || got != nil {
+		t.Fatalf("expected absent recommendations, got %+v %v", got, err)
+	}
+
+	saved, err := s.SaveRecommendations(ctx, RecommendationSet{
+		ProjectLabel: "论文 19",
+		Summary:      "AI 交互开发与软件著作权",
+		Items: []RecommendationItem{
+			{
+				Kind:      RecommendationKindLibrary,
+				Title:     "Code Without Copyright",
+				Authors:   "Maitra",
+				Year:      "2026",
+				Reason:    "核心比较法文献",
+				Badge:     "书库新发现",
+				ZoteroKey: "PQ9G5JUI",
+				DocID:     "zotero:PQ9G5JUI",
+				BookKind:  "pdf",
+			},
+			{
+				ID:       "rec-1",
+				Kind:     RecommendationKindExternal,
+				Title:    "Clean-Room Reimplementation at Zero Cost",
+				Reason:   "站外学术补充",
+				DocID:    "zotero:SHOULD_CLEAR",
+				BookKind: "pdf",
+				DOI:      "10.1000/test",
+				URL:      "https://example.org/paper",
+				Source:   "exa",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.UpdatedAt == 0 || saved.Items[0].ID != "rec-2" || saved.Items[1].ID != "rec-1" ||
+		saved.Items[1].DocID != "" || saved.Items[1].BookKind != "" {
+		t.Fatalf("unexpected saved recommendations: %+v", saved)
+	}
+
+	loaded, err := s.Recommendations(ctx)
+	if err != nil || loaded == nil || loaded.ProjectLabel != "论文 19" || len(loaded.Items) != 2 || loaded.Items[1].DOI != "10.1000/test" {
+		t.Fatalf("loaded recommendations mismatch: %+v %v", loaded, err)
+	}
+
+	overwritten, err := s.SaveRecommendations(ctx, RecommendationSet{
+		ProjectLabel: "论文 19 v2",
+		Items: []RecommendationItem{
+			{Kind: RecommendationKindLibrary, Title: "Only One", Reason: "Updated", DocID: "md:note"},
+		},
+		UpdatedAt: 12345,
+	})
+	if err != nil || overwritten.Items[0].ID != "rec-1" || overwritten.UpdatedAt != 12345 {
+		t.Fatalf("overwrite failed: %+v %v", overwritten, err)
+	}
+
+	if err := s.ClearRecommendations(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.Recommendations(ctx); err != nil || got != nil {
+		t.Fatalf("expected cleared recommendations, got %+v %v", got, err)
+	}
+
+	tooMany := make([]RecommendationItem, 25)
+	for i := range tooMany {
+		tooMany[i] = RecommendationItem{Kind: RecommendationKindExternal, Title: "T", Reason: "R"}
+	}
+	for _, invalid := range []RecommendationSet{
+		{ProjectLabel: "   ", Items: []RecommendationItem{{Kind: RecommendationKindExternal, Title: "T", Reason: "R"}}},
+		{ProjectLabel: "P", Items: tooMany},
+		{ProjectLabel: "P", UpdatedAt: -1, Items: []RecommendationItem{{Kind: RecommendationKindExternal, Title: "T", Reason: "R"}}},
+		{ProjectLabel: "P", Items: []RecommendationItem{{Kind: "invalid", Title: "T", Reason: "R"}}},
+		{ProjectLabel: "P", Items: []RecommendationItem{{Kind: RecommendationKindExternal, Title: " ", Reason: "R"}}},
+		{ProjectLabel: "P", Items: []RecommendationItem{{Kind: RecommendationKindExternal, Title: "T", Reason: " "}}},
+		{ProjectLabel: "P", Items: []RecommendationItem{{Kind: RecommendationKindLibrary, Title: "T", Reason: "R"}}},
+		{ProjectLabel: "P", Items: []RecommendationItem{{Kind: RecommendationKindExternal, Title: "T", Reason: strings.Repeat("x", 64<<10)}}},
+	} {
+		if _, err := s.SaveRecommendations(ctx, invalid); err == nil {
+			t.Errorf("expected validation error for %+v", invalid.ProjectLabel)
+		}
 	}
 }

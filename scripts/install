@@ -38,6 +38,7 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
   printf '  - %s/mcp_config.json\n' "$PLUGIN_DIR"
   printf '  - %s/assets/logo.svg\n' "$PLUGIN_DIR"
   printf '  - %s/bin/agy-sideread\n' "$PLUGIN_DIR"
+  printf '  - %s/skills/\n' "$PLUGIN_DIR"
   exit 0
 fi
 
@@ -52,6 +53,10 @@ cp ./assets/logo.svg "$PLUGIN_DIR/assets/logo.svg"
 cp ./bin/agy-sideread "$PLUGIN_DIR/bin/agy-sideread.tmp"
 chmod 755 "$PLUGIN_DIR/bin/agy-sideread.tmp"
 mv -f "$PLUGIN_DIR/bin/agy-sideread.tmp" "$PLUGIN_DIR/bin/agy-sideread"
+rm -rf "$PLUGIN_DIR/skills"
+if [[ -d ./skills ]]; then
+  cp -R ./skills "$PLUGIN_DIR/skills"
+fi
 
 printf 'Installed SideRead plugin into %s\n' "$PLUGIN_DIR"
 printf 'Restart Antigravity or refresh MCP servers, then open Plugins -> SideRead.\n'

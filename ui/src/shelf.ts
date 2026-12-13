@@ -1,7 +1,7 @@
-import { call, escapeHTML as html, reportError } from './api.ts'
+import { call, canMessage, escapeHTML as html, reportError, sendQuestion } from './api.ts'
 import { icon } from './icons.ts'
-import { bookTitle, isShelfFilter, percent, state } from './state.ts'
-import type { Book, BookInput, Bootstrap, Collection, ShelfFilter } from './state.ts'
+import { bookTitle, buildDiscoverPrompt, buildExternalImportPrompt, isShelfFilter, percent, state } from './state.ts'
+import type { Book, BookInput, Bootstrap, Collection, RecommendationItem, ShelfFilter } from './state.ts'
 
 const pageSize = 24
 const coverColors = [
@@ -59,6 +59,49 @@ function row(book: Book) {
   </button>`
 }
 
+function libraryFormatTag(item: RecommendationItem): string {
+  const kind = item.bookKind ?? (item.docId?.startsWith('pdf:') ? 'pdf' : item.docId?.startsWith('md:') ? 'markdown' : undefined)
+  switch (kind) {
+    case 'pdf': return '<span class="tag is-pdf">PDF</span>'
+    case 'markdown': return '<span class="tag is-accent">MD</span>'
+    case 'epub': return '<span class="tag">EPUB</span>'
+    default: return '<span class="tag">Zotero</span>'
+  }
+}
+
+function recommendationCard(item: RecommendationItem): string {
+  const badgeTag = item.badge ? `<span class="tag is-accent">${html(item.badge)}</span>` : ''
+  if (item.kind === 'library') {
+    const meta = [item.authors, item.year].filter(Boolean).join(' · ')
+    const unavailTag = item.docId ? '' : '<span class="tag is-muted">暂缺本地可读附件</span>'
+    const body = `<span class="rec-card-main">
+      <span class="rec-tags">${libraryFormatTag(item)}${badgeTag}${unavailTag}</span>
+      <span class="rec-title">${html(item.title)}</span>
+      ${meta ? `<span class="rec-meta">${html(meta)}</span>` : ''}
+      <span class="rec-reason">${html(item.reason)}</span>
+    </span>`
+    if (item.docId) {
+      return `<button type="button" class="rec-card is-library is-clickable" data-book="${html(item.docId)}" title="${html(item.title)}">${body}</button>`
+    }
+    return `<div class="rec-card is-library is-unavailable" title="${html(item.title)}">${body}</div>`
+  }
+
+  const sourceLabel = !item.source || item.source.toLowerCase() === 'exa' ? 'Exa' : item.source
+  const meta = [item.authors, item.year, item.doi ? `DOI: ${item.doi}` : ''].filter(Boolean).join(' · ')
+  const action = canMessage()
+    ? `<button type="button" class="icon-btn is-subtle rec-import-btn" data-import-rec="${html(item.id)}">${icon('plus', 12)}下载并导入</button>`
+    : ''
+  return `<div class="rec-card is-external" title="${html(item.url ?? item.doi ?? item.title)}">
+    <span class="rec-card-main">
+      <span class="rec-tags"><span class="tag is-external">${html(sourceLabel)}</span>${badgeTag}</span>
+      <span class="rec-title">${html(item.title)}</span>
+      ${meta ? `<span class="rec-meta">${html(meta)}</span>` : ''}
+      <span class="rec-reason">${html(item.reason)}</span>
+    </span>
+    ${action}
+  </div>`
+}
+
 function collectionOptions(collections: Collection[], depth = 0): string {
   return collections.map(collection => `<option value="${html(collection.key)}">${'　'.repeat(depth)}${html(collection.name)} · ${collection.epubCount}</option>${collectionOptions(collection.children ?? [], depth + 1)}`).join('')
 }
@@ -70,6 +113,9 @@ export function mountShelf(
   const recent = boot.recent ?? []
   const featured = collections.slice(0, 2)
   let resume = recent[0]
+  let recommendations = boot.recommendations
+  let recTab: 'library' | 'external' = 'library'
+  let recExpanded = false
   let items: Book[] = []
   let total = 0
   let query = initialQuery
@@ -83,14 +129,17 @@ export function mountShelf(
   view.innerHTML = `
     <header class="top-rail"><div class="rail-left">${icon('book', 16)}
       <span class="rail-title shelf-title">SideRead</span><span class="tag is-mono" data-epubs></span>
-    </div><button type="button" class="icon-btn is-subtle" data-md-toggle aria-expanded="false">${icon('file', 13)}打开本地文件</button></header>
+    </div><div class="rail-right">
+      <button type="button" class="icon-btn is-subtle" data-discover${canMessage() ? '' : ' hidden disabled'}>${icon('sparkles', 13)}发现相关文献</button>
+      <button type="button" class="icon-btn is-subtle" data-md-toggle aria-expanded="false">${icon('file', 13)}打开本地文件</button>
+    </div></header>
     <div class="md-strip" hidden><div class="search-box"><input type="text" placeholder="本地 .pdf、.md 或 .markdown 路径" aria-label="本地文件路径" spellcheck="false"></div>
       <button type="button" class="icon-btn is-accent" data-md-open>打开</button></div>
     <div class="shelf-search-wrap">
       <div class="search-box">${icon('search')}<input data-query type="search" placeholder="搜索书名、作者或本地路径" aria-label="搜索书库"></div>
       <div class="chip-row"></div>
     </div>
-    <main class="pane-body"><div class="shelf-content"><section data-resume hidden></section>
+    <main class="pane-body"><div class="shelf-content"><section class="rec-section" data-recommendations hidden></section><section data-resume hidden></section>
       <section><div class="section-head"><span class="section-label">Zotero 书库与本地文献</span><span class="rail-meta" data-total></span></div>
         <div class="book-list" aria-live="polite"></div><button type="button" class="icon-btn is-subtle load-more" hidden>加载更多</button></section>
     </div></main>
@@ -100,8 +149,47 @@ export function mountShelf(
   const list = view.querySelector<HTMLElement>('.book-list')!
   const more = view.querySelector<HTMLButtonElement>('.load-more')!
   const chips = view.querySelector<HTMLElement>('.chip-row')!
+  const recSlot = view.querySelector<HTMLElement>('[data-recommendations]')!
   const resumeSlot = view.querySelector<HTMLElement>('[data-resume]')!
   search.value = query
+
+  function renderRecommendations() {
+    const recItems = recommendations?.items ?? []
+    if (!recommendations || recItems.length === 0) {
+      recSlot.hidden = true
+      recSlot.innerHTML = ''
+      return
+    }
+    recSlot.hidden = false
+    const libItems = recItems.filter(item => item.kind === 'library')
+    const extItems = recItems.filter(item => item.kind === 'external')
+    if (recTab === 'library' && libItems.length === 0) recTab = 'external'
+    if (recTab === 'external' && extItems.length === 0) recTab = 'library'
+    const activeItems = recTab === 'library' ? libItems : extItems
+    const collapsedLimit = 3
+    const visibleItems = recExpanded ? activeItems : activeItems.slice(0, collapsedLimit)
+    const remaining = activeItems.length - visibleItems.length
+    const refreshBtn = canMessage()
+      ? '<button type="button" class="icon-btn is-subtle rec-head-btn" data-discover-refresh>重新推荐</button>'
+      : ''
+    const tabsHTML = libItems.length > 0 && extItems.length > 0
+      ? `<div class="rec-tabs" role="tablist">
+          <button type="button" class="chip${recTab === 'library' ? ' is-active' : ''}" data-rec-tab="library" aria-pressed="${recTab === 'library'}">书库可直读 <span class="chip-count">${libItems.length}</span></button>
+          <button type="button" class="chip${recTab === 'external' ? ' is-active' : ''}" data-rec-tab="external" aria-pressed="${recTab === 'external'}">站外补充 <span class="chip-count">${extItems.length}</span></button>
+        </div>`
+      : ''
+    const toggleHTML = activeItems.length > collapsedLimit
+      ? `<button type="button" class="icon-btn is-subtle rec-toggle-btn" data-rec-toggle>${recExpanded ? '收起推荐' : `展开其余 ${remaining} 条`}</button>`
+      : ''
+    recSlot.innerHTML = `<div class="section-head rec-head">
+        <span class="section-label rec-label" title="项目推荐 · ${html(recommendations.projectLabel)}">项目推荐 · ${html(recommendations.projectLabel)}</span>
+        <div class="rec-actions">${refreshBtn}<button type="button" class="icon-btn is-subtle rec-head-btn" data-clear-recs>清空</button></div>
+      </div>
+      ${recommendations.summary ? `<p class="rec-summary">${html(recommendations.summary)}</p>` : ''}
+      ${tabsHTML}
+      <div class="rec-list">${visibleItems.map(recommendationCard).join('')}</div>
+      ${toggleHTML}`
+  }
 
   function renderChips() {
     const allCount = state.epubCount === undefined && state.pdfCount === undefined && state.markdownCount === undefined
@@ -240,13 +328,77 @@ export function mountShelf(
     if (event.key === 'Enter' && !event.isComposing) void openLocalFile()
     if (event.key === 'Escape') { mdToggle.click(); mdToggle.focus() }
   }
+  async function sendPromptWithFeedback(button: HTMLButtonElement, promptText: string, iconHTML: string) {
+    if (button.disabled || lifetime.aborted) return
+    const original = button.innerHTML
+    button.disabled = true
+    button.innerHTML = `${iconHTML}发送中…`
+    try {
+      await sendQuestion(promptText)
+      if (lifetime.aborted) return
+      button.innerHTML = `${iconHTML}已发送`
+      const resetTimer = window.setTimeout(() => {
+        if (!lifetime.aborted && button.isConnected) {
+          button.innerHTML = original
+          button.disabled = false
+        }
+      }, 1500)
+      lifetime.addEventListener('abort', () => clearTimeout(resetTimer), { once: true })
+    } catch (error) {
+      if (!lifetime.aborted) {
+        if (button.isConnected) {
+          button.innerHTML = original
+          button.disabled = false
+        }
+        reportError(error)
+      }
+    }
+  }
+
+  async function clearRecommendations(button: HTMLButtonElement) {
+    if (button.disabled || lifetime.aborted) return
+    button.disabled = true
+    try {
+      await call('clear_recommendations', {}, lifetime)
+      if (lifetime.aborted) return
+      recommendations = undefined
+      boot.recommendations = undefined
+      if (state.boot) state.boot.recommendations = undefined
+      renderRecommendations()
+    } catch (error) {
+      if (!lifetime.aborted) {
+        if (button.isConnected) button.disabled = false
+        reportError(error)
+      }
+    }
+  }
+
   view.onclick = event => {
     const button = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('button') : null
-    if (button?.dataset.book) void open({ docId: button.dataset.book })
-    if (button?.hasAttribute('data-retry')) void load()
+    if (!button) return
+    if (button.dataset.book) void open({ docId: button.dataset.book })
+    else if (button.hasAttribute('data-retry')) void load()
+    else if (button.hasAttribute('data-discover') || button.hasAttribute('data-discover-refresh')) {
+      void sendPromptWithFeedback(button, buildDiscoverPrompt(), icon('sparkles', 13))
+    } else if (button.hasAttribute('data-clear-recs')) {
+      void clearRecommendations(button)
+    } else if (button.dataset.recTab === 'library' || button.dataset.recTab === 'external') {
+      if (recTab !== button.dataset.recTab) {
+        recTab = button.dataset.recTab
+        recExpanded = false
+        renderRecommendations()
+      }
+    } else if (button.hasAttribute('data-rec-toggle')) {
+      recExpanded = !recExpanded
+      renderRecommendations()
+    } else if (button.dataset.importRec) {
+      const targetItem = recommendations?.items.find(item => item.id === button.dataset.importRec)
+      if (targetItem) void sendPromptWithFeedback(button, buildExternalImportPrompt(targetItem), icon('plus', 12))
+    }
   }
 
   renderChips()
+  renderRecommendations()
   renderItems()
   void load()
   const epubTotal = call('list_books', { filter: 'epub', limit: 1 }, lifetime)

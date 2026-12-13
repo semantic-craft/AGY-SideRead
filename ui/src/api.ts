@@ -9,6 +9,7 @@ import type {
 
 type Tools = {
   bootstrap: [Record<string, never>, Bootstrap]
+  clear_recommendations: [Record<string, never>, { ok: boolean }]
   list_books: [BookListInput, { items: Book[]; total: number }]
   open_book: [BookInput, BookOpening]
   get_chapter: [{ docId: string; chapterHref?: string; spineIndex?: number }, Chapter]

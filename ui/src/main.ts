@@ -59,7 +59,16 @@ async function open(input: BookInput, signal: AbortSignal, target?: OpenTarget) 
       await reader?.finish()
       signal.throwIfAborted()
       rememberProgress()
-      const boot = state.boot!
+      let boot = state.boot!
+      try {
+        const refreshed = await call('bootstrap', {}, signal)
+        state.boot = refreshed
+        state.prefs = refreshed.prefs
+        applyPrefs()
+        boot = refreshed
+      } catch (error) {
+        if (signal.aborted) throw error
+      }
       shelf(boot)
     })
   }, switchScreen(), nextTarget => {
