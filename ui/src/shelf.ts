@@ -114,6 +114,8 @@ export function mountShelf(
   const featured = collections.slice(0, 2)
   let resume = recent[0]
   let recommendations = boot.recommendations
+  let recTab: 'library' | 'external' = 'library'
+  let recExpanded = false
   let items: Book[] = []
   let total = 0
   let query = initialQuery
@@ -159,15 +161,34 @@ export function mountShelf(
       return
     }
     recSlot.hidden = false
+    const libItems = recItems.filter(item => item.kind === 'library')
+    const extItems = recItems.filter(item => item.kind === 'external')
+    if (recTab === 'library' && libItems.length === 0) recTab = 'external'
+    if (recTab === 'external' && extItems.length === 0) recTab = 'library'
+    const activeItems = recTab === 'library' ? libItems : extItems
+    const collapsedLimit = 3
+    const visibleItems = recExpanded ? activeItems : activeItems.slice(0, collapsedLimit)
+    const remaining = activeItems.length - visibleItems.length
     const refreshBtn = canMessage()
       ? '<button type="button" class="icon-btn is-subtle rec-head-btn" data-discover-refresh>重新推荐</button>'
+      : ''
+    const tabsHTML = libItems.length > 0 && extItems.length > 0
+      ? `<div class="rec-tabs" role="tablist">
+          <button type="button" class="chip${recTab === 'library' ? ' is-active' : ''}" data-rec-tab="library" aria-pressed="${recTab === 'library'}">书库可直读 <span class="chip-count">${libItems.length}</span></button>
+          <button type="button" class="chip${recTab === 'external' ? ' is-active' : ''}" data-rec-tab="external" aria-pressed="${recTab === 'external'}">站外补充 <span class="chip-count">${extItems.length}</span></button>
+        </div>`
+      : ''
+    const toggleHTML = activeItems.length > collapsedLimit
+      ? `<button type="button" class="icon-btn is-subtle rec-toggle-btn" data-rec-toggle>${recExpanded ? '收起推荐' : `展开其余 ${remaining} 条`}</button>`
       : ''
     recSlot.innerHTML = `<div class="section-head rec-head">
         <span class="section-label rec-label" title="项目推荐 · ${html(recommendations.projectLabel)}">项目推荐 · ${html(recommendations.projectLabel)}</span>
         <div class="rec-actions">${refreshBtn}<button type="button" class="icon-btn is-subtle rec-head-btn" data-clear-recs>清空</button></div>
       </div>
       ${recommendations.summary ? `<p class="rec-summary">${html(recommendations.summary)}</p>` : ''}
-      <div class="rec-list">${recItems.map(recommendationCard).join('')}</div>`
+      ${tabsHTML}
+      <div class="rec-list">${visibleItems.map(recommendationCard).join('')}</div>
+      ${toggleHTML}`
   }
 
   function renderChips() {
@@ -361,6 +382,15 @@ export function mountShelf(
       void sendPromptWithFeedback(button, buildDiscoverPrompt(), icon('sparkles', 13))
     } else if (button.hasAttribute('data-clear-recs')) {
       void clearRecommendations(button)
+    } else if (button.dataset.recTab === 'library' || button.dataset.recTab === 'external') {
+      if (recTab !== button.dataset.recTab) {
+        recTab = button.dataset.recTab
+        recExpanded = false
+        renderRecommendations()
+      }
+    } else if (button.hasAttribute('data-rec-toggle')) {
+      recExpanded = !recExpanded
+      renderRecommendations()
     } else if (button.dataset.importRec) {
       const targetItem = recommendations?.items.find(item => item.id === button.dataset.importRec)
       if (targetItem) void sendPromptWithFeedback(button, buildExternalImportPrompt(targetItem), icon('plus', 12))

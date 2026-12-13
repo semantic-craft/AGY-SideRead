@@ -2447,6 +2447,19 @@ button:focus-visible, select:focus-visible, textarea:focus-visible, .prose a:foc
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
+.rec-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.rec-toggle-btn {
+  margin-top: 6px;
+  align-self: stretch;
+  justify-content: center;
+  height: 26px;
+  font-size: 11.5px;
+}
 .rec-list {
   display: flex;
   flex-direction: column;

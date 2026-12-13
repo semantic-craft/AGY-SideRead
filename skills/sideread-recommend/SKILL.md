@@ -60,12 +60,14 @@ Immediately call `open_sideread`:
 
 NEVER download or import external items automatically without explicit user confirmation (either the user clicked **"下载并导入"** in SideRead or confirmed item numbers/titles in chat).
 
-Once confirmed:
-1. Search Z-Library and download the matched edition to a temporary directory:
+Once confirmed, acquire the file using the source-matched route (do not blindly send recent preprints to `zlib`, which mainly covers published books):
+1. **Open-access preprints (arXiv, direct PDF URL):** Download the official PDF directly (for example `https://arxiv.org/pdf/<id>.pdf`) into `"${TMPDIR:-/tmp}/sideread-import"`.
+2. **Academic working papers & journal articles (SSRN, DOI, publisher pages):** Use `browser-scholar` or open-access metadata resolution (OpenAlex/DOI PDF) when available.
+3. **Published monographs / books (or when open access is unavailable):** Search Z-Library and download the matched edition:
    ```bash
    zlib search --json "<title> <author>"
-   zlib download "<id:hash>" --dir "${TMPDIR:-/tmp}/sideread-zlib" --json
+   zlib download "<id:hash>" --dir "${TMPDIR:-/tmp}/sideread-import" --json
    ```
-2. Check Zotero duplicates **before** creating an item by searching existing metadata (`ZOTERO_LOCAL=true zotero-cli` metadata search — do NOT rely on `--if-exists skip` for non-DOI books). Reuse an existing parent item if it already exists.
-3. Otherwise create the parent item in Zotero, attach the downloaded file with `zotero-cli attach <parent_key> --file <downloaded_path> --json`, and verify the item and attachment readback via `zotero-cli` or `sideread_list_library`.
-4. Open the newly imported attachment in SideRead with `open_sideread(zoteroKey="<attachmentKey>")`.
+4. Check Zotero duplicates **before** creating an item by searching existing metadata (`ZOTERO_LOCAL=true zotero-cli` metadata search — do NOT rely on `--if-exists skip` for non-DOI books). Reuse an existing parent item if it already exists.
+5. Otherwise create the parent item in Zotero, attach the downloaded file with `zotero-cli attach <parent_key> --file <downloaded_path> --json`, and verify the item and attachment readback via `zotero-cli` or `sideread_list_library`.
+6. Open the newly imported attachment in SideRead with `open_sideread(zoteroKey="<attachmentKey>")`.
