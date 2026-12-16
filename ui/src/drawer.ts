@@ -1,7 +1,10 @@
 import { call, escapeHTML as html, reportError } from './api.ts'
 import { formatCardsMarkdown } from './highlights.ts'
 import { icon } from './icons.ts'
-import { bookTitle, colors, flattenTOC, isCardRole, isColor, isSearchScope, mergeChapterCards } from './state.ts'
+import { TEST_IDS } from './selectors.ts'
+import {
+  bookTitle, colors, flattenTOC, isCardRole, isColor, isSearchScope, mergeChapterCards, safeColor, safeRoleLabel,
+} from './state.ts'
 import type { Book, CardRole, Chapter, Color, Jump, ReadingCard, SearchMatch, SearchScope, TOCNode } from './state.ts'
 
 export type DrawerTab = 'toc' | 'search' | 'highlights'
@@ -32,13 +35,6 @@ function chapterLabel(href: string) {
   return (href.split('/').at(-1) ?? href).replace(/\.(?:x?html?|md)$/i, '')
 }
 
-const roleLabels: Record<CardRole, string> = {
-  highlight: '高亮',
-  excerpt: '摘录',
-  synthesis: '写作卡',
-  'footnote-pin': '脚注',
-}
-
 type DrawerOptions = {
   book: Book
   toc: TOCNode[]
@@ -57,6 +53,7 @@ export function openDrawer(view: HTMLElement, options: DrawerOptions, initial: D
   const opener = document.activeElement instanceof HTMLElement ? document.activeElement : undefined
   const dialog = document.createElement('dialog')
   dialog.className = 'drawer'
+  dialog.dataset.testid = TEST_IDS.drawerDialog
   dialog.setAttribute('aria-label', '阅读导航')
   const lifetime = new AbortController()
   const nodes = flattenTOC(options.toc)
@@ -79,11 +76,11 @@ export function openDrawer(view: HTMLElement, options: DrawerOptions, initial: D
   let cardsCount = options.cardsCount
 
   dialog.innerHTML = `<div class="drawer-sheet"><header class="drawer-head"><div class="tab-bar" role="tablist" aria-label="阅读导航">
-    <button class="tab-btn" type="button" role="tab" data-tab="toc">目录 <span class="tab-badge">${nodes.length}</span></button>
-    <button class="tab-btn" type="button" role="tab" data-tab="search">搜索</button>
-    <button class="tab-btn" type="button" role="tab" data-tab="highlights">标注与卡片 <span class="tab-badge" data-highlight-count>${cardsCount}</span></button>
+    <button class="tab-btn" type="button" role="tab" data-tab="toc" data-testid="${TEST_IDS.drawerTabToc}">目录 <span class="tab-badge">${nodes.length}</span></button>
+    <button class="tab-btn" type="button" role="tab" data-tab="search" data-testid="${TEST_IDS.drawerTabSearch}">搜索</button>
+    <button class="tab-btn" type="button" role="tab" data-tab="highlights" data-testid="${TEST_IDS.drawerTabHighlights}">标注与卡片 <span class="tab-badge" data-highlight-count>${cardsCount}</span></button>
   </div><button type="button" class="icon-btn" data-close aria-label="关闭抽屉">${icon('close', 15)}</button></header>
-  <div class="drawer-panel" role="tabpanel"></div></div>`
+  <div class="drawer-panel" data-testid="${TEST_IDS.drawerPanel}" role="tabpanel"></div></div>`
   const panel = dialog.querySelector<HTMLElement>('.drawer-panel')!
   const countBadge = dialog.querySelector<HTMLElement>('[data-highlight-count]')!
   view.append(dialog)
@@ -166,7 +163,7 @@ export function openDrawer(view: HTMLElement, options: DrawerOptions, initial: D
 
   function renderSearch() {
     panel.innerHTML = `<div class="drawer-filter">
-      <div class="filter-input-box search-filter">${icon('search', 13)}<input type="search" aria-label="搜索正文" placeholder="搜索正文">
+      <div class="filter-input-box search-filter">${icon('search', 13)}<input type="search" data-testid="${TEST_IDS.drawerSearchInput}" aria-label="搜索正文" placeholder="搜索正文">
         <button type="button" class="filter-clear" aria-label="清除搜索">${icon('close', 13)}</button></div>
       <div class="scope-row"><div class="tab-bar">
         <button type="button" class="tab-btn" data-scope="book">全书</button>
@@ -323,12 +320,13 @@ export function openDrawer(view: HTMLElement, options: DrawerOptions, initial: D
         const firstQuote = card.anchors.find(a => a.quote.exact.trim())?.quote.exact.trim() ?? ''
         const clippedQuote = Array.from(firstQuote).slice(0, 150).join('') + (Array.from(firstQuote).length > 150 ? '…' : '')
         const canDelete = card.sourceOrigin === 'local'
+        const color = safeColor(card.color)
         return `<div class="highlight-row">
           <button type="button" class="hit-card" data-jump-card="${html(card.id)}">
             <span class="hit-meta">
               <span class="hit-ch">
-                <span class="swatch-dot" style="background:var(--sr-dot-${card.color})"></span>
-                <span>${html(roleLabels[card.role])}</span>
+                <span class="swatch-dot" style="background:var(--sr-dot-${color})"></span>
+                <span>${html(safeRoleLabel(card.role))}</span>
                 ${card.sourceOrigin === 'zotero-readonly' ? ' <span class="tag is-mono">Zotero</span>' : ''}
                 ${card.pin.pinned ? ' <span class="tag is-accent">已钉住</span>' : ''}
               </span>

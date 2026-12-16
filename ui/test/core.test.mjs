@@ -1002,3 +1002,32 @@ test('recommendation prompt builders cover discovery workflow and external impor
   assert.match(minimalPrompt, /题名：Minimal Title/)
   assert.doesNotMatch(minimalPrompt, /作者：|年份：|DOI：|链接：|undefined/)
 })
+
+test('safeColor and safeRoleLabel sanitize untrusted or unknown enum inputs with safe fallbacks', () => {
+  for (const valid of state.colors) {
+    assert.equal(state.safeColor(valid), valid)
+  }
+  assert.equal(state.safeColor('amber" onclick="alert(1)'), 'amber')
+  assert.equal(state.safeColor(''), 'amber')
+  assert.equal(state.safeColor('purple'), 'amber')
+  assert.equal(state.safeColor(undefined), 'amber')
+  assert.equal(state.safeColor(null), 'amber')
+  assert.equal(state.safeColor(42), 'amber')
+
+  assert.equal(state.safeRoleLabel('highlight'), '高亮')
+  assert.equal(state.safeRoleLabel('excerpt'), '摘录')
+  assert.equal(state.safeRoleLabel('synthesis'), '写作卡')
+  assert.equal(state.safeRoleLabel('footnote-pin'), '脚注')
+  assert.equal(state.safeRoleLabel('unknown-role'), '卡片')
+  assert.equal(state.safeRoleLabel(undefined), '卡片')
+  assert.equal(state.safeRoleLabel(null), '卡片')
+  assert.equal(state.safeRoleLabel('<script>alert(1)</script>'), '卡片')
+  assert.equal(
+    state.safeRoleLabel('synthesis', { highlight: '划线', excerpt: '摘录', synthesis: '写作综合', 'footnote-pin': '脚注钉住' }),
+    '写作综合',
+  )
+  assert.equal(
+    state.safeRoleLabel('bogus', { highlight: '划线', excerpt: '摘录', synthesis: '写作综合', 'footnote-pin': '脚注钉住' }),
+    '卡片',
+  )
+})

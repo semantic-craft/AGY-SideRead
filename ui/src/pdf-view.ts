@@ -1,5 +1,7 @@
 import { call, escapeHTML as html } from './api.ts'
 import { icon } from './icons.ts'
+import { TEST_IDS } from './selectors.ts'
+import { safeColor } from './state.ts'
 import type {
   Book, Chapter, PDFMode, PDFPageLayout, PDFRect, PDFRectCardAnchorInput, PDFTextBlock, ReadingCard,
 } from './state.ts'
@@ -197,7 +199,7 @@ export function mountPDFPageStage(options: PDFStageOptions) {
       </div>
     </div>
     <div class="pdf-stage-canvas">
-      <div class="pdf-stage" style="aspect-ratio: ${widthPt} / ${heightPt}">
+      <div class="pdf-stage" data-testid="${TEST_IDS.pdfStage}" style="aspect-ratio: ${widthPt} / ${heightPt}">
         <div class="pdf-page-loading" data-pdf-loading>正在渲染第 ${html(pageLabel)} 页…</div>
         <img class="pdf-page-img" alt="第 ${html(pageLabel)} 页" draggable="false" hidden>
         <div class="pdf-rect-layer"></div>
@@ -290,7 +292,8 @@ export function mountPDFPageStage(options: PDFStageOptions) {
       const height = ((y1 - y0) * 100).toFixed(3)
       const originLabel = item.card.sourceOrigin === 'zotero-readonly' ? 'Zotero 标注' : (item.isCrop ? '图表摘录' : '区域高亮')
       const titleText = item.card.title?.trim() || item.card.bodyMarkdown?.trim() || originLabel
-      return `<button type="button" class="pdf-rect-overlay is-${item.card.color}${item.isCrop ? ' is-crop' : ''}" data-rect-hit="${idx}" style="left:${left}%;top:${top}%;width:${width}%;height:${height}%" title="${html(titleText)}（点击查看卡片）" aria-label="${html(originLabel)}"></button>`
+      const color = safeColor(item.card.color)
+      return `<button type="button" class="pdf-rect-overlay is-${color}${item.isCrop ? ' is-crop' : ''}" data-rect-hit="${idx}" style="left:${left}%;top:${top}%;width:${width}%;height:${height}%" title="${html(titleText)}（点击查看卡片）" aria-label="${html(originLabel)}"></button>`
     }).join('')
 
     rectLayer.onclick = event => {
