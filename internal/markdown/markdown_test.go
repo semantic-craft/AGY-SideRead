@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"image"
 	"image/png"
 	"os"
@@ -119,5 +120,98 @@ func TestOpenExpandsHome(t *testing.T) {
 	}
 	if doc.Path != path || doc.Chapter.Title != "Home" {
 		t.Fatalf("unexpected home document: %q, %q", doc.Path, doc.Chapter.Title)
+	}
+}
+
+func TestMarkdownAllowedRootsAndImageEscape(t *testing.T) {
+	base := t.TempDir()
+	allowed := filepath.Join(base, "allowed")
+	sub := filepath.Join(allowed, "sub")
+	sibling := filepath.Join(base, "allowed-evil")
+	outside := filepath.Join(base, "outside")
+	for _, d := range []string{sub, sibling, outside} {
+		if err := os.MkdirAll(d, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var imgBuf bytes.Buffer
+	if err := png.Encode(&imgBuf, image.NewRGBA(image.Rect(0, 0, 8, 8))); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(allowed, "inside.png"), imgBuf.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	outsideImg := filepath.Join(outside, "secret.png")
+	if err := os.WriteFile(outsideImg, imgBuf.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideImg, filepath.Join(sub, "link-escape.png")); err != nil {
+		t.Fatal(err)
+	}
+
+	outsideDoc := filepath.Join(outside, "secret.md")
+	if err := os.WriteFile(outsideDoc, []byte("# Secret"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	siblingDoc := filepath.Join(sibling, "sibling.md")
+	if err := os.WriteFile(siblingDoc, []byte("# Sibling"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	symlinkDoc := filepath.Join(allowed, "escaped.md")
+	if err := os.Symlink(outsideDoc, symlinkDoc); err != nil {
+		t.Fatal(err)
+	}
+
+	notePath := filepath.Join(sub, "note.md")
+	noteSource := "# Note\n\n![ok](../inside.png)\n\n![dotdot](../../outside/secret.png)\n\n![sym](link-escape.png)\n"
+	if err := os.WriteFile(notePath, []byte(noteSource), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, denied := range []string{outsideDoc, siblingDoc, symlinkDoc, filepath.Join(outside, "missing.md")} {
+		if _, err := OpenWithRoots(denied, []string{allowed}); !errors.Is(err, ErrPathDenied) {
+			t.Fatalf("OpenWithRoots(%q) err = %v, want ErrPathDenied", denied, err)
+		}
+	}
+
+	t.Setenv("HOME", base)
+	doc, err := OpenWithRoots(filepath.Join(sub, "..", "sub", "note.md"), []string{"~/allowed"})
+	if err != nil {
+		t.Fatalf("OpenWithRoots allowed doc failed: %v", err)
+	}
+	if got := strings.Count(doc.Chapter.HTML, `<img `); got != 1 {
+		t.Fatalf("expected exactly 1 in-root image in HTML, got %d: %s", got, doc.Chapter.HTML)
+	}
+	if !strings.Contains(doc.Chapter.HTML, `alt="ok"`) ||
+		strings.Contains(doc.Chapter.HTML, `alt="dotdot"`) ||
+		strings.Contains(doc.Chapter.HTML, `alt="sym"`) {
+		t.Fatalf("unexpected image inclusion in HTML: %s", doc.Chapter.HTML)
+	}
+	if _, mime, err := doc.Asset("../inside.png"); err != nil || mime != "image/png" {
+		t.Fatalf("in-root ../ image rejected: mime=%q err=%v", mime, err)
+	}
+	if _, _, err := doc.Asset("../../outside/secret.png"); err == nil {
+		t.Fatal("escaped ../ image was registered in doc.assets")
+	}
+	if _, _, err := doc.Asset("link-escape.png"); err == nil {
+		t.Fatal("symlink-escaped image was registered in doc.assets")
+	}
+	if _, err := doc.readImage("../../outside/secret.png"); !errors.Is(err, ErrPathDenied) {
+		t.Fatalf("readImage(../ escape) err = %v, want ErrPathDenied", err)
+	}
+	if _, err := doc.readImage("link-escape.png"); !errors.Is(err, ErrPathDenied) {
+		t.Fatalf("readImage(symlink escape) err = %v, want ErrPathDenied", err)
+	}
+
+	unrestricted, err := OpenWithRoots(notePath, nil)
+	if err != nil {
+		t.Fatalf("OpenWithRoots with nil roots failed: %v", err)
+	}
+	if got := strings.Count(unrestricted.Chapter.HTML, `<img `); got != 3 {
+		t.Fatalf("expected empty roots to preserve legacy behavior (3 images), got %d", got)
+	}
+	if _, err := Open(outsideDoc); err != nil {
+		t.Fatalf("Open(outsideDoc) failed: %v", err)
 	}
 }

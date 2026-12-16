@@ -9,12 +9,19 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
+	"syscall"
+	"time"
 
 	_ "modernc.org/sqlite"
 )
 
-const dbName = "zotero.sqlite"
+const (
+	dbName            = "zotero.sqlite"
+	staleReaderMaxAge = 10 * time.Minute
+)
 
 type fileState struct {
 	MTime  int64
@@ -124,12 +131,13 @@ func (l *Library) refresh(ctx context.Context, state sourceState) (string, *Cata
 		if err := os.MkdirAll(l.cacheDir, 0700); err != nil {
 			return "", nil, err
 		}
-		workspace, err := os.MkdirTemp(l.cacheDir, "reader-")
+		workspace, err := os.MkdirTemp(l.cacheDir, fmt.Sprintf("reader-%d-*", os.Getpid()))
 		if err != nil {
 			return "", nil, err
 		}
 		l.workspace = workspace
 	}
+	sweepStaleReaders(l.cacheDir, staleReaderMaxAge)
 	stage, err := os.MkdirTemp(l.workspace, "staging-")
 	if err != nil {
 		return "", nil, err
@@ -196,4 +204,51 @@ func copyFile(from, to string) error {
 	}
 	_, err = io.Copy(dst, src)
 	return errors.Join(err, dst.Close())
+}
+
+func sweepStaleReaders(cacheDir string, maxAge time.Duration) {
+	entries, err := os.ReadDir(cacheDir)
+	if err != nil {
+		return
+	}
+	now := time.Now()
+	selfPID := os.Getpid()
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		pid, ok := parseReaderPID(entry.Name())
+		if !ok || pid == selfPID || !processDead(pid) {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil || now.Sub(info.ModTime()) <= maxAge {
+			continue
+		}
+		_ = os.RemoveAll(filepath.Join(cacheDir, entry.Name()))
+	}
+}
+
+func parseReaderPID(name string) (int, bool) {
+	rest, ok := strings.CutPrefix(name, "reader-")
+	if !ok {
+		return 0, false
+	}
+	pidStr, suffix, ok := strings.Cut(rest, "-")
+	if !ok || pidStr == "" || suffix == "" {
+		return 0, false
+	}
+	pid, err := strconv.Atoi(pidStr)
+	if err != nil || pid <= 0 {
+		return 0, false
+	}
+	return pid, true
+}
+
+func processDead(pid int) bool {
+	if pid <= 0 || pid == os.Getpid() {
+		return false
+	}
+	// Signal 0 checks existence without delivering a signal; EPERM means the PID is alive.
+	return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
 }

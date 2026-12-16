@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	_ "image/jpeg"
@@ -231,5 +232,68 @@ func TestBuildPageContentCombinedPayloadCap(t *testing.T) {
 	giantChapterJSON, err := json.Marshal(epub.ChapterContent{HTML: giantHTML, PDFPage: giantLayout})
 	if err != nil || len(giantChapterJSON) > maxMCPPayload/2 {
 		t.Fatalf("monolith ChapterContent bytes=%d err=%v", len(giantChapterJSON), err)
+	}
+}
+
+func TestPDFAllowedRootsSymlinkEscape(t *testing.T) {
+	base := t.TempDir()
+	allowed := filepath.Join(base, "allowed")
+	sub := filepath.Join(allowed, "sub")
+	sibling := filepath.Join(base, "allowed-evil")
+	outside := filepath.Join(base, "outside")
+	for _, d := range []string{sub, sibling, outside} {
+		if err := os.MkdirAll(d, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	pdfBytes := buildTestPDF(t)
+	insidePDF := filepath.Join(allowed, "paper.pdf")
+	outsidePDF := filepath.Join(outside, "secret.pdf")
+	siblingPDF := filepath.Join(sibling, "sibling.pdf")
+	for _, p := range []string{insidePDF, outsidePDF, siblingPDF} {
+		if err := os.WriteFile(p, pdfBytes, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	escapedLink := filepath.Join(sub, "escape.pdf")
+	if err := os.Symlink(outsidePDF, escapedLink); err != nil {
+		t.Fatal(err)
+	}
+	inRootLink := filepath.Join(sub, "local-link.pdf")
+	if err := os.Symlink(insidePDF, inRootLink); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, denied := range []string{outsidePDF, siblingPDF, escapedLink, filepath.Join(outside, "missing.pdf")} {
+		if _, err := ResolvePathWithRoots(denied, []string{allowed}); !errors.Is(err, ErrPathDenied) {
+			t.Fatalf("ResolvePathWithRoots(%q) err = %v, want ErrPathDenied", denied, err)
+		}
+	}
+
+	wantCanonical, err := filepath.EvalSymlinks(insidePDF)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("HOME", base)
+	for _, okPath := range []string{
+		insidePDF,
+		filepath.Join(sub, "..", "paper.pdf"),
+		inRootLink,
+		"~/allowed/sub/../paper.pdf",
+	} {
+		got, err := ResolvePathWithRoots(okPath, []string{"~/allowed"})
+		if err != nil || got != wantCanonical {
+			t.Fatalf("ResolvePathWithRoots(%q) = (%q, %v), want (%q, nil)", okPath, got, err, wantCanonical)
+		}
+	}
+
+	if got, err := ResolvePathWithRoots(outsidePDF, nil); err != nil || got != outsidePDF {
+		t.Fatalf("empty roots compatibility failed: got=(%q, %v), want=(%q, nil)", got, err, outsidePDF)
+	}
+	if got, err := ResolvePath(outsidePDF); err != nil || got != outsidePDF {
+		t.Fatalf("ResolvePath(%q) = (%q, %v)", outsidePDF, got, err)
 	}
 }

@@ -3,10 +3,15 @@ package zotero
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	_ "modernc.org/sqlite"
 )
@@ -210,6 +215,98 @@ func TestParsePositionInkPaths2DAnd3D(t *testing.T) {
 	pageFallback, rectsFallback := parsePosition(`{"pageIndex":6,"rects":[[1,2,3,4]],"paths":"unexpected-shape"}`)
 	if pageFallback != 6 || !slices.Equal(rectsFallback, [][4]float64{{1, 2, 3, 4}}) {
 		t.Fatalf("unexpected paths shape broke position unmarshal: page=%d rects=%+v", pageFallback, rectsFallback)
+	}
+}
+
+func findDeadPID(t *testing.T) int {
+	t.Helper()
+	for pid := 99998; pid > 10000; pid-- {
+		if errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
+			return pid
+		}
+	}
+	t.Fatal("could not find an unused PID for orphan sweep test")
+	return 0
+}
+
+func TestSnapshotSweepsOrphanedReaders(t *testing.T) {
+	ctx := context.Background()
+	zoteroDir := t.TempDir()
+	dbFile := filepath.Join(zoteroDir, "zotero.sqlite")
+	db, err := sql.Open("sqlite", dbFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	_, err = db.Exec(`
+		PRAGMA journal_mode = WAL;
+		CREATE TABLE items(itemID INTEGER PRIMARY KEY, key TEXT, libraryID INTEGER);
+		CREATE TABLE itemAttachments(itemID INTEGER, parentItemID INTEGER, contentType TEXT, path TEXT);
+		CREATE TABLE deletedItems(itemID INTEGER);
+		CREATE TABLE fields(fieldID INTEGER, fieldName TEXT);
+		CREATE TABLE itemData(itemID INTEGER, fieldID INTEGER, valueID INTEGER);
+		CREATE TABLE itemDataValues(valueID INTEGER, value TEXT);
+		CREATE TABLE itemCreators(itemID INTEGER, creatorID INTEGER, creatorTypeID INTEGER, orderIndex INTEGER);
+		CREATE TABLE creatorTypes(creatorTypeID INTEGER, creatorType TEXT);
+		CREATE TABLE creators(creatorID INTEGER, firstName TEXT, lastName TEXT);
+		CREATE TABLE collections(collectionID INTEGER, collectionName TEXT, parentCollectionID INTEGER, key TEXT);
+		CREATE TABLE collectionItems(collectionID INTEGER, itemID INTEGER);
+		CREATE TABLE deletedCollections(collectionID INTEGER);
+	`)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dataDir := t.TempDir()
+	cacheDir := filepath.Join(dataDir, "zotero-cache")
+	if err := os.MkdirAll(cacheDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	deadPID := findDeadPID(t)
+	oldTime := time.Now().Add(-30 * time.Minute)
+	freshTime := time.Now().Add(-1 * time.Minute)
+
+	mkEntry := func(name string, modTime time.Time) string {
+		p := filepath.Join(cacheDir, name)
+		if err := os.Mkdir(p, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(p, "marker"), []byte("x"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(p, modTime, modTime); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	deadStale := mkEntry(fmt.Sprintf("reader-%d-stale", deadPID), oldTime)
+	deadFresh := mkEntry(fmt.Sprintf("reader-%d-fresh", deadPID), freshTime)
+	selfStale := mkEntry(fmt.Sprintf("reader-%d-self", os.Getpid()), oldTime)
+	initStale := mkEntry("reader-1-init", oldTime)
+	nonMatchBadPID := mkEntry("reader-notapid-old", oldTime)
+	nonMatchLegacy := mkEntry("reader-999999", oldTime)
+	nonMatchOther := mkEntry("other-cache", oldTime)
+
+	library := New(zoteroDir, dataDir)
+	t.Cleanup(func() { library.Close() })
+	if _, err := library.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	wantPrefix := fmt.Sprintf("reader-%d-", os.Getpid())
+	if !strings.HasPrefix(filepath.Base(library.workspace), wantPrefix) {
+		t.Fatalf("workspace %q does not have prefix %q", library.workspace, wantPrefix)
+	}
+
+	if _, err := os.Stat(deadStale); !os.IsNotExist(err) {
+		t.Fatalf("expected dead stale orphan %q to be swept, stat err=%v", deadStale, err)
+	}
+	for _, kept := range []string{deadFresh, selfStale, initStale, nonMatchBadPID, nonMatchLegacy, nonMatchOther, library.workspace} {
+		if _, err := os.Stat(kept); err != nil {
+			t.Fatalf("expected %q to be preserved, stat err=%v", kept, err)
+		}
 	}
 }
 
