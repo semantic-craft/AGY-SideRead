@@ -97,16 +97,22 @@ func TestStdioReaderFlow(t *testing.T) {
 	call("sideread_app_save_prefs", map[string]any{"fontFamily": "sans", "fontSize": 16, "lineHeight": 1.8, "themeMode": "dark"})
 	call("sideread_app_save_progress", map[string]any{"docId": id, "chapterHref": "document.md", "spineIndex": 0,
 		"blockId": "b1", "offsetRatio": .3, "percent": 30})
-	highlight := call("sideread_app_upsert_highlight", map[string]any{
-		"docId": id, "chapterHref": "document.md", "blockId": "b1", "quote": map[string]any{"exact": "法理学与pragmatic"},
-		"color": "sky", "note": "note from test",
-	})["highlight"].(map[string]any)
-	tooLarge, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "sideread_app_upsert_highlight", Arguments: map[string]any{
-		"docId": id, "chapterHref": "document.md", "blockId": "b1", "color": "amber",
-		"quote": map[string]any{"exact": strings.Repeat("<", 200_000)},
+	highlight := call("sideread_app_upsert_card", map[string]any{
+		"docId": id, "role": "highlight", "color": "sky", "bodyMarkdown": "note from test",
+		"anchors": []any{map[string]any{
+			"chapterHref": "document.md", "kind": "flow", "startBlockId": "b1",
+			"quote": map[string]any{"exact": "法理学与pragmatic"},
+		}},
+	})["card"].(map[string]any)
+	tooLarge, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "sideread_app_upsert_card", Arguments: map[string]any{
+		"docId": id, "role": "highlight", "color": "amber",
+		"anchors": []any{map[string]any{
+			"chapterHref": "document.md", "kind": "flow", "startBlockId": "b1",
+			"quote": map[string]any{"exact": strings.Repeat("<", 200_000)},
+		}},
 	}})
 	if err != nil || !tooLarge.IsError {
-		t.Fatalf("oversized highlight: %+v %v", tooLarge, err)
+		t.Fatalf("oversized card: %+v %v", tooLarge, err)
 	}
 	if chapter := call("sideread_app_get_chapter", doc); len(chapter["highlights"].([]any)) != 1 || chapter["highlightsTruncated"] != nil {
 		t.Fatalf("chapter highlights: %+v", chapter)
@@ -146,7 +152,7 @@ func TestStdioReaderFlow(t *testing.T) {
 		contextResult["progress"].(map[string]any)["percent"] != float64(30) || len(contextResult["highlights"].([]any)) != 1 {
 		t.Fatalf("model context after restart: %+v", contextResult)
 	}
-	call("sideread_app_delete_highlight", map[string]any{"id": highlight["id"]})
+	call("sideread_app_delete_card", map[string]any{"id": highlight["id"]})
 	if got := call("sideread_app_list_highlights", doc); len(got["highlights"].([]any)) != 0 {
 		t.Fatalf("highlight delete: %+v", got)
 	}
@@ -167,21 +173,35 @@ func TestStdioHighlightPaging(t *testing.T) {
 	book := call(t, "open_book", map[string]any{"markdownPath": path})["book"].(map[string]any)
 	doc := map[string]any{"docId": book["docId"]}
 	const chapterHref, count = "document.md", 90
-	args := map[string]any{"docId": book["docId"], "chapterHref": chapterHref, "blockId": "b0",
-		"quote": map[string]any{"exact": "A readable quote."}, "color": "amber", "note": strings.Repeat("笔", 4800)}
-	var want []any
-	for range count {
-		want = append(want, call(t, "upsert_highlight", args)["highlight"])
+	cardArgs := func(href, note string) map[string]any {
+		return map[string]any{
+			"docId": book["docId"], "role": "highlight", "color": "amber", "bodyMarkdown": note,
+			"anchors": []any{map[string]any{
+				"chapterHref": href, "kind": "flow", "startBlockId": "b0",
+				"quote": map[string]any{"exact": "A readable quote."},
+			}},
+		}
 	}
-	args["chapterHref"], args["note"] = "another.xhtml", ""
-	other := call(t, "upsert_highlight", args)["highlight"]
+	var wantIDs []string
+	for range count {
+		card := call(t, "upsert_card", cardArgs(chapterHref, strings.Repeat("笔", 4800)))["card"].(map[string]any)
+		wantIDs = append(wantIDs, card["id"].(string))
+	}
+	otherCard := call(t, "upsert_card", cardArgs("another.xhtml", ""))["card"].(map[string]any)
+	otherID := otherCard["id"].(string)
 	t.Run("size limit", func(t *testing.T) {
-		args["note"] = strings.Repeat("笔", 5600)
-		res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "sideread_app_upsert_highlight", Arguments: args})
+		res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "sideread_app_upsert_card", Arguments: cardArgs(chapterHref, strings.Repeat("笔", 12000))})
 		if err != nil || !res.IsError {
-			t.Fatalf("expected 16 KiB highlight rejection, got error=%v, result.IsError=%v", err, res != nil && res.IsError)
+			t.Fatalf("expected 32 KiB card rejection, got error=%v, result.IsError=%v", err, res != nil && res.IsError)
 		}
 	})
+	extractIDs := func(items []any) []string {
+		ids := make([]string, len(items))
+		for i, item := range items {
+			ids[i] = item.(map[string]any)["id"].(string)
+		}
+		return ids
+	}
 	load := func(t *testing.T, initial []any, chapter string) []any {
 		all := initial
 		for {
@@ -210,8 +230,8 @@ func TestStdioHighlightPaging(t *testing.T) {
 			if chapter["highlightsTruncated"] != true || len(inline) == 0 || len(inline) >= count {
 				t.Fatalf("expected a truncated chapter with inline highlights, got %d, truncated=%v", len(inline), chapter["highlightsTruncated"])
 			}
-			if got := load(t, inline, chapterHref); !reflect.DeepEqual(got, want) {
-				t.Fatalf("chapter paging returned %d highlights, want %d in order", len(got), len(want))
+			if got := extractIDs(load(t, inline, chapterHref)); !reflect.DeepEqual(got, wantIDs) {
+				t.Fatalf("chapter paging returned %d highlights, want %d in order", len(got), len(wantIDs))
 			}
 		})
 	}
@@ -220,13 +240,12 @@ func TestStdioHighlightPaging(t *testing.T) {
 		if first["hasMore"] != true {
 			t.Fatal("whole-book list did not return hasMore")
 		}
-		if got := load(t, first["highlights"].([]any), ""); !reflect.DeepEqual(got, append(want, other)) {
+		if got := extractIDs(load(t, first["highlights"].([]any), "")); !reflect.DeepEqual(got, append(append([]string(nil), wantIDs...), otherID)) {
 			t.Fatalf("whole-book paging returned %d highlights, want %d in order", len(got), count+1)
 		}
-		id := want[2].(map[string]any)["id"]
-		call(t, "delete_highlight", map[string]any{"id": id})
+		call(t, "delete_card", map[string]any{"id": wantIDs[2]})
 		page := call(t, "list_highlights", map[string]any{"docId": book["docId"], "chapterHref": chapterHref, "limit": 1, "offset": 2})
-		if page["hasMore"] != true || !reflect.DeepEqual(page["highlights"], want[3:4]) {
+		if page["hasMore"] != true || !reflect.DeepEqual(extractIDs(page["highlights"].([]any)), wantIDs[3:4]) {
 			t.Fatal("limit/offset did not yield the next highlight after deletion")
 		}
 	})
@@ -381,34 +400,99 @@ func assertToolContract(t *testing.T, ctx context.Context, session *mcp.ClientSe
 	}
 	appNames := map[string]bool{
 		"bootstrap": true, "clear_recommendations": true, "list_books": true, "open_book": true, "get_chapter": true, "get_asset": true,
-		"save_progress": true, "save_prefs": true, "upsert_highlight": true, "delete_highlight": true,
-		"list_highlights": true, "upsert_card": true, "delete_card": true, "list_cards": true,
-		"save_reader_state": true, "search_book": true, "build_context": true,
+		"save_progress": true, "save_prefs": true, "list_highlights": true, "upsert_card": true,
+		"delete_card": true, "list_cards": true, "save_reader_state": true, "search_book": true, "build_context": true,
+	}
+	modelNames := map[string]bool{
+		"open_sideread":                true,
+		"sideread_list_library":        true,
+		"sideread_get_reading_context": true,
+		"sideread_set_recommendations": true,
+		"sideread_query":               true,
+		"sideread_act":                 true,
 	}
 	seen := map[string]bool{}
+	appCount, modelCount := 0, 0
+	var modelTools []*mcp.Tool
 	for _, tool := range got.Tools {
 		seen[tool.Name] = true
+		if tool.Annotations == nil {
+			t.Errorf("%s missing ToolAnnotations", tool.Name)
+		} else {
+			if tool.Annotations.OpenWorldHint == nil || *tool.Annotations.OpenWorldHint {
+				t.Errorf("%s OpenWorldHint = %v, want false", tool.Name, tool.Annotations.OpenWorldHint)
+			}
+			if tool.Annotations.DestructiveHint == nil {
+				t.Errorf("%s DestructiveHint is nil", tool.Name)
+			}
+		}
 		ui, _ := tool.Meta["ui"].(map[string]any)
 		if suffix, appOnly := strings.CutPrefix(tool.Name, "sideread_app_"); appOnly {
+			appCount++
 			if !appNames[suffix] || !reflect.DeepEqual(ui["visibility"], []any{"app"}) {
 				t.Errorf("%s metadata: %+v", tool.Name, tool.Meta)
 			}
-		}
-		if tool.Name == "sideread_set_recommendations" && ui["visibility"] != nil {
-			t.Errorf("sideread_set_recommendations must be model-visible, got visibility=%+v", ui["visibility"])
-		}
-		if tool.Name == "open_sideread" {
-			want := []any{map[string]any{"type": "aux_pane", "title": "SideRead"}, map[string]any{"type": "global", "title": "SideRead"}}
-			antigravity, _ := tool.Meta["com.google.antigravity/ui"].(map[string]any)
-			if ui["resourceUri"] != "ui://sideread/pane.html" || !reflect.DeepEqual(antigravity["entrypoints"], want) {
-				t.Errorf("open tool metadata: %+v", tool.Meta)
+			if tool.Name == "sideread_app_clear_recommendations" && tool.Annotations != nil {
+				if tool.Annotations.ReadOnlyHint || !*tool.Annotations.DestructiveHint || !tool.Annotations.IdempotentHint {
+					t.Errorf("sideread_app_clear_recommendations annotations = %+v", tool.Annotations)
+				}
+			}
+		} else {
+			modelCount++
+			modelTools = append(modelTools, tool)
+			if !modelNames[tool.Name] {
+				t.Errorf("unexpected model-visible tool %s", tool.Name)
+			}
+			switch tool.Name {
+			case "open_sideread":
+				want := []any{map[string]any{"type": "aux_pane", "title": "SideRead"}, map[string]any{"type": "global", "title": "SideRead"}}
+				antigravity, _ := tool.Meta["com.google.antigravity/ui"].(map[string]any)
+				if ui["resourceUri"] != "ui://sideread/pane.html" || !reflect.DeepEqual(ui["visibility"], []any{"model", "app"}) || !reflect.DeepEqual(antigravity["entrypoints"], want) {
+					t.Errorf("open tool metadata: %+v", tool.Meta)
+				}
+			case "sideread_set_recommendations":
+				if ui["visibility"] != nil {
+					t.Errorf("sideread_set_recommendations must be model-visible, got visibility=%+v", ui["visibility"])
+				}
+				if tool.Annotations != nil && (tool.Annotations.ReadOnlyHint || *tool.Annotations.DestructiveHint || !tool.Annotations.IdempotentHint) {
+					t.Errorf("sideread_set_recommendations annotations = %+v", tool.Annotations)
+				}
+			case "sideread_get_reading_context", "sideread_query", "sideread_act":
+				if !reflect.DeepEqual(ui["visibility"], []any{"model"}) {
+					t.Errorf("%s visibility = %+v, want [model]", tool.Name, ui["visibility"])
+				}
+			}
+			if tool.Name == "sideread_query" && tool.Annotations != nil {
+				if !tool.Annotations.ReadOnlyHint || !tool.Annotations.IdempotentHint || *tool.Annotations.DestructiveHint {
+					t.Errorf("sideread_query annotations = %+v", tool.Annotations)
+				}
+			}
+			if tool.Name == "sideread_act" && tool.Annotations != nil {
+				if tool.Annotations.ReadOnlyHint || !*tool.Annotations.DestructiveHint {
+					t.Errorf("sideread_act annotations = %+v", tool.Annotations)
+				}
 			}
 		}
 	}
-	for _, name := range []string{"open_sideread", "sideread_list_library", "sideread_get_reading_context", "sideread_set_recommendations"} {
+	if appCount != 15 || modelCount != 6 {
+		t.Fatalf("tool counts: app=%d model=%d, want 15 and 6", appCount, modelCount)
+	}
+	for name := range modelNames {
 		if !seen[name] {
 			t.Errorf("missing public tool %s", name)
 		}
+	}
+	for _, pruned := range []string{"sideread_app_upsert_highlight", "sideread_app_delete_highlight"} {
+		if seen[pruned] {
+			t.Errorf("pruned tool %s is still registered", pruned)
+		}
+	}
+	modelWire, err := json.Marshal(modelTools)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(modelWire) >= 16<<10 {
+		t.Errorf("model-visible tools/list JSON = %d bytes, want < 16384", len(modelWire))
 	}
 }
 
