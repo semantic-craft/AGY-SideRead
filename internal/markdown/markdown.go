@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"net/url"
 	"os"
@@ -22,31 +23,46 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
+var ErrPathDenied = errors.New("path outside allowed roots")
+
 const (
 	ChapterHref      = "document.md"
 	maxDocumentBytes = 8 << 20
 )
 
 type Document struct {
-	Path    string
-	Stamp   store.SourceStamp
-	Chapter epub.ChapterContent
-	TOC     []epub.TOCNode
-	Blocks  []epub.BlockText
-	assets  map[string]string
+	Path           string
+	Stamp          store.SourceStamp
+	Chapter        epub.ChapterContent
+	TOC            []epub.TOCNode
+	Blocks         []epub.BlockText
+	assets         map[string]string
+	enforceRoots   bool
+	canonicalRoots []string
 }
 
 func Open(filename string) (*Document, error) {
-	if filename == "~" || strings.HasPrefix(filename, "~/") {
-		home, err := os.UserHomeDir()
+	return OpenWithRoots(filename, nil)
+}
+
+func OpenWithRoots(filename string, allowedRoots []string) (*Document, error) {
+	expanded, err := expandHome(filename)
+	if err != nil {
+		return nil, err
+	}
+	path, err := filepath.Abs(expanded)
+	if err != nil {
+		return nil, err
+	}
+	enforceRoots := len(allowedRoots) > 0
+	var canonicalRoots []string
+	if enforceRoots {
+		canonicalRoots = resolveCanonicalRoots(allowedRoots)
+		canonicalPath, err := resolveWithinRoots(path, canonicalRoots)
 		if err != nil {
 			return nil, err
 		}
-		filename = filepath.Join(home, strings.TrimPrefix(filename[1:], "/"))
-	}
-	path, err := filepath.Abs(filename)
-	if err != nil {
-		return nil, err
+		path = canonicalPath
 	}
 	switch strings.ToLower(filepath.Ext(path)) {
 	case ".md", ".markdown":
@@ -80,7 +96,13 @@ func Open(filename string) (*Document, error) {
 	if err := md.Convert(body, &rendered); err != nil {
 		return nil, err
 	}
-	doc := &Document{Path: path, Stamp: stamp, assets: make(map[string]string)}
+	doc := &Document{
+		Path:           path,
+		Stamp:          stamp,
+		assets:         make(map[string]string),
+		enforceRoots:   enforceRoots,
+		canonicalRoots: canonicalRoots,
+	}
 	clean, err := epub.CleanHTML(rendered.Bytes(), ChapterHref, doc.readImage)
 	if err != nil {
 		return nil, err
@@ -149,6 +171,13 @@ func (d *Document) readImage(href string) ([]byte, error) {
 		return nil, errors.New("invalid relative Markdown image path")
 	}
 	path = filepath.Join(filepath.Dir(d.Path), relative)
+	if d.enforceRoots {
+		canonical, err := resolveWithinRoots(path, d.canonicalRoots)
+		if err != nil {
+			return nil, err
+		}
+		path = canonical
+	}
 	data, err := epub.ReadImageFile(path)
 	if err == nil && epub.ImageMIME(data) != "" {
 		d.assets[href] = path
@@ -161,9 +190,103 @@ func (d *Document) Asset(href string) (string, string, error) {
 	if !ok {
 		return "", "", errors.New("image is not referenced by this Markdown document")
 	}
+	if d.enforceRoots {
+		canonical, err := resolveWithinRoots(f, d.canonicalRoots)
+		if err != nil {
+			return "", "", err
+		}
+		f = canonical
+	}
 	data, err := epub.ReadImageFile(f)
 	if err != nil {
 		return "", "", err
 	}
 	return epub.AssetData(data)
+}
+
+func expandHome(p string) (string, error) {
+	if p == "~" || strings.HasPrefix(p, "~/") {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		return filepath.Join(home, strings.TrimPrefix(p[1:], "/")), nil
+	}
+	return p, nil
+}
+
+func resolveCanonicalRoots(allowedRoots []string) []string {
+	roots := make([]string, 0, len(allowedRoots))
+	for _, raw := range allowedRoots {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		expanded, err := expandHome(trimmed)
+		if err != nil {
+			continue
+		}
+		abs, err := filepath.Abs(expanded)
+		if err != nil {
+			continue
+		}
+		realRoot, err := filepath.EvalSymlinks(abs)
+		if err != nil {
+			continue
+		}
+		roots = append(roots, filepath.Clean(realRoot))
+	}
+	return roots
+}
+
+func resolveWithinRoots(absPath string, canonicalRoots []string) (string, error) {
+	realTarget, err := filepath.EvalSymlinks(absPath)
+	if err == nil {
+		realTarget = filepath.Clean(realTarget)
+		if pathWithinRoots(realTarget, canonicalRoots) {
+			return realTarget, nil
+		}
+		return "", fmt.Errorf("%w: %s", ErrPathDenied, absPath)
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		if candidate, ok := resolveExistingAncestor(absPath); !ok || !pathWithinRoots(candidate, canonicalRoots) {
+			return "", fmt.Errorf("%w: %s", ErrPathDenied, absPath)
+		}
+	}
+	return "", err
+}
+
+func resolveExistingAncestor(absPath string) (string, bool) {
+	curr := filepath.Clean(absPath)
+	var tail []string
+	for {
+		real, err := filepath.EvalSymlinks(curr)
+		if err == nil {
+			parts := make([]string, 0, len(tail)+1)
+			parts = append(parts, real)
+			for i := len(tail) - 1; i >= 0; i-- {
+				parts = append(parts, tail[i])
+			}
+			return filepath.Clean(filepath.Join(parts...)), true
+		}
+		parent := filepath.Dir(curr)
+		if parent == curr {
+			return "", false
+		}
+		tail = append(tail, filepath.Base(curr))
+		curr = parent
+	}
+}
+
+func pathWithinRoots(target string, canonicalRoots []string) bool {
+	for _, root := range canonicalRoots {
+		rel, err := filepath.Rel(root, target)
+		if err != nil {
+			continue
+		}
+		if rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))) {
+			return true
+		}
+	}
+	return false
 }

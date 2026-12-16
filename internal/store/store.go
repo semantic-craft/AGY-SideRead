@@ -35,6 +35,13 @@ func Stamp(path string) (SourceStamp, error) {
 	return SourceStamp{info.ModTime().UnixNano(), info.Size()}, nil
 }
 
+const (
+	schemaVersion       = 1
+	readOnlyInitTimeout = 2 * time.Second
+)
+
+var ErrNotInitialized = errors.New("reader database is not initialized")
+
 const schema = `
 CREATE TABLE IF NOT EXISTS recent_docs (
 	doc_id TEXT PRIMARY KEY, kind TEXT NOT NULL, source_path TEXT NOT NULL,
@@ -138,15 +145,98 @@ func Open(dir string) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	if _, err := db.Exec(schema); err != nil {
+	if err := ensureSchema(db); err != nil {
 		db.Close()
-		return nil, fmt.Errorf("initialize reader database: %w", err)
-	}
-	if err := migrateHighlightsToCards(db); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("migrate highlights to cards: %w", err)
+		return nil, err
 	}
 	return &Store{db: db}, nil
+}
+
+func OpenReadOnly(dir string) (*Store, error) {
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, err
+	}
+	path := filepath.Join(dir, "sideread.sqlite")
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, fmt.Errorf("open read-only reader database: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("reader database is not a regular file: %s", path)
+	}
+	dsn := url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro&_pragma=query_only(ON)&_pragma=busy_timeout(5000)"}
+	deadline := time.Now().Add(readOnlyInitTimeout)
+	var lastErr error
+	for {
+		db, err := sql.Open("sqlite", dsn.String())
+		if err != nil {
+			return nil, err
+		}
+		db.SetMaxOpenConns(1)
+		var version int
+		err = db.QueryRow("PRAGMA user_version").Scan(&version)
+		if err == nil && version >= schemaVersion {
+			return &Store{db: db}, nil
+		}
+		db.Close()
+		if err != nil {
+			lastErr = err
+		} else {
+			lastErr = ErrNotInitialized
+		}
+		if time.Now().After(deadline) {
+			return nil, fmt.Errorf("open read-only reader database: %w", lastErr)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func ensureSchema(db *sql.DB) error {
+	ctx := context.Background()
+	var version int
+	if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+		return fmt.Errorf("read reader database version: %w", err)
+	}
+	if version >= schemaVersion {
+		return nil
+	}
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("acquire schema connection: %w", err)
+	}
+	defer conn.Close()
+
+	// BEGIN IMMEDIATE serializes concurrent upgraders via busy_timeout instead of failing a deferred read->write upgrade.
+	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		return fmt.Errorf("begin schema migration: %w", err)
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_, _ = conn.ExecContext(context.Background(), "ROLLBACK")
+		}
+	}()
+
+	if err := conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+		return fmt.Errorf("read reader database version: %w", err)
+	}
+	if version < schemaVersion {
+		if _, err := conn.ExecContext(ctx, schema); err != nil {
+			return fmt.Errorf("initialize reader database: %w", err)
+		}
+		if err := migrateHighlightsToCards(ctx, conn); err != nil {
+			return fmt.Errorf("migrate highlights to cards: %w", err)
+		}
+		if _, err := conn.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
+			return fmt.Errorf("set reader database version: %w", err)
+		}
+	}
+	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
+		return fmt.Errorf("commit schema migration: %w", err)
+	}
+	committed = true
+	return nil
 }
 
 func (s *Store) Close() error { return s.db.Close() }

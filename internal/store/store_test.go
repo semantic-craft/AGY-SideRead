@@ -2,9 +2,15 @@ package store
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"math"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 func TestWALPersistence(t *testing.T) {
@@ -198,6 +204,9 @@ func TestCardsMigrationSyncAndReaderState(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := s.db.Exec(`INSERT INTO highlights VALUES('legacy-1','md:legacy','ITEM1','document.md','b2','Legacy quote','pre ',' suf','amber','Legacy note',1000,1005)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`PRAGMA user_version = 0`); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Close(); err != nil {
@@ -404,4 +413,435 @@ func TestRecommendationsStore(t *testing.T) {
 			t.Errorf("expected validation error for %+v", invalid.ProjectLabel)
 		}
 	}
+}
+
+func TestStoreReadOnlyZeroWriteLock(t *testing.T) {
+	ctx := context.Background()
+	emptyDir := t.TempDir()
+	if _, err := OpenReadOnly(emptyDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected os.ErrNotExist for missing db, got %v", err)
+	}
+
+	dir := t.TempDir()
+	rw, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rw.Close()
+
+	if err := rw.TouchDoc(ctx, RecentDoc{DocID: "md:ro", Kind: "markdown", Title: "ReadOnly Test", SourcePath: "/ro.md"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rw.UpsertCard(ctx, ReadingCard{
+		DocID: "md:ro", Role: "synthesis", Color: "amber", Title: "Committed", BodyMarkdown: "Body",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	conn, err := rw.db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	defer conn.ExecContext(ctx, "ROLLBACK")
+	if _, err := conn.ExecContext(ctx, `INSERT INTO prefs VALUES('uncommitted','{}',1)`); err != nil {
+		t.Fatal(err)
+	}
+
+	start := time.Now()
+	ro, err := OpenReadOnly(dir)
+	if err != nil {
+		t.Fatalf("OpenReadOnly under write lock: %v", err)
+	}
+	defer ro.Close()
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("OpenReadOnly waited on write lock: %v", elapsed)
+	}
+
+	docs, err := ro.Recent(ctx)
+	if err != nil || len(docs) != 1 || docs[0].DocID != "md:ro" {
+		t.Fatalf("read-only Recent: %+v %v", docs, err)
+	}
+	cards, err := ro.Cards(ctx, CardsFilter{DocID: "md:ro"})
+	if err != nil || len(cards) != 1 || cards[0].Title != "Committed" {
+		t.Fatalf("read-only Cards: %+v %v", cards, err)
+	}
+	if err := ro.TouchDoc(ctx, RecentDoc{DocID: "md:fail", Kind: "markdown", Title: "Fail", SourcePath: "/fail.md"}); err == nil {
+		t.Fatal("OpenReadOnly permitted write via TouchDoc")
+	}
+	if err := ro.SavePrefs(ctx, ReaderPrefs{FontFamily: "serif", FontSize: 15, LineHeight: 1.8, ThemeMode: "dark"}); err == nil {
+		t.Fatal("OpenReadOnly permitted write via SavePrefs")
+	}
+}
+
+func TestStoreMigrationRunsOnce(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var version int
+	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != schemaVersion {
+		t.Fatalf("fresh user_version = %d (want %d), err = %v", version, schemaVersion, err)
+	}
+
+	if _, err := s.UpsertCard(ctx, ReadingCard{
+		ID: "already-migrated", DocID: "md:mig", Role: "highlight", Color: "sage", BodyMarkdown: "Existing",
+		Anchors: []CardAnchor{{DocID: "md:mig", ChapterHref: "document.md", Kind: "flow", StartBlockID: "b0", Quote: TextQuote{Exact: "Existing quote"}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO highlights VALUES('legacy-once','md:mig','','document.md','b1','Legacy once','','','amber','Once note',100,100)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec("PRAGMA user_version = 0"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	s, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != schemaVersion {
+		t.Fatalf("post-migration user_version = %d (want %d), err = %v", version, schemaVersion, err)
+	}
+	cards, err := s.Cards(ctx, CardsFilter{DocID: "md:mig"})
+	if err != nil || len(cards) != 2 {
+		t.Fatalf("expected 2 cards after first migration, got %+v %v", cards, err)
+	}
+
+	if _, err := s.db.Exec(`INSERT INTO highlights VALUES('after-v1','md:mig','','document.md','b2','Should skip','','','sky','Skip note',200,200)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	s, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	cards, err = s.Cards(ctx, CardsFilter{DocID: "md:mig"})
+	if err != nil || len(cards) != 2 {
+		t.Fatalf("migration re-ran despite user_version=%d: got %d cards (%v)", schemaVersion, len(cards), err)
+	}
+}
+
+func TestStoreConcurrentMultiHandleReadWrite(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+
+	seed, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := seed.TouchDoc(ctx, RecentDoc{DocID: "md:conc", Kind: "markdown", Title: "Concurrent", SourcePath: "/conc.md"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := seed.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	const writers = 2
+	const readers = 2
+	const writesPerWorker = 25
+
+	var wg sync.WaitGroup
+	errCh := make(chan error, writers+readers)
+
+	for w := range writers {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			h, err := Open(dir)
+			if err != nil {
+				errCh <- fmt.Errorf("writer %d open: %w", worker, err)
+				return
+			}
+			defer h.Close()
+			for i := range writesPerWorker {
+				_, err := h.UpsertCard(ctx, ReadingCard{
+					DocID:        "md:conc",
+					Role:         "synthesis",
+					Color:        "amber",
+					Title:        fmt.Sprintf("w%d-c%d", worker, i),
+					BodyMarkdown: "concurrent write",
+				})
+				if err != nil {
+					errCh <- fmt.Errorf("writer %d card %d: %w", worker, i, err)
+					return
+				}
+				if err := h.SaveProgress(ctx, ReadingProgress{
+					DocID:       fmt.Sprintf("md:conc-%d", worker),
+					ChapterHref: "document.md",
+					BlockID:     fmt.Sprintf("b%d", i),
+					OffsetRatio: 0.5,
+					Percent:     float64(i),
+				}); err != nil {
+					errCh <- fmt.Errorf("writer %d progress %d: %w", worker, i, err)
+					return
+				}
+			}
+		}(w)
+	}
+
+	for r := range readers {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			h, err := OpenReadOnly(dir)
+			if err != nil {
+				errCh <- fmt.Errorf("reader %d open: %w", worker, err)
+				return
+			}
+			defer h.Close()
+			for i := range writesPerWorker {
+				if _, err := h.Recent(ctx); err != nil {
+					errCh <- fmt.Errorf("reader %d recent %d: %w", worker, i, err)
+					return
+				}
+				if _, err := h.Cards(ctx, CardsFilter{DocID: "md:conc"}); err != nil {
+					errCh <- fmt.Errorf("reader %d cards %d: %w", worker, i, err)
+					return
+				}
+			}
+		}(r)
+	}
+
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatal(err)
+	}
+
+	verify, err := OpenReadOnly(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer verify.Close()
+	count, err := verify.CardCount(ctx, "md:conc")
+	if err != nil || count != writers*writesPerWorker {
+		t.Fatalf("CardCount = %d (want %d), err = %v", count, writers*writesPerWorker, err)
+	}
+}
+
+func TestStoreOpenReadOnlyFreshInitRace(t *testing.T) {
+	ctx := context.Background()
+
+	for trial := range 50 {
+		dir := t.TempDir()
+		if trial%2 == 1 {
+			if err := os.WriteFile(filepath.Join(dir, "sideread.sqlite"), nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		var openErr, roErr error
+		var roDocs []RecentDoc
+
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			s, err := Open(dir)
+			if err != nil {
+				openErr = err
+				return
+			}
+			openErr = s.Close()
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			ro, err := OpenReadOnly(dir)
+			if err != nil {
+				roErr = err
+				return
+			}
+			defer ro.Close()
+			roDocs, roErr = ro.Recent(ctx)
+			if roErr == nil {
+				_, roErr = ro.Cards(ctx, CardsFilter{})
+			}
+		}()
+
+		close(start)
+		wg.Wait()
+
+		if openErr != nil {
+			t.Fatalf("trial %d: Open failed: %v", trial, openErr)
+		}
+		if roErr != nil && !errors.Is(roErr, os.ErrNotExist) {
+			t.Fatalf("trial %d: OpenReadOnly/query failed: %v", trial, roErr)
+		}
+		if roErr == nil && roDocs == nil {
+			t.Fatalf("trial %d: expected initialized slice from Recent", trial)
+		}
+	}
+
+	uninitDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(uninitDir, "sideread.sqlite"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenReadOnly(uninitDir); !errors.Is(err, ErrNotInitialized) {
+		t.Fatalf("empty 0-byte db: err = %v, want ErrNotInitialized", err)
+	}
+}
+
+func TestStoreConcurrentMigrationImmediate(t *testing.T) {
+	ctx := context.Background()
+	const workers = 8
+	const legacyCount = 20
+
+	for trial := range 20 {
+		dir := t.TempDir()
+		seed, err := Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range legacyCount {
+			if _, err := seed.db.Exec(
+				`INSERT INTO highlights VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
+				fmt.Sprintf("legacy-%d", i), "md:race", "", "document.md", fmt.Sprintf("b%d", i),
+				fmt.Sprintf("Quote %d", i), "", "", "amber", fmt.Sprintf("Note %d", i), 1000+i, 1000+i,
+			); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := seed.db.Exec("PRAGMA user_version = 0"); err != nil {
+			t.Fatal(err)
+		}
+		if err := seed.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		errs := make(chan error, workers)
+		for w := range workers {
+			wg.Add(1)
+			go func(worker int) {
+				defer wg.Done()
+				<-start
+				s, err := Open(dir)
+				if err != nil {
+					errs <- fmt.Errorf("trial %d worker %d: %w", trial, worker, err)
+					return
+				}
+				if err := s.Close(); err != nil {
+					errs <- fmt.Errorf("trial %d worker %d close: %w", trial, worker, err)
+				}
+			}(w)
+		}
+		close(start)
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			t.Fatal(err)
+		}
+
+		ro, err := OpenReadOnly(dir)
+		if err != nil {
+			t.Fatalf("trial %d OpenReadOnly: %v", trial, err)
+		}
+		cards, err := ro.Cards(ctx, CardsFilter{DocID: "md:race"})
+		ro.Close()
+		if err != nil || len(cards) != legacyCount {
+			t.Fatalf("trial %d migrated cards = %d (want %d), err = %v", trial, len(cards), legacyCount, err)
+		}
+	}
+
+	freshDir := t.TempDir()
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	for w := range workers {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			<-start
+			s, err := Open(freshDir)
+			if err != nil {
+				errs <- fmt.Errorf("fresh worker %d: %w", worker, err)
+				return
+			}
+			if err := s.Close(); err != nil {
+				errs <- fmt.Errorf("fresh worker %d close: %w", worker, err)
+			}
+		}(w)
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+}
+
+func BenchmarkStoreOpen(b *testing.B) {
+	ctx := context.Background()
+	dir := b.TempDir()
+
+	seed, err := Open(dir)
+	if err != nil {
+		b.Fatal(err)
+	}
+	for i := range 500 {
+		if _, err := seed.UpsertCard(ctx, ReadingCard{
+			DocID:        "md:bench",
+			Role:         "highlight",
+			Color:        "amber",
+			Title:        fmt.Sprintf("Card %d", i),
+			BodyMarkdown: "Benchmark note body",
+			Anchors: []CardAnchor{{
+				DocID:        "md:bench",
+				ChapterHref:  "document.md",
+				Kind:         "flow",
+				StartBlockID: fmt.Sprintf("b%d", i),
+				Quote:        TextQuote{Exact: fmt.Sprintf("Benchmark quote %d", i)},
+			}},
+		}); err != nil {
+			b.Fatal(err)
+		}
+	}
+	if err := seed.Close(); err != nil {
+		b.Fatal(err)
+	}
+
+	b.Run("Open", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			s, err := Open(dir)
+			if err != nil {
+				b.Fatal(err)
+			}
+			if err := s.Close(); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+
+	b.Run("OpenReadOnly", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			s, err := OpenReadOnly(dir)
+			if err != nil {
+				b.Fatal(err)
+			}
+			if err := s.Close(); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
 }

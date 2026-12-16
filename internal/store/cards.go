@@ -185,18 +185,12 @@ func validateAnchor(defaultDocID string, a CardAnchor) (CardAnchor, error) {
 	return a, nil
 }
 
-func migrateHighlightsToCards(db *sql.DB) error {
-	tx, err := db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-
+func migrateHighlightsToCards(ctx context.Context, conn *sql.Conn) error {
 	defaultPin, err := json.Marshal(PinGeometry{})
 	if err != nil {
 		return err
 	}
-	rows, err := tx.Query(`SELECT h.id,h.doc_id,h.item_key,h.chapter_href,h.block_id,h.exact,h.prefix,h.suffix,h.color,h.note,h.created_at,h.updated_at
+	rows, err := conn.QueryContext(ctx, `SELECT h.id,h.doc_id,h.item_key,h.chapter_href,h.block_id,h.exact,h.prefix,h.suffix,h.color,h.note,h.created_at,h.updated_at
 		FROM highlights h WHERE NOT EXISTS(SELECT 1 FROM cards c WHERE c.id=h.id)`)
 	if err != nil {
 		return err
@@ -217,18 +211,18 @@ func migrateHighlightsToCards(db *sql.DB) error {
 		return err
 	}
 	for _, h := range pending {
-		if _, err := tx.Exec(`INSERT OR IGNORE INTO cards(id,doc_id,item_key,board_id,group_id,sort_order,role,color,title,body_markdown,source_origin,pin_json,created_at,updated_at)
+		if _, err := conn.ExecContext(ctx, `INSERT OR IGNORE INTO cards(id,doc_id,item_key,board_id,group_id,sort_order,role,color,title,body_markdown,source_origin,pin_json,created_at,updated_at)
 			VALUES(?,?,?,?,'',0,'highlight',?,'',?,'local',?,?,?)`,
 			h.ID, h.DocID, h.ItemKey, h.DocID, h.Color, h.Note, string(defaultPin), h.CreatedAt, h.UpdatedAt); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`INSERT OR IGNORE INTO card_anchors(card_id,position,id,doc_id,chapter_href,kind,start_block_id,end_block_id,exact,prefix,suffix,page_index,page_label,rects_json,crop_asset_href)
+		if _, err := conn.ExecContext(ctx, `INSERT OR IGNORE INTO card_anchors(card_id,position,id,doc_id,chapter_href,kind,start_block_id,end_block_id,exact,prefix,suffix,page_index,page_label,rects_json,crop_asset_href)
 			VALUES(?,0,?,?,?,'flow',?,?,?,?,?,0,'','[]','')`,
 			h.ID, h.ID+":0", h.DocID, h.ChapterHref, h.BlockID, h.BlockID, h.Quote.Exact, h.Quote.Prefix, h.Quote.Suffix); err != nil {
 			return err
 		}
 	}
-	return tx.Commit()
+	return nil
 }
 
 func (s *Store) UpsertCard(ctx context.Context, c ReadingCard) (ReadingCard, error) {

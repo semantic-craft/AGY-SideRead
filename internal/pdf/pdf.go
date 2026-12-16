@@ -34,6 +34,8 @@ const (
 	maxFallbackTOC  = 120
 )
 
+var ErrPathDenied = errors.New("path outside allowed roots")
+
 type PageMeta struct {
 	Index     int     `json:"index"`
 	Href      string  `json:"href"`
@@ -95,22 +97,31 @@ func ParsePageHref(href string) (int, bool) {
 }
 
 func ResolvePath(raw string) (string, error) {
+	return ResolvePathWithRoots(raw, nil)
+}
+
+func ResolvePathWithRoots(raw string, allowedRoots []string) (string, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return "", errors.New("expected a .pdf file")
 	}
-	if raw == "~" || strings.HasPrefix(raw, "~/") {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", err
-		}
-		raw = filepath.Join(home, strings.TrimPrefix(raw[1:], "/"))
+	expanded, err := expandHome(raw)
+	if err != nil {
+		return "", err
 	}
-	abs, err := filepath.Abs(raw)
+	abs, err := filepath.Abs(expanded)
 	if err != nil {
 		return "", err
 	}
 	abs = filepath.Clean(abs)
+	if len(allowedRoots) > 0 {
+		canonicalRoots := resolveCanonicalRoots(allowedRoots)
+		canonical, err := resolveWithinRoots(abs, canonicalRoots)
+		if err != nil {
+			return "", err
+		}
+		abs = canonical
+	}
 	if !strings.EqualFold(filepath.Ext(abs), ".pdf") {
 		return "", errors.New("expected a .pdf file")
 	}
@@ -125,6 +136,93 @@ func ResolvePath(raw string) (string, error) {
 		return "", errors.New("PDF file exceeds 128 MB reading limit")
 	}
 	return abs, nil
+}
+
+func expandHome(p string) (string, error) {
+	if p == "~" || strings.HasPrefix(p, "~/") {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		return filepath.Join(home, strings.TrimPrefix(p[1:], "/")), nil
+	}
+	return p, nil
+}
+
+func resolveCanonicalRoots(allowedRoots []string) []string {
+	roots := make([]string, 0, len(allowedRoots))
+	for _, raw := range allowedRoots {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		expanded, err := expandHome(trimmed)
+		if err != nil {
+			continue
+		}
+		abs, err := filepath.Abs(expanded)
+		if err != nil {
+			continue
+		}
+		realRoot, err := filepath.EvalSymlinks(abs)
+		if err != nil {
+			continue
+		}
+		roots = append(roots, filepath.Clean(realRoot))
+	}
+	return roots
+}
+
+func resolveWithinRoots(absPath string, canonicalRoots []string) (string, error) {
+	realTarget, err := filepath.EvalSymlinks(absPath)
+	if err == nil {
+		realTarget = filepath.Clean(realTarget)
+		if pathWithinRoots(realTarget, canonicalRoots) {
+			return realTarget, nil
+		}
+		return "", fmt.Errorf("%w: %s", ErrPathDenied, absPath)
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		if candidate, ok := resolveExistingAncestor(absPath); !ok || !pathWithinRoots(candidate, canonicalRoots) {
+			return "", fmt.Errorf("%w: %s", ErrPathDenied, absPath)
+		}
+	}
+	return "", err
+}
+
+func resolveExistingAncestor(absPath string) (string, bool) {
+	curr := filepath.Clean(absPath)
+	var tail []string
+	for {
+		real, err := filepath.EvalSymlinks(curr)
+		if err == nil {
+			parts := make([]string, 0, len(tail)+1)
+			parts = append(parts, real)
+			for i := len(tail) - 1; i >= 0; i-- {
+				parts = append(parts, tail[i])
+			}
+			return filepath.Clean(filepath.Join(parts...)), true
+		}
+		parent := filepath.Dir(curr)
+		if parent == curr {
+			return "", false
+		}
+		tail = append(tail, filepath.Base(curr))
+		curr = parent
+	}
+}
+
+func pathWithinRoots(target string, canonicalRoots []string) bool {
+	for _, root := range canonicalRoots {
+		rel, err := filepath.Rel(root, target)
+		if err != nil {
+			continue
+		}
+		if rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))) {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *Cache) ensureInstance() (pdfium.Pdfium, error) {
