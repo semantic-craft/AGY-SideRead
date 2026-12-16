@@ -148,7 +148,7 @@ func (a *App) openSideRead(ctx context.Context, in OpenSideReadInput) (OpenSideR
 	id := in.DocID
 	switch {
 	case in.MarkdownPath != "":
-		doc, err := markdown.Open(in.MarkdownPath)
+		doc, err := a.openMarkdown(in.MarkdownPath)
 		if err != nil {
 			return out, err
 		}
@@ -162,7 +162,7 @@ func (a *App) openSideRead(ctx context.Context, in OpenSideReadInput) (OpenSideR
 			return out, err
 		}
 	case in.PDFPath != "":
-		absPath, err := pdf.ResolvePath(in.PDFPath)
+		absPath, err := a.resolvePDFPath(in.PDFPath)
 		if err != nil {
 			return out, err
 		}
@@ -185,8 +185,21 @@ func (a *App) openSideRead(ctx context.Context, in OpenSideReadInput) (OpenSideR
 		}
 		id = book.DocID
 	case id != "":
-		if _, err := a.lookup(ctx, id); err != nil {
+		book, err := a.lookup(ctx, id)
+		if err != nil {
 			return out, err
+		}
+		if len(a.allowedRoots) > 0 {
+			switch book.Kind {
+			case "markdown":
+				if _, err := a.openMarkdown(book.SourcePath); err != nil {
+					return out, err
+				}
+			case "pdf":
+				if _, err := a.pdfPath(book); err != nil {
+					return out, err
+				}
+			}
 		}
 	case strings.TrimSpace(in.Query) == "" || in.ChapterHref != "" || in.BlockID != "":
 		active, err := a.activeBook(ctx)
@@ -414,7 +427,11 @@ func (a *App) attachCovers(ctx context.Context, books []zotero.BookItem) {
 		uri, found, err := a.store.Cover(ctx, b.DocID, stamp)
 		if err == nil && !found {
 			if b.Kind == "pdf" {
-				uri, err = a.pdfs.Cover(ctx, b.SourcePath)
+				srcPath, pathErr := a.pdfPath(*b)
+				if pathErr != nil {
+					continue
+				}
+				uri, err = a.pdfs.Cover(ctx, srcPath)
 			} else {
 				uri, err = a.epubs.Cover(ctx, b.SourcePath)
 			}
@@ -435,22 +452,28 @@ func (a *App) openBook(ctx context.Context, in OpenBookInput) (OpenBookOutput, e
 	var err error
 	switch {
 	case in.MarkdownPath != "":
-		doc, err = markdown.Open(in.MarkdownPath)
+		doc, err = a.openMarkdown(in.MarkdownPath)
 		if err == nil {
 			out.Book = markdownItem(doc)
 		}
 	case in.PDFPath != "":
 		var absPath string
-		absPath, err = pdf.ResolvePath(in.PDFPath)
+		absPath, err = a.resolvePDFPath(in.PDFPath)
 		if err == nil {
 			out.Book = pdfItem(absPath)
 		}
 	default:
 		out.Book, err = a.lookup(ctx, in.DocID)
 		if err == nil && out.Book.Kind == "markdown" {
-			doc, err = markdown.Open(out.Book.SourcePath)
+			doc, err = a.openMarkdown(out.Book.SourcePath)
 			if err == nil {
 				out.Book.Title = doc.Chapter.Title
+			}
+		} else if err == nil && out.Book.Kind == "pdf" {
+			var absPath string
+			absPath, err = a.pdfPath(out.Book)
+			if err == nil {
+				out.Book.SourcePath = absPath
 			}
 		}
 	}

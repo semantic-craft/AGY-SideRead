@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"agy-sideread/internal/epub"
-	"agy-sideread/internal/markdown"
 	"agy-sideread/internal/store"
 	"agy-sideread/internal/zotero"
 )
@@ -201,7 +200,7 @@ func (a *App) resolveQueryBook(ctx context.Context, docID string, allowEmpty boo
 func (a *App) bookTOC(ctx context.Context, book *zotero.BookItem) ([]epub.TOCNode, int, error) {
 	switch book.Kind {
 	case "markdown":
-		doc, err := markdown.Open(book.SourcePath)
+		doc, err := a.openMarkdown(book.SourcePath)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -210,7 +209,11 @@ func (a *App) bookTOC(ctx context.Context, book *zotero.BookItem) ([]epub.TOCNod
 		}
 		return doc.TOC, doc.Chapter.SpineCount, nil
 	case "pdf":
-		info, err := a.pdfs.Info(ctx, book.SourcePath)
+		path, err := a.pdfPath(*book)
+		if err != nil {
+			return nil, 0, err
+		}
+		info, err := a.pdfs.Info(ctx, path)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -390,7 +393,11 @@ func (a *App) queryChapter(ctx context.Context, in AgentQueryInput) (AgentQueryO
 			}
 			href, index = resumeChapter(progress, info)
 		case "pdf":
-			info, err := a.pdfs.Info(ctx, book.SourcePath)
+			path, err := a.pdfPath(book)
+			if err != nil {
+				return AgentQueryOutput{}, err
+			}
+			info, err := a.pdfs.Info(ctx, path)
 			if err != nil {
 				return AgentQueryOutput{}, err
 			}
@@ -577,6 +584,16 @@ func (a *App) actUpsertCard(ctx context.Context, in AgentActInput) (AgentActOutp
 	if cardIn.DocID == "" {
 		return AgentActOutput{}, fmt.Errorf("%w: docId is required for action=upsert_card", ErrInvalidInput)
 	}
+	switch cardIn.Role {
+	case "", "highlight", "excerpt", "synthesis", "footnote-pin":
+	default:
+		return AgentActOutput{}, fmt.Errorf("%w: invalid card role %q", ErrInvalidInput, cardIn.Role)
+	}
+	switch cardIn.Color {
+	case "", "amber", "sage", "sky", "rose":
+	default:
+		return AgentActOutput{}, fmt.Errorf("%w: invalid card color %q", ErrInvalidInput, cardIn.Color)
+	}
 	out, err := a.upsertCard(ctx, cardIn)
 	if err != nil {
 		return AgentActOutput{}, err
@@ -672,6 +689,9 @@ func (a *App) actSaveProgress(ctx context.Context, in AgentActInput) (AgentActOu
 	if prog.DocID == "" {
 		return AgentActOutput{}, fmt.Errorf("%w: docId is required for action=save_progress", ErrInvalidInput)
 	}
+	if prog.ChapterHref == "" || prog.SpineIndex < 0 || prog.OffsetRatio < 0 || prog.OffsetRatio > 1 || prog.Percent < 0 || prog.Percent > 100 || prog.UpdatedAt < 0 {
+		return AgentActOutput{}, fmt.Errorf("%w: invalid reading progress", ErrInvalidInput)
+	}
 	if _, err := a.saveProgress(ctx, prog); err != nil {
 		return AgentActOutput{}, err
 	}
@@ -700,9 +720,17 @@ func (a *App) actUpdateReaderState(ctx context.Context, in AgentActInput) (Agent
 	}
 	p := in.ReaderState
 	if p.PDFMode != nil {
+		switch *p.PDFMode {
+		case "", "page", "reflow", "flow", "split":
+		default:
+			return AgentActOutput{}, fmt.Errorf("%w: invalid pdfMode %q", ErrInvalidInput, *p.PDFMode)
+		}
 		st.PDFMode = *p.PDFMode
 	}
 	if p.ContextWindow != nil {
+		if *p.ContextWindow < 0 || *p.ContextWindow > 20 {
+			return AgentActOutput{}, fmt.Errorf("%w: contextWindow must be between 0 and 20", ErrInvalidInput)
+		}
 		st.ContextWindow = *p.ContextWindow
 	}
 	if p.HighlightSqueeze != nil {

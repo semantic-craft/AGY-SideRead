@@ -71,12 +71,16 @@ func (a *App) chapter(ctx context.Context, b zotero.BookItem, href string, index
 	case "epub":
 		return a.epubs.Chapter(ctx, b.SourcePath, b.DocID, href, index)
 	case "pdf":
-		return a.pdfs.Chapter(ctx, b.SourcePath, b.DocID, href, index)
+		path, err := a.pdfPath(b)
+		if err != nil {
+			return epub.ChapterContent{}, nil, err
+		}
+		return a.pdfs.Chapter(ctx, path, b.DocID, href, index)
 	default:
 		if (href != "" && href != markdown.ChapterHref) || (href == "" && index != nil && *index != 0) {
 			return epub.ChapterContent{}, nil, errors.New("Markdown has a single chapter, document.md")
 		}
-		doc, err := markdown.Open(b.SourcePath)
+		doc, err := a.openMarkdown(b.SourcePath)
 		if err != nil {
 			return epub.ChapterContent{}, nil, err
 		}
@@ -88,6 +92,20 @@ func (a *App) getChapter(ctx context.Context, in ChapterInput) (epub.ChapterCont
 	book, err := a.lookup(ctx, in.DocID)
 	if err != nil {
 		return epub.ChapterContent{}, err
+	}
+	if len(a.allowedRoots) > 0 {
+		switch book.Kind {
+		case "markdown":
+			if _, err := a.openMarkdown(book.SourcePath); err != nil {
+				return epub.ChapterContent{}, err
+			}
+		case "pdf":
+			path, err := a.pdfPath(book)
+			if err != nil {
+				return epub.ChapterContent{}, err
+			}
+			book.SourcePath = path
+		}
 	}
 	stamp, err := store.Stamp(book.SourcePath)
 	if err != nil {
@@ -113,9 +131,13 @@ func (a *App) getAsset(ctx context.Context, in AssetInput) (AssetOutput, error) 
 	case "epub":
 		out.DataURI, out.MIMEType, err = a.epubs.Asset(ctx, book.SourcePath, in.AssetHref)
 	case "pdf":
-		out.DataURI, out.MIMEType, err = a.pdfs.Asset(ctx, book.SourcePath, in.AssetHref)
+		path, pathErr := a.pdfPath(book)
+		if pathErr != nil {
+			return out, pathErr
+		}
+		out.DataURI, out.MIMEType, err = a.pdfs.Asset(ctx, path, in.AssetHref)
 	default:
-		doc, openErr := markdown.Open(book.SourcePath)
+		doc, openErr := a.openMarkdown(book.SourcePath)
 		if openErr != nil {
 			return out, openErr
 		}
@@ -206,6 +228,20 @@ func (a *App) searchBook(ctx context.Context, in SearchInput) (SearchOutput, err
 	if err != nil {
 		return out, err
 	}
+	if len(a.allowedRoots) > 0 {
+		switch book.Kind {
+		case "markdown":
+			if _, err := a.openMarkdown(book.SourcePath); err != nil {
+				return out, err
+			}
+		case "pdf":
+			path, err := a.pdfPath(book)
+			if err != nil {
+				return out, err
+			}
+			book.SourcePath = path
+		}
+	}
 	a.indexMu.Lock()
 	defer a.indexMu.Unlock()
 	stamp, err := store.Stamp(book.SourcePath)
@@ -272,7 +308,11 @@ func (a *App) readChapterIndex(ctx context.Context, book zotero.BookItem, href s
 		}
 		return a.epubs.IndexChapter(ctx, book.SourcePath, href)
 	case "pdf":
-		info, err := a.pdfs.Info(ctx, book.SourcePath)
+		path, err := a.pdfPath(book)
+		if err != nil {
+			return store.IndexedChapter{}, err
+		}
+		info, err := a.pdfs.Info(ctx, path)
 		if err != nil {
 			return store.IndexedChapter{}, err
 		}
@@ -297,7 +337,7 @@ func (a *App) readChapterIndex(ctx context.Context, book zotero.BookItem, href s
 			}
 			pageIdx = parsed
 		}
-		return a.pdfs.IndexPage(ctx, book.SourcePath, pageIdx)
+		return a.pdfs.IndexPage(ctx, path, pageIdx)
 	default:
 		chapter, blocks, err := a.chapter(ctx, book, href, nil)
 		return chapterEntry(chapter, blocks), err
@@ -310,7 +350,11 @@ func (a *App) readBookIndex(ctx context.Context, book zotero.BookItem) ([]store.
 		entry, err := a.readChapterIndex(ctx, book, "")
 		return []store.IndexedChapter{entry}, err
 	case "pdf":
-		info, err := a.pdfs.Info(ctx, book.SourcePath)
+		path, err := a.pdfPath(book)
+		if err != nil {
+			return nil, err
+		}
+		info, err := a.pdfs.Info(ctx, path)
 		if err != nil {
 			return nil, err
 		}
@@ -319,7 +363,7 @@ func (a *App) readBookIndex(ctx context.Context, book zotero.BookItem) ([]store.
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
-			entry, err := a.pdfs.IndexPage(ctx, book.SourcePath, i)
+			entry, err := a.pdfs.IndexPage(ctx, path, i)
 			if err != nil {
 				return nil, err
 			}
@@ -404,7 +448,11 @@ func (a *App) readingContext(ctx context.Context, in ReadingContextInput) (Readi
 		}
 		href, index = resumeChapter(progress, info)
 	case "pdf":
-		info, err := a.pdfs.Info(ctx, book.SourcePath)
+		path, err := a.pdfPath(book)
+		if err != nil {
+			return out, err
+		}
+		info, err := a.pdfs.Info(ctx, path)
 		if err != nil {
 			return out, err
 		}

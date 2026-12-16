@@ -1,16 +1,22 @@
 package sideread_test
 
 import (
+	"context"
 	"encoding/json"
 	"go/parser"
 	"go/token"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+
+	"agy-sideread/internal/mcpapp"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 func TestPluginManifestAndMCPConfig(t *testing.T) {
@@ -156,6 +162,67 @@ func TestNoHardcodedHostPaths(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("walk repo: %v", err)
+	}
+}
+
+func TestModelVisibleToolBudget(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	app, err := mcpapp.New(filepath.Join(dir, "absent"), filepath.Join(dir, "data"), "")
+	if err != nil {
+		t.Fatalf("mcpapp.New: %v", err)
+	}
+	defer app.Close()
+
+	clientTransport, serverTransport := mcp.NewInMemoryTransports()
+	serverSession, err := app.Connect(ctx, serverTransport)
+	if err != nil {
+		t.Fatalf("server connect: %v", err)
+	}
+	defer serverSession.Close()
+
+	client := mcp.NewClient(&mcp.Implementation{Name: "arch-test", Version: "0.1.0"}, nil)
+	clientSession, err := client.Connect(ctx, clientTransport, nil)
+	if err != nil {
+		t.Fatalf("client connect: %v", err)
+	}
+	defer clientSession.Close()
+
+	list, err := clientSession.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatalf("ListTools: %v", err)
+	}
+	var modelTools []*mcp.Tool
+	var modelNames []string
+	for _, tool := range list.Tools {
+		ui, _ := tool.Meta["ui"].(map[string]any)
+		if reflect.DeepEqual(ui["visibility"], []any{"app"}) {
+			continue
+		}
+		modelTools = append(modelTools, tool)
+		modelNames = append(modelNames, tool.Name)
+	}
+	if len(modelTools) > 6 {
+		t.Fatalf("model-visible tool count = %d (%v), exceeds budget of 6", len(modelTools), modelNames)
+	}
+
+	declared := mcpapp.ModelVisibleTools()
+	wantNames := make([]string, len(declared))
+	for i, d := range declared {
+		wantNames[i] = d.Name
+	}
+	slices.Sort(modelNames)
+	slices.Sort(wantNames)
+	if !slices.Equal(modelNames, wantNames) {
+		t.Fatalf("registered model-visible tools = %v, ModelVisibleTools() = %v", modelNames, wantNames)
+	}
+
+	wire, err := json.Marshal(modelTools)
+	if err != nil {
+		t.Fatalf("marshal model tools: %v", err)
+	}
+	if len(wire) >= 16<<10 {
+		t.Fatalf("model-visible tools/list JSON = %d bytes, exceeds 16 KiB budget", len(wire))
 	}
 }
 

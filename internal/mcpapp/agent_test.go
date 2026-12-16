@@ -635,3 +635,142 @@ func TestStdioDeepMCPAndSnapshotLatency(t *testing.T) {
 		t.Fatalf("stdio delete step 2: %+v", delStep2)
 	}
 }
+
+func TestConfirmStoreCrossProcessPersistence(t *testing.T) {
+	dataDir := t.TempDir()
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+
+	procA := newPersistentConfirmStore(dataDir)
+	procA.now = func() time.Time { return now }
+	procB := newPersistentConfirmStore(dataDir)
+	procB.now = func() time.Time { return now }
+
+	tok1, exp1, err := procA.Issue("delete_card", "md:doc1", "card-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exp1.Sub(now) != confirmTTL {
+		t.Fatalf("TTL = %v, want %v", exp1.Sub(now), confirmTTL)
+	}
+
+	info, err := os.Stat(filepath.Join(dataDir, confirmTokensFilename))
+	if err != nil {
+		t.Fatalf("stat confirm file: %v", err)
+	}
+	if mode := info.Mode().Perm(); mode != 0600 {
+		t.Fatalf("confirm file mode = %o, want 0600", mode)
+	}
+
+	tok2, _, err := procB.Issue("delete_card", "md:doc1", "card-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := procA.Consume(tok1, "delete_card", "md:doc1", "card-1"); !errors.Is(err, ErrConfirmationRequired) {
+		t.Fatalf("replaced cross-process token err = %v, want ErrConfirmationRequired", err)
+	}
+	if err := procA.Consume(tok2, "delete_card", "md:doc1", "card-1"); err != nil {
+		t.Fatalf("cross-process consume failed: %v", err)
+	}
+	if err := procB.Consume(tok2, "delete_card", "md:doc1", "card-1"); !errors.Is(err, ErrConfirmationRequired) {
+		t.Fatalf("cross-process replay err = %v, want ErrConfirmationRequired", err)
+	}
+
+	tokExp, _, err := procA.Issue("delete_card", "md:doc1", "card-exp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(confirmTTL + time.Second)
+	if err := procB.Consume(tokExp, "delete_card", "md:doc1", "card-exp"); !errors.Is(err, ErrConfirmationRequired) {
+		t.Fatalf("expired cross-process token err = %v, want ErrConfirmationRequired", err)
+	}
+
+	var firstTok, lastTok string
+	for i := range 300 {
+		now = now.Add(time.Millisecond)
+		tok, _, err := procA.Issue("delete_card", "md:cap", fmt.Sprintf("c-%d", i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			firstTok = tok
+		}
+		if i == 299 {
+			lastTok = tok
+		}
+	}
+	if err := procB.Consume(firstTok, "delete_card", "md:cap", "c-0"); !errors.Is(err, ErrConfirmationRequired) {
+		t.Fatalf("evicted persisted token err = %v, want ErrConfirmationRequired", err)
+	}
+	if err := procB.Consume(lastTok, "delete_card", "md:cap", "c-299"); err != nil {
+		t.Fatalf("newest persisted token failed: %v", err)
+	}
+}
+
+func TestAllowedRootsPolicy(t *testing.T) {
+	ctx := context.Background()
+	rootAllowed := t.TempDir()
+	rootDenied := t.TempDir()
+	dataDir := filepath.Join(t.TempDir(), "data")
+
+	allowedMD := filepath.Join(rootAllowed, "ok.md")
+	deniedMD := filepath.Join(rootDenied, "secret.md")
+	if err := os.WriteFile(allowedMD, []byte("# Allowed\n\nBody text."), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(deniedMD, []byte("# Denied\n\nSecret text."), 0600); err != nil {
+		t.Fatal(err)
+	}
+	allowedPDF := filepath.Join(rootAllowed, "ok.pdf")
+	deniedPDF := filepath.Join(rootDenied, "secret.pdf")
+	writeMinimalPDF(t, allowedPDF)
+	writeMinimalPDF(t, deniedPDF)
+
+	if got := ParseAllowedRoots(" " + rootAllowed + string(filepath.ListSeparator) + string(filepath.ListSeparator) + rootDenied + " "); len(got) != 2 || got[0] != rootAllowed || got[1] != rootDenied {
+		t.Fatalf("ParseAllowedRoots = %v", got)
+	}
+
+	unrestricted, err := New(filepath.Join(t.TempDir(), "absent"), dataDir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	openedDeniedMD, err := unrestricted.OpenSideRead(ctx, OpenSideReadInput{MarkdownPath: deniedMD})
+	if err != nil {
+		t.Fatalf("unrestricted markdown open failed: %v", err)
+	}
+	openedDeniedPDF, err := unrestricted.OpenSideRead(ctx, OpenSideReadInput{PDFPath: deniedPDF})
+	if err != nil {
+		t.Fatalf("unrestricted pdf open failed: %v", err)
+	}
+	if err := unrestricted.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	restricted, err := New(filepath.Join(t.TempDir(), "absent"), dataDir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restricted.Close()
+	restricted.SetAllowedRoots([]string{rootAllowed})
+
+	if _, err := restricted.OpenSideRead(ctx, OpenSideReadInput{MarkdownPath: allowedMD}); err != nil {
+		t.Fatalf("allowed markdown open failed: %v", err)
+	}
+	if _, err := restricted.OpenSideRead(ctx, OpenSideReadInput{PDFPath: allowedPDF}); err != nil {
+		t.Fatalf("allowed pdf open failed: %v", err)
+	}
+	if _, err := restricted.OpenSideRead(ctx, OpenSideReadInput{MarkdownPath: deniedMD}); !errors.Is(err, ErrPolicyDenied) {
+		t.Fatalf("denied markdown path err = %v, want ErrPolicyDenied", err)
+	}
+	if _, err := restricted.OpenSideRead(ctx, OpenSideReadInput{PDFPath: deniedPDF}); !errors.Is(err, ErrPolicyDenied) {
+		t.Fatalf("denied pdf path err = %v, want ErrPolicyDenied", err)
+	}
+	if _, err := restricted.Query(ctx, AgentQueryInput{Action: "snapshot", DocID: openedDeniedMD.TargetDocID}); !errors.Is(err, ErrPolicyDenied) {
+		t.Fatalf("denied remembered markdown snapshot err = %v, want ErrPolicyDenied", err)
+	}
+	if _, err := restricted.Query(ctx, AgentQueryInput{Action: "snapshot", DocID: openedDeniedPDF.TargetDocID}); !errors.Is(err, ErrPolicyDenied) {
+		t.Fatalf("denied remembered pdf snapshot err = %v, want ErrPolicyDenied", err)
+	}
+	if _, err := restricted.Query(ctx, AgentQueryInput{Action: "chapter", DocID: openedDeniedPDF.TargetDocID}); !errors.Is(err, ErrPolicyDenied) {
+		t.Fatalf("denied remembered pdf chapter err = %v, want ErrPolicyDenied", err)
+	}
+}
