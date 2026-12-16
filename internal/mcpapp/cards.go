@@ -41,7 +41,7 @@ type PinGeometryInput struct {
 
 type UpsertCardInput struct {
 	ID           string            `json:"id,omitempty"`
-	DocID        string            `json:"docId"`
+	DocID        string            `json:"docId,omitempty"`
 	ItemKey      string            `json:"itemKey,omitempty"`
 	BoardID      string            `json:"boardId,omitempty"`
 	GroupID      string            `json:"groupId,omitempty"`
@@ -113,19 +113,22 @@ type ListCardsOutput struct {
 }
 
 func (a *App) upsertCard(ctx context.Context, in UpsertCardInput) (CardOutput, error) {
+	if store.IsReadOnlyCardID(in.ID) {
+		return CardOutput{}, fmt.Errorf("%w: zotero-readonly annotations cannot be modified", ErrPolicyDenied)
+	}
 	payload, err := json.Marshal(in)
 	if err != nil {
 		return CardOutput{}, err
 	}
 	if len(payload) > 32<<10 {
-		return CardOutput{}, errors.New("card exceeds the 32 KiB per-card size limit")
+		return CardOutput{}, fmt.Errorf("%w: card exceeds the 32 KiB per-card size limit", ErrInvalidInput)
 	}
 	book, err := a.lookup(ctx, in.DocID)
 	if err != nil {
 		return CardOutput{}, err
 	}
 	if in.ItemKey != "" && in.ItemKey != book.ParentItemKey && in.ItemKey != book.AttachmentKey {
-		return CardOutput{}, errors.New("card itemKey does not belong to this document")
+		return CardOutput{}, fmt.Errorf("%w: card itemKey does not belong to this document", ErrInvalidInput)
 	}
 	if in.ItemKey == "" {
 		in.ItemKey = book.ItemKey()
@@ -170,7 +173,10 @@ func (a *App) upsertCard(ctx context.Context, in UpsertCardInput) (CardOutput, e
 
 func (a *App) deleteCard(ctx context.Context, in CardIDInput) (OKOutput, error) {
 	if in.ID == "" {
-		return OKOutput{}, errors.New("card ID is required")
+		return OKOutput{}, fmt.Errorf("%w: card ID is required", ErrInvalidInput)
+	}
+	if store.IsReadOnlyCardID(in.ID) {
+		return OKOutput{}, fmt.Errorf("%w: zotero-readonly annotations cannot be deleted", ErrPolicyDenied)
 	}
 	err := a.store.DeleteCard(ctx, in.ID)
 	return OKOutput{OK: err == nil}, err
@@ -178,7 +184,7 @@ func (a *App) deleteCard(ctx context.Context, in CardIDInput) (OKOutput, error) 
 
 func (a *App) listCards(ctx context.Context, in ListCardsInput) (ListCardsOutput, error) {
 	if in.Limit < 0 || in.Offset < 0 {
-		return ListCardsOutput{}, errors.New("limit and offset must be nonnegative")
+		return ListCardsOutput{}, fmt.Errorf("%w: limit and offset must be nonnegative", ErrInvalidInput)
 	}
 	cards, err := a.collectCards(ctx, store.CardsFilter{
 		DocID:               in.DocID,
@@ -201,24 +207,10 @@ func convertFoldsInput(in []CollapseRangeInput) []store.CollapseRange {
 	return out
 }
 
-func (a *App) saveReaderState(ctx context.Context, in SaveReaderStateInput) (OKOutput, error) {
-	payload, err := json.Marshal(in)
-	if err != nil {
-		return OKOutput{}, err
-	}
-	if len(payload) > 64<<10 {
-		return OKOutput{}, errors.New("reader state exceeds the 64 KiB limit")
-	}
-	if _, err := a.lookup(ctx, in.DocID); err != nil {
-		return OKOutput{}, err
-	}
-	ctxWin := 2
-	if in.ContextWindow != nil {
-		ctxWin = *in.ContextWindow
-	}
-	dogEars := make([]store.DogEarSlot, len(in.DogEars))
-	for i, d := range in.DogEars {
-		dogEars[i] = store.DogEarSlot{
+func convertDogEarsInput(in []DogEarSlotInput) []store.DogEarSlot {
+	out := make([]store.DogEarSlot, len(in))
+	for i, d := range in {
+		out[i] = store.DogEarSlot{
 			Slot:        d.Slot,
 			Label:       d.Label,
 			ChapterHref: d.ChapterHref,
@@ -227,9 +219,33 @@ func (a *App) saveReaderState(ctx context.Context, in SaveReaderStateInput) (OKO
 			Folds:       convertFoldsInput(d.Folds),
 		}
 	}
-	groups := make([]store.CardGroup, len(in.Groups))
-	for i, g := range in.Groups {
-		groups[i] = store.CardGroup(g)
+	return out
+}
+
+func convertGroupsInput(in []CardGroupInput) []store.CardGroup {
+	out := make([]store.CardGroup, len(in))
+	for i, g := range in {
+		out[i] = store.CardGroup(g)
+	}
+	return out
+}
+
+func (a *App) saveReaderState(ctx context.Context, in SaveReaderStateInput) (OKOutput, error) {
+	payload, err := json.Marshal(in)
+	if err != nil {
+		return OKOutput{}, err
+	}
+	if len(payload) > 64<<10 {
+		return OKOutput{}, fmt.Errorf("%w: reader state exceeds the 64 KiB limit", ErrInvalidInput)
+	}
+	if _, err := a.lookup(ctx, in.DocID); err != nil {
+		return OKOutput{}, err
+	}
+	a.stateMu.Lock()
+	defer a.stateMu.Unlock()
+	ctxWin := 2
+	if in.ContextWindow != nil {
+		ctxWin = *in.ContextWindow
 	}
 	err = a.store.SaveReaderState(ctx, store.DocReaderState{
 		DocID:            in.DocID,
@@ -237,8 +253,8 @@ func (a *App) saveReaderState(ctx context.Context, in SaveReaderStateInput) (OKO
 		ContextWindow:    ctxWin,
 		HighlightSqueeze: in.HighlightSqueeze,
 		Folds:            convertFoldsInput(in.Folds),
-		DogEars:          dogEars,
-		Groups:           groups,
+		DogEars:          convertDogEarsInput(in.DogEars),
+		Groups:           convertGroupsInput(in.Groups),
 		UpdatedAt:        in.UpdatedAt,
 	})
 	return OKOutput{OK: err == nil}, err
@@ -564,7 +580,7 @@ func (a *App) buildCardsContext(ctx context.Context, in BuildContextInput) (Buil
 		}
 
 		b.WriteString("\n\n- **[")
-		b.WriteString(c.Role)
+		b.WriteString(markdownLabel(c.Role))
 		b.WriteString("]**")
 		if strings.TrimSpace(c.Title) != "" {
 			b.WriteByte(' ')
@@ -577,22 +593,26 @@ func (a *App) buildCardsContext(ctx context.Context, in BuildContextInput) (Buil
 			loc := a.formatAnchorCitation(anc)
 			fmt.Fprintf(&b, "\n  - Source: %s", loc)
 			if q := strings.TrimSpace(anc.Quote.Exact); q != "" {
-				for _, line := range strings.Split(q, "\n") {
-					b.WriteString("\n    > ")
-					b.WriteString(line)
-				}
+				b.WriteByte('\n')
+				writePrefixedBlockquote(&b, "    ", q)
 			}
 		}
 		if body := strings.TrimSpace(c.BodyMarkdown); body != "" {
-			fmt.Fprintf(&b, "\n  - Note: %s", body)
+			b.WriteString("\n  - Note:\n")
+			writePrefixedBlockquote(&b, "    ", body)
 		}
 	}
 
-	if strings.TrimSpace(in.Note) != "" {
-		fmt.Fprintf(&b, "\n\nNote: %s", in.Note)
+	if note := strings.TrimSpace(in.Note); note != "" {
+		b.WriteString("\n\nNote:\n")
+		writeBlockquote(&b, note)
 	}
 	pill := fmt.Sprintf("%s (%d cards)", book.Title, len(selected))
-	return BuildContextOutput{PillLabel: pill, MarkdownText: b.String()}, nil
+	return BuildContextOutput{
+		PillLabel:    pill,
+		MarkdownText: b.String(),
+		ContentTrust: ContentTrustUntrustedDocument,
+	}, nil
 }
 
 func (a *App) formatAnchorCitation(anc store.CardAnchor) string {

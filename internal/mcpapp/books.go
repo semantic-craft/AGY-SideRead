@@ -19,13 +19,13 @@ import (
 )
 
 type OpenSideReadInput struct {
-	DocID        string `json:"docId,omitempty"`
-	ZoteroKey    string `json:"zoteroKey,omitempty"`
-	MarkdownPath string `json:"markdownPath,omitempty"`
-	PDFPath      string `json:"pdfPath,omitempty"`
-	ChapterHref  string `json:"chapterHref,omitempty"`
-	BlockID      string `json:"blockId,omitempty"`
-	Query        string `json:"query,omitempty"`
+	DocID        string `json:"docId,omitempty" jsonschema:"SideRead document ID to open (zotero:<key>, md:<hash>, or pdf:<hash>)."`
+	ZoteroKey    string `json:"zoteroKey,omitempty" jsonschema:"Zotero parent or attachment item key to open."`
+	MarkdownPath string `json:"markdownPath,omitempty" jsonschema:"Local Markdown file path to open."`
+	PDFPath      string `json:"pdfPath,omitempty" jsonschema:"Local PDF file path to open."`
+	ChapterHref  string `json:"chapterHref,omitempty" jsonschema:"Optional chapter or PDF page href to jump to."`
+	BlockID      string `json:"blockId,omitempty" jsonschema:"Optional block ID to focus within the target chapter."`
+	Query        string `json:"query,omitempty" jsonschema:"Optional shelf filter query when opening the shelf view."`
 }
 
 type OpenSideReadOutput struct {
@@ -37,10 +37,10 @@ type OpenSideReadOutput struct {
 }
 
 type ListLibraryInput struct {
-	Query         string `json:"query,omitempty"`
-	CollectionKey string `json:"collectionKey,omitempty"`
-	Filter        string `json:"filter,omitempty"`
-	Limit         int    `json:"limit,omitempty"`
+	Query         string `json:"query,omitempty" jsonschema:"Case-insensitive keyword filter matching title, authors, path, or Zotero keys."`
+	CollectionKey string `json:"collectionKey,omitempty" jsonschema:"Optional Zotero collection key filter."`
+	Filter        string `json:"filter,omitempty" jsonschema:"Document kind filter: all, recent, epub, pdf, or markdown."`
+	Limit         int    `json:"limit,omitempty" jsonschema:"Maximum items to return (default 24, max 100)."`
 }
 
 type ListBooksInput struct {
@@ -49,8 +49,9 @@ type ListBooksInput struct {
 }
 
 type ListBooksOutput struct {
-	Items []zotero.BookItem `json:"items"`
-	Total int               `json:"total"`
+	Items        []zotero.BookItem `json:"items"`
+	Total        int               `json:"total"`
+	ContentTrust string            `json:"contentTrust,omitempty"`
 }
 
 type BootstrapOutput struct {
@@ -135,7 +136,11 @@ func (a *App) lookup(ctx context.Context, id string) (zotero.BookItem, error) {
 			return zotero.BookItem{}, err
 		}
 	}
-	return zotero.BookItem{}, fmt.Errorf("unknown SideRead document %q", id)
+	return zotero.BookItem{}, fmt.Errorf("%w: unknown SideRead document %q", ErrNotFound, id)
+}
+
+func (a *App) OpenSideRead(ctx context.Context, in OpenSideReadInput) (OpenSideReadOutput, error) {
+	return a.openSideRead(ctx, in)
 }
 
 func (a *App) openSideRead(ctx context.Context, in OpenSideReadInput) (OpenSideReadOutput, error) {
@@ -176,7 +181,7 @@ func (a *App) openSideRead(ctx context.Context, in OpenSideReadInput) (OpenSideR
 		}
 		book, ok := catalog.Lookup(in.ZoteroKey)
 		if !ok {
-			return out, fmt.Errorf("Zotero item %q has no active EPUB or PDF", in.ZoteroKey)
+			return out, fmt.Errorf("%w: Zotero item %q has no active EPUB or PDF", ErrNotFound, in.ZoteroKey)
 		}
 		id = book.DocID
 	case id != "":
@@ -294,6 +299,10 @@ func (a *App) attachProgress(ctx context.Context, books []zotero.BookItem) error
 	return nil
 }
 
+func (a *App) ListLibrary(ctx context.Context, in ListLibraryInput) (ListBooksOutput, error) {
+	return a.listLibrary(ctx, in)
+}
+
 func (a *App) listLibrary(ctx context.Context, in ListLibraryInput) (ListBooksOutput, error) {
 	return a.books(ctx, ListBooksInput{ListLibraryInput: in}, false)
 }
@@ -307,10 +316,10 @@ func (a *App) books(ctx context.Context, in ListBooksInput, covers bool) (ListBo
 	switch in.Filter {
 	case "", "all", "recent", "epub", "pdf", "markdown":
 	default:
-		return out, errors.New("filter must be all, recent, epub, pdf or markdown")
+		return out, fmt.Errorf("%w: filter must be all, recent, epub, pdf or markdown", ErrInvalidInput)
 	}
 	if in.Limit < 0 || in.Offset < 0 {
-		return out, errors.New("limit and offset must be nonnegative")
+		return out, fmt.Errorf("%w: limit and offset must be nonnegative", ErrInvalidInput)
 	}
 	limit := in.Limit
 	if limit == 0 {
@@ -384,6 +393,9 @@ func (a *App) books(ctx context.Context, in ListBooksInput, covers bool) (ListBo
 	}
 	if covers {
 		a.attachCovers(ctx, out.Items)
+	}
+	if len(out.Items) > 0 {
+		out.ContentTrust = ContentTrustUntrustedDocument
 	}
 	return out, nil
 }

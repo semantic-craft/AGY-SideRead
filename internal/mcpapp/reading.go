@@ -35,29 +35,10 @@ type OKOutput struct {
 	OK bool `json:"ok"`
 }
 
-type HighlightInput struct {
-	ID          string              `json:"id,omitempty"`
-	DocID       string              `json:"docId"`
-	ItemKey     string              `json:"itemKey,omitempty"`
-	ChapterHref string              `json:"chapterHref"`
-	BlockID     string              `json:"blockId"`
-	Quote       HighlightQuoteInput `json:"quote"`
-	Color       string              `json:"color"`
-	Note        string              `json:"note,omitempty"`
-}
-
 type HighlightQuoteInput struct {
 	Exact  string `json:"exact"`
 	Prefix string `json:"prefix,omitempty"`
 	Suffix string `json:"suffix,omitempty"`
-}
-
-type HighlightOutput struct {
-	Highlight store.Highlight `json:"highlight"`
-}
-
-type HighlightIDInput struct {
-	ID string `json:"id"`
 }
 
 type HighlightsInput struct {
@@ -156,37 +137,6 @@ func (a *App) savePrefs(ctx context.Context, in store.ReaderPrefs) (OKOutput, er
 	return OKOutput{OK: err == nil}, err
 }
 
-func (a *App) upsertHighlight(ctx context.Context, in HighlightInput) (HighlightOutput, error) {
-	payload, err := json.Marshal(in)
-	if err != nil {
-		return HighlightOutput{}, err
-	}
-	if len(payload) > 16<<10 {
-		return HighlightOutput{}, errors.New("highlight quote and note exceed the per-highlight size limit")
-	}
-	book, err := a.lookup(ctx, in.DocID)
-	if err != nil {
-		return HighlightOutput{}, err
-	}
-	if in.ItemKey != "" && in.ItemKey != book.ParentItemKey && in.ItemKey != book.AttachmentKey {
-		return HighlightOutput{}, errors.New("highlight itemKey does not belong to this document")
-	}
-	if in.ItemKey == "" {
-		in.ItemKey = book.ItemKey()
-	}
-	h, err := a.store.UpsertHighlight(ctx, store.Highlight{ID: in.ID, DocID: book.DocID, ItemKey: in.ItemKey,
-		ChapterHref: in.ChapterHref, BlockID: in.BlockID, Quote: store.TextQuote(in.Quote), Color: in.Color, Note: in.Note})
-	return HighlightOutput{Highlight: h}, err
-}
-
-func (a *App) deleteHighlight(ctx context.Context, in HighlightIDInput) (OKOutput, error) {
-	if in.ID == "" {
-		return OKOutput{}, errors.New("highlight ID is required")
-	}
-	err := a.store.DeleteHighlight(ctx, in.ID)
-	return OKOutput{OK: err == nil}, err
-}
-
 func (a *App) listHighlights(ctx context.Context, in HighlightsInput) (HighlightsOutput, error) {
 	highlights, err := a.store.Highlights(ctx, in.DocID, in.ChapterHref)
 	if err != nil {
@@ -247,7 +197,7 @@ func (a *App) indexChapter(ctx context.Context, b zotero.BookItem, stamp store.S
 func (a *App) searchBook(ctx context.Context, in SearchInput) (SearchOutput, error) {
 	out := SearchOutput{Matches: []store.SearchMatch{}}
 	if in.Scope != "chapter" && in.Scope != "book" {
-		return out, errors.New("search scope must be chapter or book")
+		return out, fmt.Errorf("%w: search scope must be chapter or book", ErrInvalidInput)
 	}
 	if strings.TrimSpace(in.Query) == "" {
 		return out, nil
@@ -397,8 +347,8 @@ func (a *App) readBookIndex(ctx context.Context, book zotero.BookItem) ([]store.
 }
 
 type ReadingContextInput struct {
-	DocID             string `json:"docId,omitempty"`
-	IncludeHighlights bool   `json:"includeHighlights,omitempty"`
+	DocID             string `json:"docId,omitempty" jsonschema:"Target document ID; defaults to the active document when omitted."`
+	IncludeHighlights bool   `json:"includeHighlights,omitempty" jsonschema:"When true, include saved highlights for the document."`
 }
 
 type ReadingContextOutput struct {
@@ -406,6 +356,7 @@ type ReadingContextOutput struct {
 	Progress       *store.ReadingProgress `json:"progress"`
 	ChapterExcerpt string                 `json:"chapterExcerpt"`
 	Highlights     []store.Highlight      `json:"highlights"`
+	ContentTrust   string                 `json:"contentTrust,omitempty"`
 }
 
 type BuildContextInput struct {
@@ -421,6 +372,11 @@ type BuildContextInput struct {
 type BuildContextOutput struct {
 	PillLabel    string `json:"pillLabel"`
 	MarkdownText string `json:"markdownText"`
+	ContentTrust string `json:"contentTrust,omitempty"`
+}
+
+func (a *App) ReadingContext(ctx context.Context, in ReadingContextInput) (ReadingContextOutput, error) {
+	return a.readingContext(ctx, in)
 }
 
 func (a *App) readingContext(ctx context.Context, in ReadingContextInput) (ReadingContextOutput, error) {
@@ -464,6 +420,7 @@ func (a *App) readingContext(ctx context.Context, in ReadingContextInput) (Readi
 	book.HasProgress, book.ProgressPct = progress.UpdatedAt != 0, progress.Percent
 	out.Book, out.Progress = &book, &progress
 	out.ChapterExcerpt = excerpt(blocks, progress.BlockID, 1200)
+	out.ContentTrust = ContentTrustUntrustedDocument
 	if in.IncludeHighlights {
 		out.Highlights, err = a.store.Highlights(ctx, book.DocID, "")
 	}
@@ -476,7 +433,7 @@ func (a *App) buildContext(ctx context.Context, in BuildContextInput) (BuildCont
 		return a.buildCardsContext(ctx, in)
 	}
 	if in.Mode != "selection" && in.Mode != "chapter" {
-		return out, errors.New("context mode must be selection, chapter or cards")
+		return out, fmt.Errorf("%w: context mode must be selection, chapter or cards", ErrInvalidInput)
 	}
 	book, err := a.lookup(ctx, in.DocID)
 	if err != nil {
@@ -500,7 +457,7 @@ func (a *App) buildContext(ctx context.Context, in BuildContextInput) (BuildCont
 			}
 		}
 		if strings.TrimSpace(quote) == "" {
-			return out, errors.New("selection context requires a quote or readable block")
+			return out, fmt.Errorf("%w: selection context requires a quote or readable block", ErrInvalidInput)
 		}
 	}
 	var b strings.Builder
@@ -513,10 +470,15 @@ func (a *App) buildContext(ctx context.Context, in BuildContextInput) (BuildCont
 		b.WriteString("\n\n")
 		writeBlockquote(&b, quote)
 	}
-	if in.Note != "" {
-		fmt.Fprintf(&b, "\n\nNote: %s", in.Note)
+	if note := strings.TrimSpace(in.Note); note != "" {
+		b.WriteString("\n\nNote:\n")
+		writeBlockquote(&b, note)
 	}
-	return BuildContextOutput{PillLabel: book.Title, MarkdownText: b.String()}, nil
+	return BuildContextOutput{
+		PillLabel:    book.Title,
+		MarkdownText: b.String(),
+		ContentTrust: ContentTrustUntrustedDocument,
+	}, nil
 }
 
 func writeBookHeader(b *strings.Builder, book zotero.BookItem) {
@@ -531,14 +493,62 @@ func writeBookHeader(b *strings.Builder, book zotero.BookItem) {
 	}
 }
 
-func writeBlockquote(b *strings.Builder, quote string) {
-	for i, line := range strings.Split(quote, "\n") {
+var (
+	citationLineReplacer = strings.NewReplacer("\x00", "", "\r\n", "\n", "\r", "\n", "\u2028", "\n", "\u2029", "\n", "\u0085", "\n")
+	inlineLineReplacer   = strings.NewReplacer("\x00", "", "\r\n", " ", "\r", " ", "\n", " ", "\u2028", " ", "\u2029", " ", "\u0085", " ")
+)
+
+func sanitizeCitationText(text string) string {
+	return defangFences(citationLineReplacer.Replace(text))
+}
+
+func defangFences(s string) string {
+	if !strings.Contains(s, "```") && !strings.Contains(s, "~~~") {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s) + 8)
+	for i := 0; i < len(s); {
+		ch := s[i]
+		if ch == '`' || ch == '~' {
+			j := i + 1
+			for j < len(s) && s[j] == ch {
+				j++
+			}
+			if j-i >= 3 {
+				for k := i; k < j; k++ {
+					b.WriteByte('\\')
+					b.WriteByte(ch)
+				}
+			} else {
+				b.WriteString(s[i:j])
+			}
+			i = j
+			continue
+		}
+		b.WriteByte(ch)
+		i++
+	}
+	return b.String()
+}
+
+func writePrefixedBlockquote(b *strings.Builder, prefix, text string) {
+	for i, line := range strings.Split(sanitizeCitationText(text), "\n") {
 		if i != 0 {
 			b.WriteByte('\n')
 		}
-		b.WriteString("> ")
-		b.WriteString(line)
+		b.WriteString(prefix)
+		if line == "" {
+			b.WriteByte('>')
+		} else {
+			b.WriteString("> ")
+			b.WriteString(line)
+		}
 	}
+}
+
+func writeBlockquote(b *strings.Builder, quote string) {
+	writePrefixedBlockquote(b, "", quote)
 }
 
 func excerpt(blocks []epub.BlockText, blockID string, limit int) string {
@@ -570,10 +580,11 @@ func excerpt(blocks []epub.BlockText, blockID string, limit int) string {
 
 func markdownLabel(text string) string {
 	return strings.NewReplacer("\\", "\\\\", "*", "\\*", "_", "\\_", "[", "\\[", "]", "\\]", "`", "\\`", "<", "&lt;").
-		Replace(strings.Join(strings.Fields(text), " "))
+		Replace(strings.Join(strings.Fields(inlineLineReplacer.Replace(text)), " "))
 }
 
 func codeSpan(text string) string {
+	text = inlineLineReplacer.Replace(text)
 	marker := "`"
 	for strings.Contains(text, marker) {
 		marker += "`"
