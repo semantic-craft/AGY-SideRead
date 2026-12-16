@@ -1,7 +1,8 @@
 import { call, escapeHTML as html } from './api.ts'
 import { swatches } from './highlights.ts'
 import { icon } from './icons.ts'
-import { cardToUpsertInput, defaultPinGeometry, isColor, toAnchorInput } from './state.ts'
+import { TEST_IDS } from './selectors.ts'
+import { cardToUpsertInput, defaultPinGeometry, isColor, safeColor, safeRoleLabel, toAnchorInput } from './state.ts'
 import type { Book, CardAnchor, Jump, PinGeometry, ReadingCard, UpsertCardInput } from './state.ts'
 
 const roleNames: Record<ReadingCard['role'], string> = {
@@ -72,8 +73,9 @@ export type PinLayerOptions = {
 export function mountPinLayer(host: HTMLElement, initialCards: readonly ReadingCard[], options: PinLayerOptions, signal: AbortSignal) {
   const layer = document.createElement('div')
   layer.className = 'pin-layer'
+  layer.dataset.testid = TEST_IDS.pinLayer
   layer.setAttribute('aria-label', '顶层悬浮卡片层')
-  layer.innerHTML = `<div class="pin-dock" role="toolbar" aria-label="已最小化的钉住卡片" hidden></div>
+  layer.innerHTML = `<div class="pin-dock" data-testid="${TEST_IDS.pinDock}" role="toolbar" aria-label="已最小化的钉住卡片" hidden></div>
     <div class="pin-cards"></div>`
 
   const dockEl = layer.querySelector<HTMLElement>('.pin-dock')!
@@ -341,16 +343,17 @@ export function mountPinLayer(host: HTMLElement, initialCards: readonly ReadingC
   function updateCardDynamicContent(el: HTMLElement, card: ReadingCard) {
     const pin = effectivePin(card)
     const readOnly = card.sourceOrigin === 'zotero-readonly'
-    el.dataset.color = card.color
+    const color = safeColor(card.color)
+    el.dataset.color = color
     el.classList.toggle('is-active', card.id === activeCardId)
     el.classList.toggle('is-readonly', readOnly)
-    el.style.setProperty('--pin-accent', `var(--sr-dot-${card.color})`)
+    el.style.setProperty('--pin-accent', `var(--sr-dot-${color})`)
     if (interactingCardId !== card.id) positionCardElement(el, pin)
 
     const badgeSlot = el.querySelector<HTMLElement>('[data-pin-badges]')!
     const crossBook = pin.globalPin && card.docId !== options.book.docId
-    badgeSlot.innerHTML = `<span class="pin-color-dot" style="background:var(--sr-dot-${card.color})"></span>
-      <span class="pin-role-label">${html(roleNames[card.role])}</span>
+    badgeSlot.innerHTML = `<span class="pin-color-dot" style="background:var(--sr-dot-${color})"></span>
+      <span class="pin-role-label">${html(safeRoleLabel(card.role, roleNames))}</span>
       ${readOnly ? '<span class="tag is-mono">Zotero</span>' : ''}
       ${crossBook ? '<span class="tag is-accent">跨书</span>' : ''}`
 
@@ -429,7 +432,7 @@ export function mountPinLayer(host: HTMLElement, initialCards: readonly ReadingC
         bodyInput.value = card.bodyMarkdown ?? ''
       }
       const swatchContainer = el.querySelector<HTMLElement>('[data-pin-swatches]')
-      if (swatchContainer) swatchContainer.innerHTML = swatches(card.color)
+      if (swatchContainer) swatchContainer.innerHTML = swatches(color)
     }
   }
 
@@ -439,7 +442,7 @@ export function mountPinLayer(host: HTMLElement, initialCards: readonly ReadingC
     el.className = 'pin-card'
     el.tabIndex = -1
     el.dataset.cardId = card.id
-    el.setAttribute('aria-label', roleNames[card.role])
+    el.setAttribute('aria-label', safeRoleLabel(card.role, roleNames))
 
     el.innerHTML = `<header class="pin-card-head">
         <div class="pin-head-left" data-pin-badges></div>
@@ -624,14 +627,15 @@ export function mountPinLayer(host: HTMLElement, initialCards: readonly ReadingC
 
     dockEl.hidden = docked.length === 0
     dockEl.innerHTML = docked.map(card => {
+      const color = safeColor(card.color)
       const snippet = card.title?.trim() ||
         card.bodyMarkdown?.trim().split(/\n/)[0] ||
         card.anchors[0]?.quote.exact.trim() ||
-        roleNames[card.role]
+        safeRoleLabel(card.role, roleNames)
       const label = Array.from(snippet).slice(0, 18).join('') + (Array.from(snippet).length > 18 ? '…' : '')
       const anchorBadge = card.anchors.length > 0 ? `<span class="pin-dock-count">${card.anchors.length}</span>` : ''
       return `<button type="button" class="pin-dock-pill" data-dock-card="${html(card.id)}" title="点击展开卡片 (Alt+Space)">
-        <span class="pin-color-dot" style="background:var(--sr-dot-${card.color})"></span>
+        <span class="pin-color-dot" style="background:var(--sr-dot-${color})"></span>
         <span class="pin-dock-label">${html(label)}</span>${anchorBadge}
       </button>`
     }).join('')

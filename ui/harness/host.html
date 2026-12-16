@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SideRead Harness Host</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #f2eee6;
+    }
+    #sideread-frame {
+      display: block;
+      width: 100%;
+      height: 100%;
+      border: 0;
+    }
+  </style>
+</head>
+<body>
+  <iframe id="sideread-frame" src="/pane.html" title="SideRead"></iframe>
+  <script>
+    (() => {
+      const frame = document.getElementById('sideread-frame')
+      const events = []
+      let resolveReady
+      const ready = new Promise(resolve => { resolveReady = resolve })
+
+      function themeVariables(theme) {
+        if (theme === 'dark') {
+          return {
+            '--color-background-primary': '#171614',
+            '--color-background-secondary': '#201e1b',
+            '--color-background-tertiary': '#292622',
+            '--color-text-primary': '#ede8df',
+            '--color-text-secondary': '#b4aba0',
+            '--color-text-tertiary': '#8a8277',
+            '--color-border-primary': 'rgba(237, 232, 223, 0.12)',
+          }
+        }
+        return {
+          '--color-background-primary': '#faf8f4',
+          '--color-background-secondary': '#f2eee6',
+          '--color-background-tertiary': '#e9e3d8',
+          '--color-text-primary': '#1f1c18',
+          '--color-text-secondary': '#575047',
+          '--color-text-tertiary': '#746c61',
+          '--color-border-primary': 'rgba(31, 28, 24, 0.10)',
+        }
+      }
+
+      let currentHostContext = {
+        theme: 'light',
+        styles: { variables: themeVariables('light') },
+        platform: 'web',
+        displayMode: 'inline',
+      }
+
+      function record(type, params) {
+        events.push({ type, params, timestamp: Date.now() })
+      }
+
+      function postToFrame(payload) {
+        if (!frame.contentWindow) throw new Error('SideRead iframe is not mounted')
+        frame.contentWindow.postMessage(payload, '*')
+      }
+
+      async function callRpc(name, args = {}) {
+        const res = await fetch('/rpc', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ name, arguments: args }),
+        })
+        const data = await res.json()
+        if (!res.ok || data.error) {
+          const message = data?.error?.message || `RPC HTTP ${res.status}`
+          const err = new Error(message)
+          err.code = data?.error?.code ?? -32000
+          throw err
+        }
+        return data.result
+      }
+
+      window.addEventListener('message', async event => {
+        if (event.source !== frame.contentWindow) return
+        const msg = event.data
+        if (!msg || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string') return
+
+        const hasId = msg.id !== undefined && msg.id !== null
+        const replyResult = result => {
+          if (hasId) postToFrame({ jsonrpc: '2.0', id: msg.id, result })
+        }
+        const replyError = (code, message) => {
+          if (hasId) postToFrame({ jsonrpc: '2.0', id: msg.id, error: { code, message } })
+        }
+
+        switch (msg.method) {
+          case 'ui/initialize': {
+            record(msg.method, msg.params)
+            replyResult({
+              protocolVersion: msg.params?.protocolVersion ?? '2026-01-26',
+              hostInfo: { name: 'SideRead Harness', version: '0.1.0' },
+              hostCapabilities: {
+                serverTools: {},
+                updateModelContext: {},
+                message: {},
+                openLinks: {},
+              },
+              hostContext: currentHostContext,
+            })
+            return
+          }
+          case 'ui/notifications/initialized': {
+            record(msg.method, msg.params)
+            resolveReady()
+            return
+          }
+          case 'tools/call': {
+            record(msg.method, msg.params)
+            try {
+              const result = await callRpc(msg.params?.name, msg.params?.arguments ?? {})
+              replyResult(result)
+            } catch (err) {
+              replyError(err?.code ?? -32000, err instanceof Error ? err.message : String(err))
+            }
+            return
+          }
+          case 'ui/update-model-context':
+          case 'ui/message':
+          case 'ui/open-link': {
+            record(msg.method, msg.params)
+            replyResult({})
+            return
+          }
+          default: {
+            record(msg.method, msg.params)
+            if (hasId) replyError(-32601, `Unsupported harness method: ${msg.method}`)
+          }
+        }
+      })
+
+      window.__sidereadHarness = {
+        frame,
+        ready,
+        events,
+        setTheme(theme) {
+          const resolved = theme === 'dark' ? 'dark' : 'light'
+          const variables = themeVariables(resolved)
+          currentHostContext = {
+            ...currentHostContext,
+            theme: resolved,
+            styles: { variables },
+          }
+          document.documentElement.style.background = variables['--color-background-secondary']
+          document.body.style.background = variables['--color-background-secondary']
+          const params = { theme: resolved, styles: { variables } }
+          record('host/setTheme', params)
+          postToFrame({ jsonrpc: '2.0', method: 'ui/notifications/host-context-changed', params })
+          return currentHostContext
+        },
+        async openTarget(args = {}) {
+          const result = await callRpc('open_sideread', args)
+          record('host/openTarget', { args, result })
+          postToFrame({ jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: result })
+          return result
+        },
+        callTool: callRpc,
+      }
+    })()
+  </script>
+</body>
+</html>

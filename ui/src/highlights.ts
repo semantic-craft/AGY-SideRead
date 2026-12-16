@@ -1,4 +1,4 @@
-import { bookTitle, colors, escapeHTML as html, flattenTOC, isColor } from './state.ts'
+import { bookTitle, colors, escapeHTML as html, flattenTOC, isColor, safeColor, safeRoleLabel } from './state.ts'
 import type {
   Book, CardAnchor, Color, FlowCardAnchorInput, ReadingCard, SavedHighlight, TextQuote, TOCNode,
 } from './state.ts'
@@ -71,7 +71,7 @@ export function formatCardsMarkdown(book: Book, toc: TOCNode[], cards: readonly 
   for (const card of cards) {
     const origin = card.sourceOrigin === 'zotero-readonly' ? ' · Zotero' : ''
     const heading = card.title?.trim() ? ` ${card.title.trim()}` : ''
-    lines.push('', `- **[${roleLabels[card.role]}${origin}]**${heading}`)
+    lines.push('', `- **[${safeRoleLabel(card.role, roleLabels)}${origin}]**${heading}`)
     for (const anchor of card.anchors) {
       const ch = chapterTitles.get(anchor.chapterHref) ?? anchor.chapterHref
       const locParts = [anchor.pageLabel ? `p.${anchor.pageLabel}` : ch]
@@ -345,10 +345,11 @@ export function mountHighlights(
       rail.contentEditable = 'false'
       const shown = cards.slice(0, 3)
       rail.innerHTML = shown.map(card => {
+        const color = safeColor(card.color)
         const label = card.title?.trim() ||
-          (card.anchors.length > 1 ? `${card.anchors.length} 处关联` : roleLabels[card.role])
+          (card.anchors.length > 1 ? `${card.anchors.length} 处关联` : safeRoleLabel(card.role, roleLabels))
         const badgeText = card.anchors.length > 1 ? `${card.anchors.length}` : ''
-        return `<button type="button" class="card-beacon is-${card.color}" data-beacon-card="${html(card.id)}" title="${html(label)}（点击查看卡片）" aria-label="打开卡片 ${html(label)}"><span class="card-beacon-dot" style="background:var(--sr-dot-${card.color})"></span>${badgeText ? `<span>${badgeText}</span>` : icon('pin', 10)}</button>`
+        return `<button type="button" class="card-beacon is-${color}" data-beacon-card="${html(card.id)}" title="${html(label)}（点击查看卡片）" aria-label="打开卡片 ${html(label)}"><span class="card-beacon-dot" style="background:var(--sr-dot-${color})"></span>${badgeText ? `<span>${badgeText}</span>` : icon('pin', 10)}</button>`
       }).join('')
       rail.onclick = event => {
         const btn = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('[data-beacon-card]') : null
@@ -430,7 +431,7 @@ export function mountHighlights(
       for (const color of colors) {
         const set = new Highlight()
         for (const item of paintedRanges) {
-          if (item.card.color === color) set.add(item.range)
+          if (safeColor(item.card.color) === color) set.add(item.range)
         }
         CSS.highlights.set(`sr-hl-${color}`, set)
       }
@@ -448,7 +449,7 @@ export function mountHighlights(
     if (!block) return
     clearNote()
 
-    let color: Color = existingCard?.color ?? 'amber'
+    let color: Color = safeColor(existingCard?.color)
     const cardEl = document.createElement('div')
     cardEl.className = 'note-card'
     const endId = primaryAnchor?.endBlockId
@@ -621,7 +622,7 @@ export function mountHighlights(
         ? '折叠至此'
         : '设为折叠起点'
     const linkTitle = activeTarget
-      ? `将选区追加关联到卡片：${activeTarget.title?.trim() || roleLabels[activeTarget.role]}`
+      ? `将选区追加关联到卡片：${activeTarget.title?.trim() || safeRoleLabel(activeTarget.role, roleLabels)}`
       : '先在顶层钉住或选中一张可编辑卡片以追加关联'
 
     const isPdfPage = actions.surfaceMode === 'pdf-page'
@@ -629,7 +630,7 @@ export function mountHighlights(
     menu.className = 'sel-toolbar'
     menu.setAttribute('role', 'toolbar')
     menu.setAttribute('aria-label', '划词标注与主动阅读工具栏')
-    menu.innerHTML = `<div class="swatches">${swatches(matchedCard?.color)}</div><span class="tb-sep"></span>
+    menu.innerHTML = `<div class="swatches">${swatches(matchedCard ? safeColor(matchedCard.color) : undefined)}</div><span class="tb-sep"></span>
       <button type="button" class="tb-btn" data-pin-excerpt title="提取为顶层悬浮摘录卡">${icon('pin', 12)}Pin 提取</button>
       <button type="button" class="tb-btn${activeTarget ? ' is-active' : ''}" data-link-card title="${html(linkTitle)}"${activeTarget ? '' : ' disabled'}>${icon('link', 12)}+关联</button>
       ${isPdfPage ? '' : `<button type="button" class="tb-btn" data-fold-sel>${icon('fold', 12)}${html(foldLabel)}</button>`}

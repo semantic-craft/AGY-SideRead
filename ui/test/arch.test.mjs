@@ -8,6 +8,8 @@ import ts from 'typescript'
 const UI_ROOT = fileURLToPath(new URL('..', import.meta.url))
 const SRC_DIR = path.join(UI_ROOT, 'src')
 const PANE_HTML = path.join(UI_ROOT, 'pane.html')
+const KEBAB_CASE_RE = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/
+const HARNESS_IMPORT_RE = /(?:^|\/)harness(?:\/|$)/
 
 const FORBIDDEN_NETWORK = new Set(['fetch', 'XMLHttpRequest', 'WebSocket', 'EventSource'])
 const FORBIDDEN_STORAGE = new Set(['localStorage', 'sessionStorage', 'indexedDB'])
@@ -45,7 +47,22 @@ function auditTypeScriptSource(fileName, source) {
   let execCopyNode
   let queriesOpenDialog = false
 
+  function checkModuleSpecifier(specifier) {
+    const text = stringText(specifier)
+    if (text && HARNESS_IMPORT_RE.test(text)) {
+      violations.push(`${locationOf(sf, specifier)}: forbidden import from ui/harness/ "${text}" (harness is dev/test-only and must never be bundled into pane.html)`)
+    }
+  }
+
   function visit(node) {
+    if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier) {
+      checkModuleSpecifier(node.moduleSpecifier)
+    }
+
+    if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+      checkModuleSpecifier(node.arguments[0])
+    }
+
     if (ts.isIdentifier(node)) {
       if (FORBIDDEN_NETWORK.has(node.text)) {
         violations.push(`${locationOf(sf, node)}: forbidden network API "${node.text}" (strict CSP forbids outbound network calls; route through app-only MCP tools)`)
@@ -119,6 +136,95 @@ function auditExtAppsImports(fileName, source) {
     .map(name => `${fileName}: missing required "@modelcontextprotocol/ext-apps" value import "${name}"`)
 }
 
+function unwrapExpression(expr) {
+  let current = expr
+  while (
+    current &&
+    (ts.isAsExpression(current) || ts.isSatisfiesExpression(current) || ts.isParenthesizedExpression(current))
+  ) {
+    current = current.expression
+  }
+  return current
+}
+
+function propertyNameText(name) {
+  if (ts.isIdentifier(name) || ts.isStringLiteralLike(name)) return name.text
+  return undefined
+}
+
+function auditSelectorsRegistry(selectorsSource, consumerSources) {
+  const sf = ts.createSourceFile('src/selectors.ts', selectorsSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
+  const violations = []
+  let entries
+
+  for (const stmt of sf.statements) {
+    if (!ts.isVariableStatement(stmt)) continue
+    const isExported = stmt.modifiers?.some(mod => mod.kind === ts.SyntaxKind.ExportKeyword)
+    if (!isExported) continue
+    for (const decl of stmt.declarationList.declarations) {
+      if (!ts.isIdentifier(decl.name) || decl.name.text !== 'TEST_IDS' || !decl.initializer) continue
+      const obj = unwrapExpression(decl.initializer)
+      if (!obj || !ts.isObjectLiteralExpression(obj)) {
+        violations.push(`${locationOf(sf, decl)}: TEST_IDS must be initialized with an object literal`)
+        return violations
+      }
+      entries = []
+      const seenValues = new Map()
+      for (const prop of obj.properties) {
+        if (!ts.isPropertyAssignment(prop)) {
+          violations.push(`${locationOf(sf, prop)}: TEST_IDS entry must be a key: "value" property assignment`)
+          continue
+        }
+        const key = propertyNameText(prop.name)
+        const value = stringText(prop.initializer)
+        if (!key) {
+          violations.push(`${locationOf(sf, prop.name)}: TEST_IDS key must be a static identifier or string literal`)
+          continue
+        }
+        if (!value || !KEBAB_CASE_RE.test(value)) {
+          violations.push(`${locationOf(sf, prop.initializer)}: TEST_IDS.${key} value ${JSON.stringify(value)} must be a non-empty kebab-case string`)
+          continue
+        }
+        const priorKey = seenValues.get(value)
+        if (priorKey) {
+          violations.push(`${locationOf(sf, prop.initializer)}: TEST_IDS.${key} duplicates value "${value}" already assigned to TEST_IDS.${priorKey}`)
+          continue
+        }
+        seenValues.set(value, key)
+        entries.push({ key, value, node: prop })
+      }
+    }
+  }
+
+  if (!entries || entries.length === 0) {
+    violations.push('src/selectors.ts: missing non-empty exported TEST_IDS object literal')
+    return violations
+  }
+
+  const referenced = new Set()
+  for (const { fileName, source } of consumerSources) {
+    const consumerSf = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
+    function visit(node) {
+      if (ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'TEST_IDS') {
+        referenced.add(node.name.text)
+      } else if (ts.isElementAccessExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'TEST_IDS') {
+        const key = stringText(node.argumentExpression)
+        if (key) referenced.add(key)
+      }
+      ts.forEachChild(node, visit)
+    }
+    visit(consumerSf)
+  }
+
+  for (const entry of entries) {
+    if (!referenced.has(entry.key)) {
+      violations.push(`${locationOf(sf, entry.node)}: TEST_IDS.${entry.key} ("${entry.value}") is never referenced in ui/src/`)
+    }
+  }
+
+  return violations
+}
+
 function auditPaneHtml(fileName, html) {
   const violations = []
   if (/<iframe/i.test(html)) {
@@ -146,6 +252,17 @@ test('ui/src/*.ts obeys strict CSP, storage, MCP App SDK, and dialog-safe clipbo
 test('ui/src/api.ts imports required @modelcontextprotocol/ext-apps bindings', () => {
   const apiPath = path.join(SRC_DIR, 'api.ts')
   const violations = auditExtAppsImports('src/api.ts', readFileSync(apiPath, 'utf8'))
+  assert.deepEqual(violations, [])
+})
+
+test('ui/src/selectors.ts TEST_IDS are unique kebab-case strings and every key is referenced in ui/src/', () => {
+  const selectorsPath = path.join(SRC_DIR, 'selectors.ts')
+  const consumerFiles = listTypeScriptFiles(SRC_DIR).filter(file => file !== selectorsPath)
+  const consumers = consumerFiles.map(file => ({
+    fileName: path.relative(UI_ROOT, file),
+    source: readFileSync(file, 'utf8'),
+  }))
+  const violations = auditSelectorsRegistry(readFileSync(selectorsPath, 'utf8'), consumers)
   assert.deepEqual(violations, [])
 })
 
@@ -186,4 +303,21 @@ test('architecture AST rules catch synthetic violations with file and rule diagn
 
   const badHtml = auditPaneHtml('pane.html', '<link rel="stylesheet" href="https://example.com/a.css"><iframe src="http://x"></iframe>')
   assert.equal(badHtml.length, 3)
+
+  const badHarnessImport = auditTypeScriptSource(
+    'bad.ts',
+    'import "../harness/host-server.mjs"; const h = import("../harness/host.html")',
+  )
+  assert.equal(badHarnessImport.length, 2)
+  assert.match(badHarnessImport[0], /ui\/harness\//)
+  assert.match(badHarnessImport[1], /ui\/harness\//)
+
+  const badSelectors = auditSelectorsRegistry(
+    'export const TEST_IDS = { good: "good-id", badCase: "Bad_Case", dup: "good-id", unused: "unused-id" } as const',
+    [{ fileName: 'src/view.ts', source: 'const x = TEST_IDS.good' }],
+  )
+  assert.equal(badSelectors.length, 3)
+  assert.match(badSelectors[0], /kebab-case/)
+  assert.match(badSelectors[1], /duplicates/)
+  assert.match(badSelectors[2], /never referenced/)
 })

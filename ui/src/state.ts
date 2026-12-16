@@ -36,9 +36,14 @@ export type Progress = {
 export type TextQuote = { exact: string; prefix?: string; suffix?: string }
 export const colors = ['amber', 'sage', 'sky', 'rose'] as const
 export type Color = typeof colors[number]
+export type HighlightColor = Color
 
 export function isColor(value: string | undefined): value is Color {
   return value === 'amber' || value === 'sage' || value === 'sky' || value === 'rose'
+}
+
+export function safeColor(color: unknown): HighlightColor {
+  return typeof color === 'string' && isColor(color) ? color : 'amber'
 }
 
 export type HighlightInput = {
@@ -137,6 +142,17 @@ export type CardRole = typeof cardRoles[number]
 
 export function isCardRole(value: string | undefined): value is CardRole {
   return value === 'highlight' || value === 'excerpt' || value === 'synthesis' || value === 'footnote-pin'
+}
+
+const defaultRoleLabels: Record<CardRole, string> = {
+  highlight: '高亮',
+  excerpt: '摘录',
+  synthesis: '写作卡',
+  'footnote-pin': '脚注',
+}
+
+export function safeRoleLabel(role: unknown, labels: Record<CardRole, string> = defaultRoleLabels): string {
+  return typeof role === 'string' && isCardRole(role) ? labels[role] : '卡片'
 }
 
 export type CardSourceOrigin = 'local' | 'zotero-readonly'

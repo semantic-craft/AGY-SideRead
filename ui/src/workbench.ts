@@ -2,7 +2,8 @@ import { call, escapeHTML as html } from './api.ts'
 import { swatches } from './highlights.ts'
 import { icon } from './icons.ts'
 import { anchorChipLabel, findParallelAnchorGroup } from './pin-layer.ts'
-import { bookTitle, cardToUpsertInput, colors, flattenTOC, isColor, toAnchorInput } from './state.ts'
+import { TEST_IDS } from './selectors.ts'
+import { bookTitle, cardToUpsertInput, colors, flattenTOC, isColor, safeColor, safeRoleLabel, toAnchorInput } from './state.ts'
 import type {
   Book, CardAnchor, CardGroup, CardRole, Color, Jump, ReadingCard, TOCNode, UpsertCardInput,
 } from './state.ts'
@@ -267,7 +268,7 @@ export function formatWorkbenchOutlineMarkdown(
   const appendCardLines = (card: ReadingCard) => {
     const origin = card.sourceOrigin === 'zotero-readonly' ? ' · Zotero' : ''
     const heading = card.title?.trim() ? ` ${card.title.trim()}` : ''
-    lines.push('', `- **[${exportRoleLabels[card.role]}${origin}]**${heading}`)
+    lines.push('', `- **[${safeRoleLabel(card.role, exportRoleLabels)}${origin}]**${heading}`)
     for (const anchor of card.anchors) {
       const ch = chapterTitles.get(anchor.chapterHref) ?? anchor.chapterHref
       const locParts = [anchor.pageLabel ? `p.${anchor.pageLabel}` : ch]
@@ -369,6 +370,7 @@ export function mountWorkbench(
   const pendingCardDrafts = new Map<string, { timer: number; flushNow: () => Promise<void> }>()
   const pendingGroupDrafts = new Map<string, { timer: number; flushNow: () => void }>()
 
+  host.dataset.testid = TEST_IDS.workbenchPane
   host.innerHTML = `<header class="wb-head">
       <div class="wb-head-top">
         <div class="wb-title-row">
@@ -377,7 +379,7 @@ export function mountWorkbench(
           <span class="wb-count-badge" data-wb-count>0</span>
         </div>
         <div class="wb-head-actions">
-          <button type="button" class="tb-btn" data-wb-new-group title="新建卡片组（标题可留空）">${icon('folder', 12)}+新建组</button>
+          <button type="button" class="tb-btn" data-wb-new-group data-testid="${TEST_IDS.workbenchNewGroup}" title="新建卡片组（标题可留空）">${icon('folder', 12)}+新建组</button>
           <button type="button" class="tb-btn is-active" data-wb-new-synthesis title="新建写作综合卡">${icon('plus', 12)}+写作卡</button>
           <button type="button" class="icon-btn find-ctl" data-wb-close title="收起编排台" aria-label="收起编排台">${icon('close', 13)}</button>
         </div>
@@ -402,7 +404,7 @@ export function mountWorkbench(
       <span class="rail-meta" data-wb-summary></span>
       <div class="wb-foot-actions">
         <button type="button" class="tb-btn" data-wb-copy>${icon('copy', 12)}复制提纲</button>
-        ${options.canAttach ? `<button type="button" class="tb-btn is-primary" data-wb-attach>${icon('clip', 12)}附提纲到对话</button>` : ''}
+        ${options.canAttach ? `<button type="button" class="tb-btn is-primary" data-wb-attach data-testid="${TEST_IDS.workbenchAttachOutline}">${icon('clip', 12)}附提纲到对话</button>` : ''}
       </div>
     </footer>`
 
@@ -528,14 +530,15 @@ export function mountWorkbench(
   function updateCardElement(el: HTMLElement, card: ReadingCard, bucketIndex: number, bucketLocalCount: number) {
     const readOnly = card.sourceOrigin === 'zotero-readonly'
     const isPinned = options.isCardPinned(card.id)
-    el.dataset.color = card.color
+    const color = safeColor(card.color)
+    el.dataset.color = color
     el.classList.toggle('is-readonly', readOnly)
     el.classList.toggle('is-pinned', isPinned)
-    el.style.setProperty('--wb-accent', `var(--sr-dot-${card.color})`)
+    el.style.setProperty('--wb-accent', `var(--sr-dot-${color})`)
 
     const badgeEl = el.querySelector<HTMLElement>('[data-wb-card-badges]')!
-    badgeEl.innerHTML = `<span class="pin-color-dot" style="background:var(--sr-dot-${card.color})"></span>
-      <span class="wb-role-tag">${html(cardRoleBadgeLabels[card.role])}</span>
+    badgeEl.innerHTML = `<span class="pin-color-dot" style="background:var(--sr-dot-${color})"></span>
+      <span class="wb-role-tag">${html(safeRoleLabel(card.role, cardRoleBadgeLabels))}</span>
       ${readOnly ? '<span class="tag is-mono">Zotero</span>' : ''}`
 
     const pinBtn = el.querySelector<HTMLButtonElement>('[data-wb-pin]')!
@@ -627,7 +630,7 @@ export function mountWorkbench(
         bodyInput.value = card.bodyMarkdown ?? ''
       }
       const swatchWrap = el.querySelector<HTMLElement>('[data-wb-card-swatches]')
-      if (swatchWrap) swatchWrap.innerHTML = swatches(card.color)
+      if (swatchWrap) swatchWrap.innerHTML = swatches(color)
     }
   }
 
@@ -874,8 +877,9 @@ export function mountWorkbench(
     totalGroups: number,
     cardsInGroup: readonly ReadingCard[],
   ) {
-    sec.dataset.color = group.color
-    sec.style.setProperty('--wb-group-accent', `var(--sr-dot-${group.color})`)
+    const groupColor = safeColor(group.color)
+    sec.dataset.color = groupColor
+    sec.style.setProperty('--wb-group-accent', `var(--sr-dot-${groupColor})`)
     sec.classList.toggle('is-collapsed', group.collapsed)
 
     const toggleBtn = sec.querySelector<HTMLButtonElement>('[data-group-collapse]')!
@@ -891,7 +895,7 @@ export function mountWorkbench(
 
     const swatchesEl = sec.querySelector<HTMLElement>('[data-group-swatches]')!
     swatchesEl.innerHTML = colors.map(c =>
-      `<button type="button" class="wb-group-dot${c === group.color ? ' is-selected' : ''}" data-group-color="${c}" aria-label="组颜色 ${c}" aria-pressed="${c === group.color}" style="background:var(--sr-dot-${c})"></button>`,
+      `<button type="button" class="wb-group-dot${c === groupColor ? ' is-selected' : ''}" data-group-color="${c}" aria-label="组颜色 ${c}" aria-pressed="${c === groupColor}" style="background:var(--sr-dot-${c})"></button>`,
     ).join('')
 
     const upBtn = sec.querySelector<HTMLButtonElement>('[data-group-move="-1"]')!

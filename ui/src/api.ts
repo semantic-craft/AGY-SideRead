@@ -3,7 +3,7 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { escapeHTML, state, ToolQueue } from './state.ts'
 import type {
   Appearance, Book, BookInput, BookListInput, BookOpening, Bootstrap, Chapter, ContextInput,
-  HighlightInput, ListCardsInput, OpenTarget, Prefs, Progress, ReadingCard, SavedHighlight,
+  ListCardsInput, OpenTarget, Prefs, Progress, ReadingCard, SavedHighlight,
   SaveReaderStateInput, SearchResult, SearchScope, UpsertCardInput,
 } from './state.ts'
 
@@ -16,8 +16,6 @@ type Tools = {
   get_asset: [{ docId: string; assetHref: string }, { dataUri: string; mimeType: string }]
   save_progress: [Progress, { ok: boolean }]
   save_prefs: [Prefs, { ok: boolean }]
-  upsert_highlight: [HighlightInput, { highlight: SavedHighlight }]
-  delete_highlight: [{ id: string }, { ok: boolean }]
   list_highlights: [{ docId: string; chapterHref?: string; limit?: number; offset?: number }, { highlights: SavedHighlight[]; hasMore?: boolean }]
   upsert_card: [UpsertCardInput, { card: ReadingCard }]
   delete_card: [{ id: string }, { ok: boolean }]

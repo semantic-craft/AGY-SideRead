@@ -9,6 +9,7 @@ import type { IconName } from './icons.ts'
 import { effectivePDFMode, mountPDFPageStage } from './pdf-view.ts'
 import type { PDFZoom } from './pdf-view.ts'
 import { mountPinLayer } from './pin-layer.ts'
+import { TEST_IDS } from './selectors.ts'
 import {
   blocksBetween, bookTitle, cardToUpsertInput, computeVisibleBlocks, defaultPinGeometry, defaultReaderState,
   dogEarSlots, flattenTOC, foldsBetweenAnchors, getDogEar, isRestoringSavedProgress, mergeChapterCards,
@@ -22,8 +23,8 @@ import { mountWorkbench, orderCardGroups } from './workbench.ts'
 
 const ratio = (value: number) => Math.max(0, Math.min(1, value))
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value))
-const navButton = (action: string, label: string, glyph: IconName) =>
-  `<button type="button" class="icon-btn" data-${action} title="${label}" aria-label="${label}">${icon(glyph, 15)}</button>`
+const navButton = (action: string, label: string, glyph: IconName, testId?: string) =>
+  `<button type="button" class="icon-btn" data-${action}${testId ? ` data-testid="${testId}"` : ''} title="${label}" aria-label="${label}">${icon(glyph, 15)}</button>`
 
 export function copyFallback(text: string) {
   const field = document.createElement('textarea')
@@ -138,12 +139,13 @@ export function mountReader(
   let workbenchTrayHeightPx: number | undefined
 
   view.onclick = null
+  view.dataset.testid = TEST_IDS.readerRoot
   view.innerHTML = `<header class="top-rail"><div class="rail-left">
-      ${navButton('back', '返回书架', 'back')}<span class="rail-title" title="${html(title)}">${html(title)}</span>
+      ${navButton('back', '返回书架', 'back', TEST_IDS.readerBack)}<span class="rail-title" title="${html(title)}">${html(title)}</span>
     </div><div class="rail-right">
-      ${navButton('toc', '目录', 'list')}${navButton('search', '全书搜索', 'search')}${navButton('typo', '排版设置', 'type')}
+      ${navButton('toc', '目录', 'list', TEST_IDS.readerTocBtn)}${navButton('search', '全书搜索', 'search', TEST_IDS.readerSearchBtn)}${navButton('typo', '排版设置', 'type', TEST_IDS.readerTypoBtn)}
       ${book.kind === 'markdown' ? navButton('refresh', '刷新本地 Markdown', 'refresh') : ''}
-      ${canAttach() ? `<button type="button" class="icon-btn is-subtle" data-attach-chapter>${icon('clip', 13)}附本章</button>` : ''}
+      ${canAttach() ? `<button type="button" class="icon-btn is-subtle" data-attach-chapter data-testid="${TEST_IDS.readerAttachBtn}">${icon('clip', 13)}附本章</button>` : ''}
     </div></header>
     <div class="reading-bar" role="toolbar" aria-label="主动阅读控制栏"></div>
     <div class="reader-workspace">
@@ -158,23 +160,23 @@ export function mountReader(
           <button type="button" class="icon-btn find-ctl" data-find-close title="关闭页内查找 (Esc)" aria-label="关闭页内查找">${icon('close', 13)}</button>
         </div>
         <div class="typo-dock" hidden></div>
-        <main class="pane-body reader-scroll"><article class="prose"></article></main>
+        <main class="pane-body reader-scroll"><article class="prose" data-testid="${TEST_IDS.readerProse}"></article></main>
         <div class="preview-dock"></div>
         <div class="context-bar" hidden><div class="context-bar-label">${icon('clip', 13)}<span></span></div>
           <button type="button" class="context-bar-clear">清除</button></div>
         <div class="progress-track"><div class="progress-fill"></div></div>
         <footer class="bottom-rail">
-          <button type="button" class="nav-btn" data-prev>${icon('left', 13)}${book.kind === 'pdf' ? '上一页' : '上一章'}</button>
+          <button type="button" class="nav-btn" data-prev data-testid="${TEST_IDS.readerPrevBtn}">${icon('left', 13)}${book.kind === 'pdf' ? '上一页' : '上一章'}</button>
           <div class="rail-center">
             <button type="button" class="nav-btn is-jump-back" data-jump-back hidden>${icon('back', 12)}返回原处</button>
             <div class="dog-ear-bar" role="group" aria-label="折角书签"></div>
             <span class="rail-meta" data-progress></span>
           </div>
-          <button type="button" class="nav-btn" data-next>${book.kind === 'pdf' ? '下一页' : '下一章'}${icon('right', 13)}</button>
+          <button type="button" class="nav-btn" data-next data-testid="${TEST_IDS.readerNextBtn}">${book.kind === 'pdf' ? '下一页' : '下一章'}${icon('right', 13)}</button>
         </footer>
       </div>
       <div class="workbench-splitter" role="separator" aria-label="调整编排台尺寸" tabindex="0" hidden></div>
-      <aside class="workbench-pane" aria-label="卡片编排台" hidden></aside>
+      <aside class="workbench-pane" data-testid="${TEST_IDS.workbenchPane}" aria-label="卡片编排台" hidden></aside>
     </div>`
 
   const readingBar = view.querySelector<HTMLElement>('.reading-bar')!
@@ -510,7 +512,7 @@ export function mountReader(
     const wbOpen = isWorkbenchOpen()
 
     const pdfModeSegment = pdfHasLayout
-      ? `<div class="seg-group pdf-mode-group" role="group" aria-label="PDF 视图模式">
+      ? `<div class="seg-group pdf-mode-group" data-testid="${TEST_IDS.readerPdfMode}" role="group" aria-label="PDF 视图模式">
            <button type="button" class="seg-btn${pageMode ? ' is-active' : ''}" data-pdf-mode="page" aria-pressed="${pageMode}">原版页</button>
            <button type="button" class="seg-btn${!pageMode ? ' is-active' : ''}" data-pdf-mode="flow" aria-pressed="${!pageMode}">流式重排</button>
          </div>`
@@ -530,8 +532,8 @@ export function mountReader(
         ${modeTools}
       </div>
       <div class="reading-bar-right">
-        <button type="button" class="icon-btn is-subtle" data-new-synthesis title="新建顶层写作综合卡">${icon('plus', 12)}写作卡</button>
-        <button type="button" class="icon-btn${wbOpen ? ' is-active' : ''}" data-workbench-toggle aria-expanded="${wbOpen}" title="展开或收起卡片编排台">${icon('layout', 13)}<span>编排台 (${cardsCount})</span></button>
+        <button type="button" class="icon-btn is-subtle" data-new-synthesis data-testid="${TEST_IDS.readerNewSynthesis}" title="新建顶层写作综合卡">${icon('plus', 12)}写作卡</button>
+        <button type="button" class="icon-btn${wbOpen ? ' is-active' : ''}" data-workbench-toggle data-testid="${TEST_IDS.readerWorkbenchToggle}" aria-expanded="${wbOpen}" title="展开或收起卡片编排台">${icon('layout', 13)}<span>编排台 (${cardsCount})</span></button>
         <button type="button" class="icon-btn${findOpen ? ' is-active' : ''}" data-find-toggle aria-pressed="${findOpen}" title="页内查找 (Cmd/Ctrl+F)" aria-label="页内查找">${icon('search', 13)}</button>
       </div>`
   }

@@ -1,5 +1,6 @@
 import { call, canMessage, escapeHTML as html, reportError, sendQuestion } from './api.ts'
 import { icon } from './icons.ts'
+import { TEST_IDS } from './selectors.ts'
 import { bookTitle, buildDiscoverPrompt, buildExternalImportPrompt, isShelfFilter, percent, state } from './state.ts'
 import type { Book, BookInput, Bootstrap, Collection, RecommendationItem, ShelfFilter } from './state.ts'
 
@@ -126,22 +127,23 @@ export function mountShelf(
   let listAbort: AbortController | undefined
   let timer: number
 
+  view.dataset.testid = TEST_IDS.shelfRoot
   view.innerHTML = `
     <header class="top-rail"><div class="rail-left">${icon('book', 16)}
       <span class="rail-title shelf-title">SideRead</span><span class="tag is-mono" data-epubs></span>
     </div><div class="rail-right">
       <button type="button" class="icon-btn is-subtle" data-discover${canMessage() ? '' : ' hidden disabled'}>${icon('sparkles', 13)}发现相关文献</button>
-      <button type="button" class="icon-btn is-subtle" data-md-toggle aria-expanded="false">${icon('file', 13)}打开本地文件</button>
+      <button type="button" class="icon-btn is-subtle" data-md-toggle data-testid="${TEST_IDS.shelfLocalToggle}" aria-expanded="false">${icon('file', 13)}打开本地文件</button>
     </div></header>
-    <div class="md-strip" hidden><div class="search-box"><input type="text" placeholder="本地 .pdf、.md 或 .markdown 路径" aria-label="本地文件路径" spellcheck="false"></div>
-      <button type="button" class="icon-btn is-accent" data-md-open>打开</button></div>
+    <div class="md-strip" hidden><div class="search-box"><input type="text" data-testid="${TEST_IDS.shelfLocalInput}" placeholder="本地 .pdf、.md 或 .markdown 路径" aria-label="本地文件路径" spellcheck="false"></div>
+      <button type="button" class="icon-btn is-accent" data-md-open data-testid="${TEST_IDS.shelfLocalOpen}">打开</button></div>
     <div class="shelf-search-wrap">
-      <div class="search-box">${icon('search')}<input data-query type="search" placeholder="搜索书名、作者或本地路径" aria-label="搜索书库"></div>
+      <div class="search-box">${icon('search')}<input data-query data-testid="${TEST_IDS.shelfSearch}" type="search" placeholder="搜索书名、作者或本地路径" aria-label="搜索书库"></div>
       <div class="chip-row"></div>
     </div>
     <main class="pane-body"><div class="shelf-content"><section class="rec-section" data-recommendations hidden></section><section data-resume hidden></section>
       <section><div class="section-head"><span class="section-label">Zotero 书库与本地文献</span><span class="rail-meta" data-total></span></div>
-        <div class="book-list" aria-live="polite"></div><button type="button" class="icon-btn is-subtle load-more" hidden>加载更多</button></section>
+        <div class="book-list" data-testid="${TEST_IDS.shelfBookList}" aria-live="polite"></div><button type="button" class="icon-btn is-subtle load-more" hidden>加载更多</button></section>
     </div></main>
     <footer class="status-foot"><span title="${html(boot.zoteroError ?? '')}">${boot.zoteroAvailable ? '只读快照 · Zotero' : 'Zotero 不可用 · 仍可打开本地 PDF 与 Markdown'}</span></footer>`
 
