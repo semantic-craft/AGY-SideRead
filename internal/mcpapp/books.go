@@ -101,7 +101,7 @@ func checkMarkdownPayload(out OpenBookOutput) error {
 		return err
 	}
 	if len(payload) > maxPayload-(16<<10) {
-		return errors.New("Markdown file rendered output exceeds the 1 MB SideRead response limit")
+		return fmt.Errorf("%w: Markdown file rendered output exceeds the 1 MB SideRead response limit", ErrInvalidInput)
 	}
 	return nil
 }
@@ -130,7 +130,11 @@ func (a *App) lookup(ctx context.Context, id string) (zotero.BookItem, error) {
 	case strings.HasPrefix(id, "md:"), strings.HasPrefix(id, "pdf:"):
 		doc, err := a.store.Document(ctx, id)
 		if err == nil {
-			return itemFromRecent(doc), nil
+			book := itemFromRecent(doc)
+			if err := a.checkBookPolicy(book); err != nil {
+				return zotero.BookItem{}, err
+			}
+			return book, nil
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
 			return zotero.BookItem{}, err
@@ -148,7 +152,7 @@ func (a *App) openSideRead(ctx context.Context, in OpenSideReadInput) (OpenSideR
 	id := in.DocID
 	switch {
 	case in.MarkdownPath != "":
-		doc, err := markdown.Open(in.MarkdownPath)
+		doc, err := a.openMarkdown(in.MarkdownPath)
 		if err != nil {
 			return out, err
 		}
@@ -162,7 +166,7 @@ func (a *App) openSideRead(ctx context.Context, in OpenSideReadInput) (OpenSideR
 			return out, err
 		}
 	case in.PDFPath != "":
-		absPath, err := pdf.ResolvePath(in.PDFPath)
+		absPath, err := a.resolvePDFPath(in.PDFPath)
 		if err != nil {
 			return out, err
 		}
@@ -233,6 +237,9 @@ func (a *App) recentBooks(ctx context.Context, catalog *zotero.Catalog) ([]zoter
 			}
 			b.LastOpenedAt = doc.LastOpenedAt
 		} else {
+			if !a.bookAllowed(b) {
+				continue
+			}
 			if _, err := store.Stamp(b.SourcePath); err != nil {
 				continue
 			}
@@ -407,6 +414,9 @@ func (a *App) attachCovers(ctx context.Context, books []zotero.BookItem) {
 		if (b.Kind != "epub" && b.Kind != "pdf") || budget < 17<<10 || ctx.Err() != nil {
 			continue
 		}
+		if !a.bookAllowed(*b) {
+			continue
+		}
 		stamp, err := store.Stamp(b.SourcePath)
 		if err != nil {
 			continue
@@ -414,7 +424,11 @@ func (a *App) attachCovers(ctx context.Context, books []zotero.BookItem) {
 		uri, found, err := a.store.Cover(ctx, b.DocID, stamp)
 		if err == nil && !found {
 			if b.Kind == "pdf" {
-				uri, err = a.pdfs.Cover(ctx, b.SourcePath)
+				srcPath, pathErr := a.pdfPath(*b)
+				if pathErr != nil {
+					continue
+				}
+				uri, err = a.pdfs.Cover(ctx, srcPath)
 			} else {
 				uri, err = a.epubs.Cover(ctx, b.SourcePath)
 			}
@@ -435,22 +449,28 @@ func (a *App) openBook(ctx context.Context, in OpenBookInput) (OpenBookOutput, e
 	var err error
 	switch {
 	case in.MarkdownPath != "":
-		doc, err = markdown.Open(in.MarkdownPath)
+		doc, err = a.openMarkdown(in.MarkdownPath)
 		if err == nil {
 			out.Book = markdownItem(doc)
 		}
 	case in.PDFPath != "":
 		var absPath string
-		absPath, err = pdf.ResolvePath(in.PDFPath)
+		absPath, err = a.resolvePDFPath(in.PDFPath)
 		if err == nil {
 			out.Book = pdfItem(absPath)
 		}
 	default:
 		out.Book, err = a.lookup(ctx, in.DocID)
 		if err == nil && out.Book.Kind == "markdown" {
-			doc, err = markdown.Open(out.Book.SourcePath)
+			doc, err = a.openMarkdown(out.Book.SourcePath)
 			if err == nil {
 				out.Book.Title = doc.Chapter.Title
+			}
+		} else if err == nil && out.Book.Kind == "pdf" {
+			var absPath string
+			absPath, err = a.pdfPath(out.Book)
+			if err == nil {
+				out.Book.SourcePath = absPath
 			}
 		}
 	}

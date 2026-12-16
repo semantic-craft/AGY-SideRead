@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"strings"
 	"time"
@@ -121,10 +122,10 @@ func trimQuote(q TextQuote) TextQuote {
 
 func sanitizePin(p PinGeometry) (PinGeometry, error) {
 	if math.IsNaN(p.XRatio) || math.IsInf(p.XRatio, 0) || math.IsNaN(p.YRatio) || math.IsInf(p.YRatio, 0) {
-		return p, errors.New("invalid card pin coordinates")
+		return p, fmt.Errorf("%w: invalid card pin coordinates", ErrInvalidInput)
 	}
 	if p.Width < 0 || p.Height < 0 {
-		return p, errors.New("invalid card pin dimensions")
+		return p, fmt.Errorf("%w: invalid card pin dimensions", ErrInvalidInput)
 	}
 	p.XRatio = min(1, max(0, p.XRatio))
 	p.YRatio = min(1, max(0, p.YRatio))
@@ -142,7 +143,7 @@ func validateAnchor(defaultDocID string, a CardAnchor) (CardAnchor, error) {
 		a.DocID = defaultDocID
 	}
 	if a.DocID == "" || a.ChapterHref == "" {
-		return a, errors.New("card anchor requires a document and chapter")
+		return a, fmt.Errorf("%w: card anchor requires a document and chapter", ErrInvalidInput)
 	}
 	if a.ID == "" {
 		a.ID = rand.Text()
@@ -151,36 +152,36 @@ func validateAnchor(defaultDocID string, a CardAnchor) (CardAnchor, error) {
 	switch a.Kind {
 	case "flow":
 		if a.StartBlockID == "" || strings.TrimSpace(a.Quote.Exact) == "" {
-			return a, errors.New("flow card anchor requires a block and quote")
+			return a, fmt.Errorf("%w: flow card anchor requires a block and quote", ErrInvalidInput)
 		}
 		if a.EndBlockID == "" {
 			a.EndBlockID = a.StartBlockID
 		}
 		if a.PageIndex < 0 {
-			return a, errors.New("invalid anchor page index")
+			return a, fmt.Errorf("%w: invalid anchor page index", ErrInvalidInput)
 		}
 		a.Rects = nil
 	case "pdf-rect":
 		if a.PageIndex < 0 || len(a.Rects) == 0 {
-			return a, errors.New("pdf-rect card anchor requires a nonnegative pageIndex and rects")
+			return a, fmt.Errorf("%w: pdf-rect card anchor requires a nonnegative pageIndex and rects", ErrInvalidInput)
 		}
 		cleaned := make([][4]float64, len(a.Rects))
 		for i, r := range a.Rects {
 			for _, v := range r {
 				if math.IsNaN(v) || math.IsInf(v, 0) {
-					return a, errors.New("invalid pdf-rect coordinates")
+					return a, fmt.Errorf("%w: invalid pdf-rect coordinates", ErrInvalidInput)
 				}
 			}
 			x0, y0 := min(1, max(0, r[0])), min(1, max(0, r[1]))
 			x1, y1 := min(1, max(0, r[2])), min(1, max(0, r[3]))
 			if x0 >= x1 || y0 >= y1 {
-				return a, errors.New("pdf-rect coordinates must satisfy 0 <= x0 < x1 <= 1 and 0 <= y0 < y1 <= 1")
+				return a, fmt.Errorf("%w: pdf-rect coordinates must satisfy 0 <= x0 < x1 <= 1 and 0 <= y0 < y1 <= 1", ErrInvalidInput)
 			}
 			cleaned[i] = [4]float64{x0, y0, x1, y1}
 		}
 		a.Rects = cleaned
 	default:
-		return a, errors.New("card anchor kind must be flow or pdf-rect")
+		return a, fmt.Errorf("%w: card anchor kind must be flow or pdf-rect", ErrInvalidInput)
 	}
 	return a, nil
 }
@@ -230,19 +231,19 @@ func (s *Store) UpsertCard(ctx context.Context, c ReadingCard) (ReadingCard, err
 		return ReadingCard{}, errors.New("zotero-readonly annotations cannot be modified")
 	}
 	if c.DocID == "" {
-		return ReadingCard{}, errors.New("card requires docId")
+		return ReadingCard{}, fmt.Errorf("%w: card requires docId", ErrInvalidInput)
 	}
 	switch c.Role {
 	case "highlight", "excerpt":
 		if len(c.Anchors) == 0 {
-			return ReadingCard{}, errors.New("highlight and excerpt cards require at least one anchor")
+			return ReadingCard{}, fmt.Errorf("%w: highlight and excerpt cards require at least one anchor", ErrInvalidInput)
 		}
 	case "synthesis", "footnote-pin":
 	default:
-		return ReadingCard{}, errors.New("invalid card role")
+		return ReadingCard{}, fmt.Errorf("%w: invalid card role", ErrInvalidInput)
 	}
 	if !validColor(c.Color) {
-		return ReadingCard{}, errors.New("invalid card color")
+		return ReadingCard{}, fmt.Errorf("%w: invalid card color", ErrInvalidInput)
 	}
 	pin, err := sanitizePin(c.Pin)
 	if err != nil {
@@ -295,7 +296,7 @@ func (s *Store) UpsertCard(ctx context.Context, c ReadingCard) (ReadingCard, err
 		c.SourceOrigin, string(pinJSON), now, now).Scan(&c.CreatedAt, &c.UpdatedAt)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return ReadingCard{}, errors.New("card ID belongs to another document")
+			return ReadingCard{}, fmt.Errorf("%w: card ID belongs to another document", ErrInvalidInput)
 		}
 		return ReadingCard{}, err
 	}
@@ -522,12 +523,12 @@ func DefaultReaderState(docID string) DocReaderState {
 
 func sanitizeFolds(folds []CollapseRange) ([]CollapseRange, error) {
 	if len(folds) > 500 {
-		return nil, errors.New("too many collapse ranges")
+		return nil, fmt.Errorf("%w: too many collapse ranges", ErrInvalidInput)
 	}
 	out := make([]CollapseRange, len(folds))
 	for i, f := range folds {
 		if f.ChapterHref == "" || f.FromBlockID == "" || f.ToBlockID == "" || f.HiddenBlockCount < 0 {
-			return nil, errors.New("invalid collapse range")
+			return nil, fmt.Errorf("%w: invalid collapse range", ErrInvalidInput)
 		}
 		if f.ID == "" {
 			f.ID = rand.Text()
@@ -574,7 +575,7 @@ func (s *Store) ReaderState(ctx context.Context, docID string) (DocReaderState, 
 
 func (s *Store) SaveReaderState(ctx context.Context, st DocReaderState) error {
 	if st.DocID == "" || st.UpdatedAt < 0 {
-		return errors.New("invalid document reader state")
+		return fmt.Errorf("%w: invalid document reader state", ErrInvalidInput)
 	}
 	if st.PDFMode == "" {
 		st.PDFMode = "page"
@@ -582,22 +583,22 @@ func (s *Store) SaveReaderState(ctx context.Context, st DocReaderState) error {
 	switch st.PDFMode {
 	case "page", "reflow", "flow", "split":
 	default:
-		return errors.New("invalid pdfMode")
+		return fmt.Errorf("%w: invalid pdfMode", ErrInvalidInput)
 	}
 	if st.ContextWindow < 0 || st.ContextWindow > 20 {
-		return errors.New("invalid contextWindow")
+		return fmt.Errorf("%w: invalid contextWindow", ErrInvalidInput)
 	}
 	folds, err := sanitizeFolds(st.Folds)
 	if err != nil {
 		return err
 	}
 	if len(st.DogEars) > 32 {
-		return errors.New("too many dog-ear slots")
+		return fmt.Errorf("%w: too many dog-ear slots", ErrInvalidInput)
 	}
 	dogEars := make([]DogEarSlot, len(st.DogEars))
 	for i, d := range st.DogEars {
 		if d.Slot < 0 || d.Slot > 32 || d.ChapterHref == "" || math.IsNaN(d.OffsetRatio) || math.IsInf(d.OffsetRatio, 0) {
-			return errors.New("invalid dog-ear slot")
+			return fmt.Errorf("%w: invalid dog-ear slot", ErrInvalidInput)
 		}
 		d.OffsetRatio = min(1, max(0, d.OffsetRatio))
 		if len(d.Folds) > 0 {
@@ -610,7 +611,7 @@ func (s *Store) SaveReaderState(ctx context.Context, st DocReaderState) error {
 		dogEars[i] = d
 	}
 	if len(st.Groups) > 200 {
-		return errors.New("too many card groups")
+		return fmt.Errorf("%w: too many card groups", ErrInvalidInput)
 	}
 	groups := make([]CardGroup, len(st.Groups))
 	for i, g := range st.Groups {
@@ -622,7 +623,7 @@ func (s *Store) SaveReaderState(ctx context.Context, st DocReaderState) error {
 			g.Color = "amber"
 		}
 		if !validColor(g.Color) {
-			return errors.New("invalid card group color")
+			return fmt.Errorf("%w: invalid card group color", ErrInvalidInput)
 		}
 		groups[i] = g
 	}

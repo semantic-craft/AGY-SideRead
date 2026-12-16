@@ -29,36 +29,118 @@ const (
 //go:embed assets/pane.html
 var embeddedPane string
 
+type Options struct {
+	ZoteroDir    string
+	DataDir      string
+	HTMLPath     string
+	AllowedRoots []string
+	ReadOnly     bool
+}
+
+type ModelToolSummary struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	ReadOnly    bool   `json:"readOnly"`
+	Destructive bool   `json:"destructive"`
+	Idempotent  bool   `json:"idempotent"`
+}
+
+func ModelVisibleTools() []ModelToolSummary {
+	return []ModelToolSummary{
+		{
+			Name:        "open_sideread",
+			Description: "Open the SideRead shelf or resume a Zotero EPUB/PDF or local PDF/Markdown document.",
+			ReadOnly:    false,
+			Destructive: false,
+			Idempotent:  true,
+		},
+		{
+			Name:        "sideread_list_library",
+			Description: "Find Zotero EPUBs/PDFs and recently opened local PDF or Markdown documents.",
+			ReadOnly:    true,
+			Destructive: false,
+			Idempotent:  true,
+		},
+		{
+			Name:        "sideread_get_reading_context",
+			Description: "Read the active book, reading position, chapter excerpt and optional highlights.",
+			ReadOnly:    true,
+			Destructive: false,
+			Idempotent:  true,
+		},
+		{
+			Name:        "sideread_set_recommendations",
+			Description: "Pin project-relevant Zotero and external reading recommendations onto the SideRead shelf, or clear them.",
+			ReadOnly:    false,
+			Destructive: false,
+			Idempotent:  true,
+		},
+		{
+			Name:        "sideread_query",
+			Description: "Query SideRead documents: compact snapshot, TOC, plain-text chapter blocks, full-text search, filtered cards, or fenced Markdown outline.",
+			ReadOnly:    true,
+			Destructive: false,
+			Idempotent:  true,
+		},
+		{
+			Name:        "sideread_act",
+			Description: "Mutate SideRead state: upsert_card, two-step confirmToken delete_card, save_progress, or targeted update_reader_state patch.",
+			ReadOnly:    false,
+			Destructive: true,
+			Idempotent:  false,
+		},
+	}
+}
+
 type App struct {
-	server  *mcp.Server
-	store   *store.Store
-	library *zotero.Library
-	epubs   *epub.Cache
-	pdfs    *pdf.Cache
-	confirm *confirmStore
-	indexMu sync.Mutex
-	stateMu sync.Mutex
+	server       *mcp.Server
+	store        *store.Store
+	library      *zotero.Library
+	epubs        *epub.Cache
+	pdfs         *pdf.Cache
+	confirm      *confirmStore
+	allowedRoots []string
+	indexMu      sync.Mutex
+	stateMu      sync.Mutex
 }
 
 func New(zoteroDir, dataDir, htmlPath string) (*App, error) {
-	db, err := store.Open(dataDir)
+	return NewWithOptions(Options{
+		ZoteroDir: zoteroDir,
+		DataDir:   dataDir,
+		HTMLPath:  htmlPath,
+	})
+}
+
+func NewWithOptions(opts Options) (*App, error) {
+	var db *store.Store
+	var err error
+	if opts.ReadOnly {
+		db, err = store.OpenReadOnly(opts.DataDir)
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, store.ErrNotInitialized) {
+			db, err = store.Open(opts.DataDir)
+		}
+	} else {
+		db, err = store.Open(opts.DataDir)
+	}
 	if err != nil {
 		return nil, err
 	}
 	a := &App{
 		server:  mcp.NewServer(&mcp.Implementation{Name: "agy-sideread", Version: "0.1.0"}, nil),
 		store:   db,
-		library: zotero.New(zoteroDir, dataDir),
+		library: zotero.New(opts.ZoteroDir, opts.DataDir),
 		epubs:   epub.NewCache(4),
 		pdfs:    pdf.NewCache(4),
-		confirm: newConfirmStore(),
+		confirm: newPersistentConfirmStore(opts.DataDir),
 	}
+	a.SetAllowedRoots(opts.AllowedRoots)
 	meta := mcp.Meta{"ui": map[string]any{"prefersBorder": false}}
 	a.server.AddResource(&mcp.Resource{URI: PaneURI, Name: "SideRead", MIMEType: paneMIME, Meta: meta},
 		func(_ context.Context, _ *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
 			page := embeddedPane
-			if htmlPath != "" {
-				data, err := os.ReadFile(htmlPath)
+			if opts.HTMLPath != "" {
+				data, err := os.ReadFile(opts.HTMLPath)
 				if err != nil {
 					return nil, fmt.Errorf("read pane HTML override: %w", err)
 				}
@@ -68,6 +150,10 @@ func New(zoteroDir, dataDir, htmlPath string) (*App, error) {
 		})
 	a.registerTools()
 	return a, nil
+}
+
+func (a *App) Connect(ctx context.Context, transport mcp.Transport) (*mcp.ServerSession, error) {
+	return a.server.Connect(ctx, transport, nil)
 }
 
 func (a *App) Run(ctx context.Context) error {

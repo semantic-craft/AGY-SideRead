@@ -272,22 +272,42 @@ func TestPDFAllowedRootsSymlinkEscape(t *testing.T) {
 		}
 	}
 
-	wantCanonical, err := filepath.EvalSymlinks(insidePDF)
-	if err != nil {
-		t.Fatal(err)
+	t.Setenv("HOME", base)
+	for _, tc := range []struct {
+		in   string
+		want string
+	}{
+		{insidePDF, insidePDF},
+		{filepath.Join(sub, "..", "paper.pdf"), insidePDF},
+		{inRootLink, inRootLink},
+		{"~/allowed/sub/../paper.pdf", insidePDF},
+	} {
+		got, err := ResolvePathWithRoots(tc.in, []string{"~/allowed"})
+		if err != nil || got != tc.want {
+			t.Fatalf("ResolvePathWithRoots(%q) = (%q, %v), want (%q, nil)", tc.in, got, err, tc.want)
+		}
+		gotUnrestricted, err := ResolvePathWithRoots(tc.in, nil)
+		if err != nil || DocID(got) != DocID(gotUnrestricted) {
+			t.Fatalf("DocID mismatch for %q: withRoots=%q withoutRoots=%q err=%v", tc.in, DocID(got), DocID(gotUnrestricted), err)
+		}
 	}
 
-	t.Setenv("HOME", base)
-	for _, okPath := range []string{
-		insidePDF,
-		filepath.Join(sub, "..", "paper.pdf"),
-		inRootLink,
-		"~/allowed/sub/../paper.pdf",
-	} {
-		got, err := ResolvePathWithRoots(okPath, []string{"~/allowed"})
-		if err != nil || got != wantCanonical {
-			t.Fatalf("ResolvePathWithRoots(%q) = (%q, %v), want (%q, nil)", okPath, got, err, wantCanonical)
-		}
+	symlinkDir := filepath.Join(base, "allowed-link")
+	if err := os.Symlink(allowed, symlinkDir); err != nil {
+		t.Fatal(err)
+	}
+	viaLink := filepath.Join(symlinkDir, "paper.pdf")
+	gotWithRoots, err := ResolvePathWithRoots(viaLink, []string{allowed})
+	if err != nil {
+		t.Fatalf("ResolvePathWithRoots(viaLink) failed: %v", err)
+	}
+	gotWithoutRoots, err := ResolvePathWithRoots(viaLink, nil)
+	if err != nil {
+		t.Fatalf("ResolvePathWithRoots(viaLink, nil) failed: %v", err)
+	}
+	if gotWithRoots != gotWithoutRoots || DocID(gotWithRoots) != DocID(gotWithoutRoots) {
+		t.Fatalf("symlinked dir DocID mismatch: with=(%q, %q) without=(%q, %q)",
+			gotWithRoots, DocID(gotWithRoots), gotWithoutRoots, DocID(gotWithoutRoots))
 	}
 
 	if got, err := ResolvePathWithRoots(outsidePDF, nil); err != nil || got != outsidePDF {

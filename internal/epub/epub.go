@@ -30,6 +30,8 @@ import (
 
 const maxChapterBytes = 8 << 20
 
+var ErrNotFound = errors.New("not found")
+
 type SpineItem struct {
 	Href, Title string
 }
@@ -250,7 +252,7 @@ func (c *Cache) chapter(ctx context.Context, filename, docID, href string, index
 		}
 	}
 	if i < 0 || i >= len(p.links) {
-		return ChapterContent{}, nil, errors.New("chapter is outside the EPUB spine")
+		return ChapterContent{}, nil, fmt.Errorf("%w: chapter is outside the EPUB spine", ErrNotFound)
 	}
 	spec := p.info.Spine[i]
 	data, err := p.read(ctx, p.links[i], maxChapterBytes)

@@ -93,7 +93,11 @@ cd AGY-SideRead
   ```bash
   AGY_PLUGIN_DIR=/path/to/plugins/agy-sideread ./scripts/install
   ```
-- 卸载插件并保留 `~/.gemini/antigravity/plugin_data/agy-sideread` 中的阅读进度、折叠状态与卡片数据：
+- 按需将 CLI 软链到 `~/.local/bin/agy-sideread`（可通过 `AGY_CLI_BIN_DIR` 自定义目录）：
+  ```bash
+  ./scripts/install --link-cli
+  ```
+- 卸载插件并保留 `~/.gemini/antigravity/plugin_data/agy-sideread` 中的阅读进度、折叠状态与卡片数据（若 CLI 软链指向该插件二进制也会一并清理）：
   ```bash
   ./scripts/install --uninstall
   ```
@@ -117,8 +121,8 @@ flowchart LR
   Store["${PLUGIN_DATA}/sideread.sqlite (进度 / 多锚点卡片 / 阅读态 / FTS5)"]
 
   Host <-->|"MCP App 桥接"| UI
-  UI <-->|"app-only 工具 (16)"| MCP
-  Host <-->|"模型可见工具 (3)"| MCP
+  UI <-->|"app-only 工具 (15)"| MCP
+  Host <-->|"模型可见工具 (6)"| MCP
   MCP -->|"原子拷贝与只读查询"| Zotero
   MCP -->|"版面解析与区域裁剪"| PDF
   MCP <--> Store
@@ -128,13 +132,13 @@ flowchart LR
 
 | 模块 | 路径 | 职责 |
 | :--- | :--- | :--- |
-| CLI 与启动入口 | [`cmd/agy-sideread`](./cmd/agy-sideread) | 参数与环境变量解析、stdio MCP 生命周期管理、信号退出清理。 |
+| CLI 与启动入口 | [`cmd/agy-sideread`](./cmd/agy-sideread) | 参数与环境变量解析、结构化 `--json` CLI 子命令、stdio MCP 生命周期与信号退出清理。 |
 | Zotero 读取器 | [`internal/zotero`](./internal/zotero) | 私有 WAL 快照复制、EPUB 与 PDF 附件索引、集合树、`itemAnnotations` 只读读取。 |
 | EPUB 管线 | [`internal/epub`](./internal/epub) | LRU 书籍缓存、HTML 与 XSS 清洗、确定性 `data-block-id` 注入、脚注识别与配图压缩。 |
 | PDF 管线 | [`internal/pdf`](./internal/pdf) | 纯 Go WASM PDFium 实例池、流式重排段落合并、双视图坐标归一化、原版页与裁剪渲染。 |
 | Markdown 管线 | [`internal/markdown`](./internal/markdown) | Frontmatter 与 GFM 渲染、统一章节与目录树模型、`~/` 路径展开。 |
 | 持久化与检索 | [`internal/store`](./internal/store) | 纯 Go `modernc.org/sqlite` WAL 数据库，存储进度、多锚点卡片、折叠与书签状态、封面与 FTS5 索引。 |
-| MCP 服务层 | [`internal/mcpapp`](./internal/mcpapp) | Go MCP SDK 服务端、内嵌 `pane.html`、3 个模型可见工具与 16 个 app-only 工具。 |
+| MCP 服务层 | [`internal/mcpapp`](./internal/mcpapp) | Go MCP SDK 服务端、内嵌 `pane.html`、6 个模型可见工具、15 个 app-only 工具、`--allowed-roots` 路径策略与两步 `confirmToken` 门禁。 |
 | 前端界面 | [`ui/`](./ui) | TypeScript 与 Vite 构建的单文件前端，包含阅读器、PDF 双模视图、顶层悬浮卡与响应式编排台。 |
 
 ### 安全与隐私保证
@@ -146,8 +150,10 @@ flowchart LR
 
 ## MCP 工具接口
 
+AGY-SideRead 向模型暴露 **6 个模型可见工具**（控制工具列表上下文开销），同时为内嵌侧栏前端提供 **15 个 app-only 工具**。删除本地卡片（`sideread_act(action="delete_card")`）强制走两步确认门禁：首次不带 `confirmToken` 调用时不会修改 SQLite，只返回 `status: "confirmation_required"`、120 秒一次性 `cfm1.*` 令牌及 `impactSummary`；携带该令牌再次调用才执行永久删除。Zotero 只读标注（`zotero-ann:*`）一律拒绝修改与删除。
+
 <details>
-<summary>查看全部 19 个 MCP 工具：3 个模型可见工具与 16 个 app-only 工具</summary>
+<summary>查看全部 21 个 MCP 工具：6 个模型可见工具与 15 个 app-only 工具</summary>
 
 ### 模型可见工具
 
@@ -156,38 +162,79 @@ flowchart LR
 | `open_sideread` | 在侧栏打开 SideRead 书架，或定位到指定 Zotero EPUB/PDF、本地 PDF/Markdown、章节页码或搜索词。 |
 | `sideread_list_library` | 检索 Zotero EPUB 与 PDF 馆藏以及最近打开的本地 PDF 或 Markdown 文档。 |
 | `sideread_get_reading_context` | 读取当前在读书目的元数据、阅读进度、周边正文摘录以及可选标注内容。 |
+| `sideread_set_recommendations` | 在 SideRead 书架顶置项目相关的 Zotero 与外部阅读推荐，或清空推荐。 |
+| `sideread_query` | 深度领域只读查询：支持 `snapshot`（<= 64 KiB 摘要）、`toc`、`chapter` 纯文本块分页、`search`、按条件过滤 `cards` 以及转义围栏的 Markdown `outline`。 |
+| `sideread_act` | 深度领域状态写入：支持 `upsert_card`、两步 `confirmToken` 门禁 `delete_card`、`save_progress` 与定向局部合并 `update_reader_state`。 |
 
 ### App 内部工具 `visibility: ["app"]`
 
 | 工具名 | 作用 |
 | :--- | :--- |
-| `sideread_app_bootstrap` | 加载排版与主题偏好、Zotero 集合树与最近阅读记录。 |
+| `sideread_app_bootstrap` | 加载排版与主题偏好、Zotero 集合树、推荐清单与最近阅读记录。 |
+| `sideread_app_clear_recommendations` | 清空书架上顶置的项目阅读推荐。 |
 | `sideread_app_list_books` | 按关键词、集合以及 EPUB、PDF、Markdown 文档类型分页查询书架并附带缓存封面。 |
 | `sideread_app_open_book` | 打开馆藏条目或本地 PDF/Markdown 路径，返回目录树、进度、阅读器状态、卡片计数与首章内容。 |
 | `sideread_app_get_chapter` | 按 `chapterHref` 或 `spineIndex` 读取章节 HTML、PDF 页面版面块以及页内内联卡片。 |
 | `sideread_app_get_asset` | 按需获取章节配图、`pdf:page:` 整页位图或 `pdf:crop:` 归一化区域裁剪图像 `data:` URI。 |
 | `sideread_app_save_progress` | 持久化当前章节或页码、`blockId`、段内偏移比例与全书百分比。 |
 | `sideread_app_save_prefs` | 持久化主题模式、字体族、字号与行高设置。 |
-| `sideread_app_upsert_highlight` | 新增或更新单锚点文本划线与边注，并与本地卡片表保持双向同步。 |
-| `sideread_app_delete_highlight` | 按 ID 删除本地划线记录。 |
 | `sideread_app_list_highlights` | 按字节预算分页拉取整书或单章划线列表。 |
 | `sideread_app_upsert_card` | 新增或更新主动阅读卡片，保存角色、颜色、多处文本或 PDF 框选锚点、分组排序与悬浮几何状态。 |
-| `sideread_app_delete_card` | 按 ID 删除本地主动阅读卡片，拒绝修改只读 Zotero 原生标注。 | |
+| `sideread_app_delete_card` | 按 ID 删除本地主动阅读卡片，拒绝修改只读 Zotero 原生标注。 |
 | `sideread_app_list_cards` | 分页拉取整书、单章或跨书全局钉住的卡片列表，自动合并 Zotero PDF 只读标注投影。 |
 | `sideread_app_save_reader_state` | 持久化单书 PDF 视图模式、上下文保留窗口、仅看标注开关、段落折叠区间、折角书签与卡片分组。 |
-| `sideread_app_search_book` | 执行全书或单章单页检索，3 字及以上走 FTS5 trigram，1 至 2 字回退转义 `LIKE`。 | |
+| `sideread_app_search_book` | 执行全书或单章单页检索，3 字及以上走 FTS5 trigram，1 至 2 字回退转义 `LIKE`。 |
 | `sideread_app_build_context` | 将选区引文、当前章节或按组排序的卡片提纲格式化为带出处的 Markdown 对话上下文。 |
 
 </details>
+
+## 结构化 CLI（`--json`）
+
+不带子命令直接运行 `agy-sideread` 会启动 MCP stdio 服务。使用 `./scripts/install --link-cli` 安装可按需将 `agy-sideread` 软链到 `~/.local/bin`（可通过 `AGY_CLI_BIN_DIR` 指定目录），方便在终端或脚本中与 MCP 共享同一 WAL 数据库进行结构化读写：
+
+```bash
+agy-sideread schema --json
+agy-sideread library --filter markdown --limit 10 --json
+agy-sideread snapshot --markdown ./notes.md --allowed-roots . --json
+agy-sideread query chapter --doc md:<hash> --block-start 0 --block-limit 20 --json
+agy-sideread act upsert-card --doc md:<hash> --input '{"role":"synthesis","color":"amber","title":"核心论点","bodyMarkdown":"..."}' --json
+
+# 跨进程两步删除门禁：
+# 第一步向 stdout 输出带 confirmToken 的 confirmation_required JSON，退出码为 4
+agy-sideread act delete-card --card-id <id> --json
+# 第二步消耗 120 秒一次性令牌完成删除，退出码为 0
+agy-sideread act delete-card --card-id <id> --confirm-token cfm1.<hex> --json
+```
+
+| 子命令 | 说明 |
+| :--- | :--- |
+| `schema` | 输出机器可读的 CLI 命令、参数、模型可见 MCP 工具与退出码表，不触碰 SQLite 或 Zotero。 |
+| `library` | 检索 Zotero 与最近本地文档（`--query`、`--collection`、`--filter`、`--limit`）。 |
+| `snapshot` | 获取 `<= 64 KiB` 紧凑文档快照（`--doc`、`--markdown` 或 `--pdf`）。 |
+| `query <action>` | 执行 `toc`、`chapter`、`search`、`cards` 或 `outline` 查询（`--doc`、`--chapter`、`--spine`、`--block-start`、`--block-limit`、`--query`、`--scope`、`--role`、`--color`、`--group`、`--pinned`、`--mode`、`--card-ids`、`--quote`、`--note`、`--limit`、`--offset`）。 |
+| `act <action>` | 执行 `upsert-card`、`delete-card`、`save-progress` 或 `update-state`（`--input -\|<json>`、`--doc`、`--card-id`、`--confirm-token`）。 |
+
+### 确定性退出码
+
+| 退出码 | 含义 |
+| :--- | :--- |
+| `0` | 执行成功。 |
+| `2` | 用法错误、未知子命令、非法 JSON 或输入参数不合法。 |
+| `3` | 目标文档、卡片或文件不存在。 |
+| `4` | 策略拒绝（`--allowed-roots` 越界或 `zotero-readonly` 只读标注）或 `delete-card` 需要两步确认（确认 JSON 输出到 `stdout`）。 |
+| `5` | 存储、SQLite、Zotero 或其他意外 I/O 错误。 |
+
+启用 `--json` 时，普通错误会以 `{"error":"...","code":N}` 写入 `stderr` 以保持 `stdout` 干净（`delete-card` 第一步除外，其结构化确认结果输出到 `stdout` 并返回退出码 `4`）。
 
 ## 配置项
 
 | 环境变量 | CLI 参数 | 默认值 | 说明 |
 | :--- | :--- | :--- | :--- |
 | `AGY_SIDEREAD_ZOTERO_DIR` | `--zotero-dir` | `~/Zotero` | 包含 `zotero.sqlite` 的 Zotero 数据目录。 |
-| `AGY_SIDEREAD_ZOTERO_LINKED_DIR` | 无 | 自动读取 Zotero `prefs.js` | Zotero `attachments:` 链接附件根目录。 | |
+| `AGY_SIDEREAD_ZOTERO_LINKED_DIR` | 无 | 自动读取 Zotero `prefs.js` | Zotero `attachments:` 链接附件根目录。 |
 | `AGY_SIDEREAD_DATA_DIR` | `--data-dir` | 系统配置目录下的 `agy-sideread` | 存放 `sideread.sqlite` 与私有快照 `zotero-cache/` 的目录。 |
 | `AGY_SIDEREAD_HTML_PATH` | `--html-path` | 内嵌 `pane.html` | 本地前端联调时的可选 HTML 文件路径覆盖。 |
+| `AGY_SIDEREAD_ALLOWED_ROOTS` | `--allowed-roots` | 不限制 | 可选的系统路径列表分隔符（Unix 为 `:`）目录白名单，对 MCP 与 CLI 打开本地 Markdown/PDF 统一生效。 |
 
 ## 开发与验证
 

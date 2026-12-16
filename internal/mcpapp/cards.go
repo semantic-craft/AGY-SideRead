@@ -168,7 +168,7 @@ func (a *App) upsertCard(ctx context.Context, in UpsertCardInput) (CardOutput, e
 		Anchors:      anchors,
 		Pin:          store.PinGeometry(in.Pin),
 	})
-	return CardOutput{Card: card}, err
+	return CardOutput{Card: card}, mapErr(err)
 }
 
 func (a *App) deleteCard(ctx context.Context, in CardIDInput) (OKOutput, error) {
@@ -257,7 +257,7 @@ func (a *App) saveReaderState(ctx context.Context, in SaveReaderStateInput) (OKO
 		Groups:           convertGroupsInput(in.Groups),
 		UpdatedAt:        in.UpdatedAt,
 	})
-	return OKOutput{OK: err == nil}, err
+	return OKOutput{OK: err == nil}, mapErr(err)
 }
 
 func (a *App) totalCardCount(ctx context.Context, book zotero.BookItem) (int, error) {
@@ -465,8 +465,15 @@ func (a *App) buildCardsContext(ctx context.Context, in BuildContextInput) (Buil
 	if err != nil {
 		return out, err
 	}
+	if err := a.checkBookPolicy(book); err != nil {
+		return out, err
+	}
 	if book.Kind == "markdown" {
-		if doc, _, err := a.chapter(ctx, book, "", nil); err == nil && doc.Title != "" {
+		doc, _, err := a.chapter(ctx, book, "", nil)
+		if errors.Is(err, ErrPolicyDenied) {
+			return out, err
+		}
+		if err == nil && doc.Title != "" {
 			book.Title = doc.Title
 		}
 	}
@@ -502,7 +509,7 @@ func (a *App) buildCardsContext(ctx context.Context, in BuildContextInput) (Buil
 		selected = all
 	}
 	if len(selected) == 0 {
-		return out, errors.New("cards context requires at least one card")
+		return out, fmt.Errorf("%w: cards context requires at least one card", ErrInvalidInput)
 	}
 
 	groupIndex := map[string]store.CardGroup{}

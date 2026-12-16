@@ -34,7 +34,10 @@ const (
 	maxFallbackTOC  = 120
 )
 
-var ErrPathDenied = errors.New("path outside allowed roots")
+var (
+	ErrPathDenied   = errors.New("path outside allowed roots")
+	ErrInvalidInput = errors.New("invalid input")
+)
 
 type PageMeta struct {
 	Index     int     `json:"index"`
@@ -100,10 +103,10 @@ func ResolvePath(raw string) (string, error) {
 	return ResolvePathWithRoots(raw, nil)
 }
 
-func ResolvePathWithRoots(raw string, allowedRoots []string) (string, error) {
+func CheckPathWithRoots(raw string, allowedRoots []string) (string, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		return "", errors.New("expected a .pdf file")
+		return "", fmt.Errorf("%w: expected a .pdf file", ErrInvalidInput)
 	}
 	expanded, err := expandHome(raw)
 	if err != nil {
@@ -116,24 +119,30 @@ func ResolvePathWithRoots(raw string, allowedRoots []string) (string, error) {
 	abs = filepath.Clean(abs)
 	if len(allowedRoots) > 0 {
 		canonicalRoots := resolveCanonicalRoots(allowedRoots)
-		canonical, err := resolveWithinRoots(abs, canonicalRoots)
-		if err != nil {
+		if _, err := resolveWithinRoots(abs, canonicalRoots); err != nil {
 			return "", err
 		}
-		abs = canonical
+	}
+	return abs, nil
+}
+
+func ResolvePathWithRoots(raw string, allowedRoots []string) (string, error) {
+	abs, err := CheckPathWithRoots(raw, allowedRoots)
+	if err != nil {
+		return "", err
 	}
 	if !strings.EqualFold(filepath.Ext(abs), ".pdf") {
-		return "", errors.New("expected a .pdf file")
+		return "", fmt.Errorf("%w: expected a .pdf file", ErrInvalidInput)
 	}
 	stamp, err := store.Stamp(abs)
 	if err != nil {
 		return "", err
 	}
 	if stamp.Size <= 0 {
-		return "", errors.New("PDF file is empty")
+		return "", fmt.Errorf("%w: PDF file is empty", ErrInvalidInput)
 	}
 	if stamp.Size > MaxPDFBytes {
-		return "", errors.New("PDF file exceeds 128 MB reading limit")
+		return "", fmt.Errorf("%w: PDF file exceeds 128 MB reading limit", ErrInvalidInput)
 	}
 	return abs, nil
 }
@@ -510,12 +519,12 @@ func resolvePageIndex(pageCount int, href string, index *int) (int, error) {
 	if strings.TrimSpace(href) != "" {
 		parsed, ok := ParsePageHref(href)
 		if !ok {
-			return 0, fmt.Errorf("invalid PDF page href %q", href)
+			return 0, fmt.Errorf("%w: invalid PDF page href %q", ErrInvalidInput, href)
 		}
 		pageIdx = parsed
 	}
 	if pageIdx < 0 || pageIdx >= pageCount {
-		return 0, errors.New("page is outside the PDF document")
+		return 0, fmt.Errorf("%w: page is outside the PDF document", ErrInvalidInput)
 	}
 	return pageIdx, nil
 }
@@ -563,7 +572,7 @@ func (c *Cache) IndexPage(ctx context.Context, filename string, pageIdx int) (st
 		return store.IndexedChapter{}, err
 	}
 	if pageIdx < 0 || pageIdx >= d.info.PageCount {
-		return store.IndexedChapter{}, errors.New("page is outside the PDF document")
+		return store.IndexedChapter{}, fmt.Errorf("%w: page is outside the PDF document", ErrInvalidInput)
 	}
 	meta := d.info.Pages[pageIdx]
 	_, _, blocks, err := extractPageContent(inst, d.ref, meta)
