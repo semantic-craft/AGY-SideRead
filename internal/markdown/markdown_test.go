@@ -214,4 +214,22 @@ func TestMarkdownAllowedRootsAndImageEscape(t *testing.T) {
 	if _, err := Open(outsideDoc); err != nil {
 		t.Fatalf("Open(outsideDoc) failed: %v", err)
 	}
+
+	symlinkDir := filepath.Join(base, "allowed-link")
+	if err := os.Symlink(allowed, symlinkDir); err != nil {
+		t.Fatal(err)
+	}
+	viaLink := filepath.Join(symlinkDir, "sub", "note.md")
+	docNoRoots, err := OpenWithRoots(viaLink, nil)
+	if err != nil {
+		t.Fatalf("OpenWithRoots(viaLink, nil) failed: %v", err)
+	}
+	docWithRoots, err := OpenWithRoots(viaLink, []string{allowed})
+	if err != nil {
+		t.Fatalf("OpenWithRoots(viaLink, allowed) failed: %v", err)
+	}
+	if docWithRoots.Path != docNoRoots.Path || docWithRoots.Chapter.DocID != docNoRoots.Chapter.DocID {
+		t.Fatalf("docId mismatch across allowedRoots on symlinked path: with=(%q, %q) without=(%q, %q)",
+			docWithRoots.Path, docWithRoots.Chapter.DocID, docNoRoots.Path, docNoRoots.Chapter.DocID)
+	}
 }

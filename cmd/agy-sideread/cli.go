@@ -108,7 +108,7 @@ func parseInterspersed(fs *flag.FlagSet, args []string) ([]string, error) {
 			break
 		}
 		consumed := len(remaining) - len(rest)
-		if consumed > 0 && remaining[consumed-1] == "--" {
+		if endedWithTerminator(fs, remaining[:consumed]) {
 			positionals = append(positionals, rest...)
 			break
 		}
@@ -116,6 +116,37 @@ func parseInterspersed(fs *flag.FlagSet, args []string) ([]string, error) {
 		remaining = rest[1:]
 	}
 	return positionals, nil
+}
+
+func endedWithTerminator(fs *flag.FlagSet, parsed []string) bool {
+	type boolFlag interface {
+		IsBoolFlag() bool
+	}
+	for i := 0; i < len(parsed); i++ {
+		arg := parsed[i]
+		if arg == "--" {
+			return i == len(parsed)-1
+		}
+		if len(arg) < 2 || arg[0] != '-' {
+			return false
+		}
+		name := strings.TrimPrefix(arg, "--")
+		if name == arg {
+			name = strings.TrimPrefix(arg, "-")
+		}
+		if strings.Contains(name, "=") {
+			continue
+		}
+		f := fs.Lookup(name)
+		if f == nil {
+			continue
+		}
+		if bf, ok := f.Value.(boolFlag); ok && bf.IsBoolFlag() {
+			continue
+		}
+		i++
+	}
+	return false
 }
 
 func runMain(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {

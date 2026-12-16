@@ -505,6 +505,9 @@ func (a *App) queryCards(ctx context.Context, in AgentQueryInput) (AgentQueryOut
 	if err != nil {
 		return AgentQueryOutput{}, err
 	}
+	if err := a.checkBookPolicy(book); err != nil {
+		return AgentQueryOutput{}, err
+	}
 	all, err := a.collectCards(ctx, store.CardsFilter{
 		DocID:       book.DocID,
 		ChapterHref: in.ChapterHref,
@@ -585,18 +588,18 @@ func (a *App) actUpsertCard(ctx context.Context, in AgentActInput) (AgentActOutp
 		return AgentActOutput{}, fmt.Errorf("%w: docId is required for action=upsert_card", ErrInvalidInput)
 	}
 	switch cardIn.Role {
-	case "", "highlight", "excerpt", "synthesis", "footnote-pin":
+	case "highlight", "excerpt", "synthesis", "footnote-pin":
 	default:
 		return AgentActOutput{}, fmt.Errorf("%w: invalid card role %q", ErrInvalidInput, cardIn.Role)
 	}
 	switch cardIn.Color {
-	case "", "amber", "sage", "sky", "rose":
+	case "amber", "sage", "sky", "rose":
 	default:
 		return AgentActOutput{}, fmt.Errorf("%w: invalid card color %q", ErrInvalidInput, cardIn.Color)
 	}
 	out, err := a.upsertCard(ctx, cardIn)
 	if err != nil {
-		return AgentActOutput{}, err
+		return AgentActOutput{}, mapErr(err)
 	}
 	return AgentActOutput{
 		Action: "upsert_card",
@@ -755,7 +758,7 @@ func (a *App) actUpdateReaderState(ctx context.Context, in AgentActInput) (Agent
 		return AgentActOutput{}, fmt.Errorf("%w: reader state exceeds the 64 KiB limit", ErrInvalidInput)
 	}
 	if err := a.store.SaveReaderState(ctx, st); err != nil {
-		return AgentActOutput{}, err
+		return AgentActOutput{}, mapErr(err)
 	}
 	saved, err := a.store.ReaderState(ctx, in.DocID)
 	if err != nil {

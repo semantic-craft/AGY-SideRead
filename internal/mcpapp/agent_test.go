@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"agy-sideread/internal/zotero"
+
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	_ "modernc.org/sqlite"
 )
@@ -704,6 +706,20 @@ func TestConfirmStoreCrossProcessPersistence(t *testing.T) {
 	if err := procB.Consume(lastTok, "delete_card", "md:cap", "c-299"); err != nil {
 		t.Fatalf("newest persisted token failed: %v", err)
 	}
+
+	if err := os.WriteFile(filepath.Join(dataDir, confirmTokensFilename), []byte("{corrupt-json"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := procB.Consume(lastTok, "delete_card", "md:cap", "c-299"); !errors.Is(err, ErrConfirmationRequired) {
+		t.Fatalf("corrupt file Consume err = %v, want ErrConfirmationRequired", err)
+	}
+	healedTok, _, err := procA.Issue("delete_card", "md:heal", "c-heal")
+	if err != nil {
+		t.Fatalf("Issue on corrupt confirm store failed: %v", err)
+	}
+	if err := procB.Consume(healedTok, "delete_card", "md:heal", "c-heal"); err != nil {
+		t.Fatalf("Consume after healing corrupt store failed: %v", err)
+	}
 }
 
 func TestAllowedRootsPolicy(t *testing.T) {
@@ -733,13 +749,34 @@ func TestAllowedRootsPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	openedAllowedMD, err := unrestricted.OpenSideRead(ctx, OpenSideReadInput{MarkdownPath: allowedMD})
+	if err != nil {
+		t.Fatalf("unrestricted allowed markdown open failed: %v", err)
+	}
 	openedDeniedMD, err := unrestricted.OpenSideRead(ctx, OpenSideReadInput{MarkdownPath: deniedMD})
 	if err != nil {
-		t.Fatalf("unrestricted markdown open failed: %v", err)
+		t.Fatalf("unrestricted denied markdown open failed: %v", err)
 	}
 	openedDeniedPDF, err := unrestricted.OpenSideRead(ctx, OpenSideReadInput{PDFPath: deniedPDF})
 	if err != nil {
-		t.Fatalf("unrestricted pdf open failed: %v", err)
+		t.Fatalf("unrestricted denied pdf open failed: %v", err)
+	}
+	if _, err := unrestricted.Act(ctx, AgentActInput{
+		Action: "upsert_card",
+		DocID:  openedDeniedMD.TargetDocID,
+		Card:   &UpsertCardInput{Role: "synthesis", Color: "amber", Title: "Secret MD Card"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := unrestricted.Act(ctx, AgentActInput{
+		Action: "upsert_card",
+		DocID:  openedDeniedPDF.TargetDocID,
+		Card:   &UpsertCardInput{Role: "synthesis", Color: "sky", Title: "Secret PDF Card"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := unrestricted.listBooks(ctx, ListBooksInput{ListLibraryInput: ListLibraryInput{Filter: "pdf"}}); err != nil {
+		t.Fatal(err)
 	}
 	if err := unrestricted.Close(); err != nil {
 		t.Fatal(err)
@@ -752,8 +789,31 @@ func TestAllowedRootsPolicy(t *testing.T) {
 	defer restricted.Close()
 	restricted.SetAllowedRoots([]string{rootAllowed})
 
-	if _, err := restricted.OpenSideRead(ctx, OpenSideReadInput{MarkdownPath: allowedMD}); err != nil {
+	lib, err := restricted.ListLibrary(ctx, ListLibraryInput{})
+	if err != nil || lib.Total != 1 || lib.Items[0].DocID != openedAllowedMD.TargetDocID {
+		t.Fatalf("restricted ListLibrary leaked denied docs: %+v %v", lib, err)
+	}
+	snapDefault, err := restricted.Query(ctx, AgentQueryInput{Action: "snapshot"})
+	if err != nil || snapDefault.Book == nil || snapDefault.Book.DocID != openedAllowedMD.TargetDocID {
+		t.Fatalf("omitted docId snapshot did not fall back to allowed doc: %+v %v", snapDefault, err)
+	}
+	openDefault, err := restricted.OpenSideRead(ctx, OpenSideReadInput{})
+	if err != nil || openDefault.TargetDocID != openedAllowedMD.TargetDocID {
+		t.Fatalf("empty OpenSideRead did not fall back to allowed doc: %+v %v", openDefault, err)
+	}
+
+	deniedBooks := []zotero.BookItem{{DocID: openedDeniedPDF.TargetDocID, Kind: "pdf", SourcePath: deniedPDF}}
+	restricted.attachCovers(ctx, deniedBooks)
+	if deniedBooks[0].CoverDataURI != "" {
+		t.Fatalf("attachCovers served cached cover for denied local PDF")
+	}
+
+	reopenedAllowedMD, err := restricted.OpenSideRead(ctx, OpenSideReadInput{MarkdownPath: allowedMD})
+	if err != nil {
 		t.Fatalf("allowed markdown open failed: %v", err)
+	}
+	if reopenedAllowedMD.TargetDocID != openedAllowedMD.TargetDocID {
+		t.Fatalf("allowed markdown docId changed with allowedRoots: %q vs %q", reopenedAllowedMD.TargetDocID, openedAllowedMD.TargetDocID)
 	}
 	if _, err := restricted.OpenSideRead(ctx, OpenSideReadInput{PDFPath: allowedPDF}); err != nil {
 		t.Fatalf("allowed pdf open failed: %v", err)
@@ -764,13 +824,18 @@ func TestAllowedRootsPolicy(t *testing.T) {
 	if _, err := restricted.OpenSideRead(ctx, OpenSideReadInput{PDFPath: deniedPDF}); !errors.Is(err, ErrPolicyDenied) {
 		t.Fatalf("denied pdf path err = %v, want ErrPolicyDenied", err)
 	}
-	if _, err := restricted.Query(ctx, AgentQueryInput{Action: "snapshot", DocID: openedDeniedMD.TargetDocID}); !errors.Is(err, ErrPolicyDenied) {
-		t.Fatalf("denied remembered markdown snapshot err = %v, want ErrPolicyDenied", err)
-	}
-	if _, err := restricted.Query(ctx, AgentQueryInput{Action: "snapshot", DocID: openedDeniedPDF.TargetDocID}); !errors.Is(err, ErrPolicyDenied) {
-		t.Fatalf("denied remembered pdf snapshot err = %v, want ErrPolicyDenied", err)
-	}
-	if _, err := restricted.Query(ctx, AgentQueryInput{Action: "chapter", DocID: openedDeniedPDF.TargetDocID}); !errors.Is(err, ErrPolicyDenied) {
-		t.Fatalf("denied remembered pdf chapter err = %v, want ErrPolicyDenied", err)
+	for _, docID := range []string{openedDeniedMD.TargetDocID, openedDeniedPDF.TargetDocID} {
+		if _, err := restricted.Query(ctx, AgentQueryInput{Action: "snapshot", DocID: docID}); !errors.Is(err, ErrPolicyDenied) {
+			t.Fatalf("denied snapshot(%s) err = %v, want ErrPolicyDenied", docID, err)
+		}
+		if _, err := restricted.Query(ctx, AgentQueryInput{Action: "cards", DocID: docID}); !errors.Is(err, ErrPolicyDenied) {
+			t.Fatalf("denied cards(%s) err = %v, want ErrPolicyDenied", docID, err)
+		}
+		if _, err := restricted.Query(ctx, AgentQueryInput{Action: "outline", DocID: docID, Mode: "cards"}); !errors.Is(err, ErrPolicyDenied) {
+			t.Fatalf("denied outline(%s) err = %v, want ErrPolicyDenied", docID, err)
+		}
+		if _, err := restricted.Query(ctx, AgentQueryInput{Action: "chapter", DocID: docID}); !errors.Is(err, ErrPolicyDenied) {
+			t.Fatalf("denied chapter(%s) err = %v, want ErrPolicyDenied", docID, err)
+		}
 	}
 }

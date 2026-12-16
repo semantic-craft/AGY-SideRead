@@ -69,16 +69,18 @@ type SearchOutput struct {
 func (a *App) chapter(ctx context.Context, b zotero.BookItem, href string, index *int) (epub.ChapterContent, []epub.BlockText, error) {
 	switch b.Kind {
 	case "epub":
-		return a.epubs.Chapter(ctx, b.SourcePath, b.DocID, href, index)
+		ch, blocks, err := a.epubs.Chapter(ctx, b.SourcePath, b.DocID, href, index)
+		return ch, blocks, mapErr(err)
 	case "pdf":
 		path, err := a.pdfPath(b)
 		if err != nil {
 			return epub.ChapterContent{}, nil, err
 		}
-		return a.pdfs.Chapter(ctx, path, b.DocID, href, index)
+		ch, blocks, err := a.pdfs.Chapter(ctx, path, b.DocID, href, index)
+		return ch, blocks, mapErr(err)
 	default:
 		if (href != "" && href != markdown.ChapterHref) || (href == "" && index != nil && *index != 0) {
-			return epub.ChapterContent{}, nil, errors.New("Markdown has a single chapter, document.md")
+			return epub.ChapterContent{}, nil, fmt.Errorf("%w: Markdown has a single chapter, document.md", ErrInvalidInput)
 		}
 		doc, err := a.openMarkdown(b.SourcePath)
 		if err != nil {
@@ -92,20 +94,6 @@ func (a *App) getChapter(ctx context.Context, in ChapterInput) (epub.ChapterCont
 	book, err := a.lookup(ctx, in.DocID)
 	if err != nil {
 		return epub.ChapterContent{}, err
-	}
-	if len(a.allowedRoots) > 0 {
-		switch book.Kind {
-		case "markdown":
-			if _, err := a.openMarkdown(book.SourcePath); err != nil {
-				return epub.ChapterContent{}, err
-			}
-		case "pdf":
-			path, err := a.pdfPath(book)
-			if err != nil {
-				return epub.ChapterContent{}, err
-			}
-			book.SourcePath = path
-		}
 	}
 	stamp, err := store.Stamp(book.SourcePath)
 	if err != nil {
@@ -151,12 +139,12 @@ func (a *App) saveProgress(ctx context.Context, in store.ReadingProgress) (OKOut
 		return OKOutput{}, err
 	}
 	err := a.store.SaveProgress(ctx, in)
-	return OKOutput{OK: err == nil}, err
+	return OKOutput{OK: err == nil}, mapErr(err)
 }
 
 func (a *App) savePrefs(ctx context.Context, in store.ReaderPrefs) (OKOutput, error) {
 	err := a.store.SavePrefs(ctx, in)
-	return OKOutput{OK: err == nil}, err
+	return OKOutput{OK: err == nil}, mapErr(err)
 }
 
 func (a *App) listHighlights(ctx context.Context, in HighlightsInput) (HighlightsOutput, error) {
@@ -227,20 +215,6 @@ func (a *App) searchBook(ctx context.Context, in SearchInput) (SearchOutput, err
 	book, err := a.lookup(ctx, in.DocID)
 	if err != nil {
 		return out, err
-	}
-	if len(a.allowedRoots) > 0 {
-		switch book.Kind {
-		case "markdown":
-			if _, err := a.openMarkdown(book.SourcePath); err != nil {
-				return out, err
-			}
-		case "pdf":
-			path, err := a.pdfPath(book)
-			if err != nil {
-				return out, err
-			}
-			book.SourcePath = path
-		}
 	}
 	a.indexMu.Lock()
 	defer a.indexMu.Unlock()
@@ -333,7 +307,7 @@ func (a *App) readChapterIndex(ctx context.Context, book zotero.BookItem, href s
 		} else {
 			parsed, ok := pdf.ParsePageHref(href)
 			if !ok {
-				return store.IndexedChapter{}, fmt.Errorf("invalid PDF page href %q", href)
+				return store.IndexedChapter{}, fmt.Errorf("%w: invalid PDF page href %q", ErrInvalidInput, href)
 			}
 			pageIdx = parsed
 		}

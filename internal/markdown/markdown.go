@@ -23,7 +23,10 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-var ErrPathDenied = errors.New("path outside allowed roots")
+var (
+	ErrPathDenied   = errors.New("path outside allowed roots")
+	ErrInvalidInput = errors.New("invalid input")
+)
 
 const (
 	ChapterHref      = "document.md"
@@ -45,12 +48,27 @@ func Open(filename string) (*Document, error) {
 	return OpenWithRoots(filename, nil)
 }
 
-func OpenWithRoots(filename string, allowedRoots []string) (*Document, error) {
+func CheckPathWithRoots(filename string, allowedRoots []string) (string, error) {
 	expanded, err := expandHome(filename)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	path, err := filepath.Abs(expanded)
+	if err != nil {
+		return "", err
+	}
+	path = filepath.Clean(path)
+	if len(allowedRoots) > 0 {
+		canonicalRoots := resolveCanonicalRoots(allowedRoots)
+		if _, err := resolveWithinRoots(path, canonicalRoots); err != nil {
+			return "", err
+		}
+	}
+	return path, nil
+}
+
+func OpenWithRoots(filename string, allowedRoots []string) (*Document, error) {
+	path, err := CheckPathWithRoots(filename, allowedRoots)
 	if err != nil {
 		return nil, err
 	}
@@ -58,23 +76,18 @@ func OpenWithRoots(filename string, allowedRoots []string) (*Document, error) {
 	var canonicalRoots []string
 	if enforceRoots {
 		canonicalRoots = resolveCanonicalRoots(allowedRoots)
-		canonicalPath, err := resolveWithinRoots(path, canonicalRoots)
-		if err != nil {
-			return nil, err
-		}
-		path = canonicalPath
 	}
 	switch strings.ToLower(filepath.Ext(path)) {
 	case ".md", ".markdown":
 	default:
-		return nil, errors.New("expected a .md or .markdown file")
+		return nil, fmt.Errorf("%w: expected a .md or .markdown file", ErrInvalidInput)
 	}
 	stamp, err := store.Stamp(path)
 	if err != nil {
 		return nil, err
 	}
 	if stamp.Size > maxDocumentBytes {
-		return nil, errors.New("Markdown file exceeds reading limit")
+		return nil, fmt.Errorf("%w: Markdown file exceeds reading limit", ErrInvalidInput)
 	}
 	f, err := os.Open(path)
 	if err != nil {
@@ -86,7 +99,7 @@ func OpenWithRoots(filename string, allowedRoots []string) (*Document, error) {
 		return nil, err
 	}
 	if len(data) > maxDocumentBytes {
-		return nil, errors.New("Markdown file exceeds reading limit")
+		return nil, fmt.Errorf("%w: Markdown file exceeds reading limit", ErrInvalidInput)
 	}
 
 	body, title := frontmatter(bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf}))

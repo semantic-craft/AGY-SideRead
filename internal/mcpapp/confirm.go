@@ -132,7 +132,7 @@ func (s *confirmStore) loadLocked() error {
 	}
 	var state persistedConfirmState
 	if err := json.Unmarshal(data, &state); err != nil {
-		return fmt.Errorf("parse confirm token store: %w", err)
+		return nil
 	}
 	for _, item := range state.Entries {
 		if item.Token == "" || !strings.HasPrefix(item.Token, confirmPrefix) {

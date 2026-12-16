@@ -407,12 +407,23 @@ func TestCLIFullWorkflowAndExitCodes(t *testing.T) {
 	}
 
 	t.Run("exit 2 invalid usage and malformed JSON", func(t *testing.T) {
+		plainTxt := filepath.Join(allowedDir, "plain.txt")
+		if err := os.WriteFile(plainTxt, []byte("plain text"), 0600); err != nil {
+			t.Fatal(err)
+		}
 		cases := [][]string{
 			{"bogus-cmd", "--json"},
 			{"query", "unknown", "--data-dir", dataDir, "--json"},
 			{"act", "upsert-card", "--doc", docID, "--input", "{not-json", "--data-dir", dataDir, "--json"},
 			{"library", "--filter", "invalid-kind", "--zotero-dir", zoteroDir, "--data-dir", dataDir, "--json"},
 			{"act", "upsert-card", "--doc", docID, "--input", `{"role":"bogus","color":"amber"}`, "--zotero-dir", zoteroDir, "--data-dir", dataDir, "--json"},
+			{"act", "upsert-card", "--doc", docID, "--input", `{"color":"amber","title":"Missing role"}`, "--zotero-dir", zoteroDir, "--data-dir", dataDir, "--json"},
+			{"act", "upsert-card", "--doc", docID, "--input", `{"role":"highlight","color":"amber","title":"No anchors"}`, "--zotero-dir", zoteroDir, "--data-dir", dataDir, "--json"},
+			{"act", "upsert-card", "--doc", docID, "--input", `{"role":"highlight","color":"amber","anchors":[{"chapterHref":"document.md","kind":"invalid"}]}`, "--zotero-dir", zoteroDir, "--data-dir", dataDir, "--json"},
+			{"act", "update-state", "--doc", docID, "--input", `{"groups":[{"id":"g-bad","title":"Bad","color":"neon"}]}`, "--zotero-dir", zoteroDir, "--data-dir", dataDir, "--json"},
+			{"snapshot", "--markdown", plainTxt, "--allowed-roots", allowedDir, "--zotero-dir", zoteroDir, "--data-dir", dataDir, "--json"},
+			{"query", "chapter", "--doc", docID, "--chapter", "nope.xhtml", "--zotero-dir", zoteroDir, "--data-dir", dataDir, "--json"},
+			{"query", "outline", "--doc", docID, "--mode", "cards", "--card-ids", "nonexistent-card", "--zotero-dir", zoteroDir, "--data-dir", dataDir, "--json"},
 		}
 		for _, args := range cases {
 			c, out, errStr := runSubprocessCLI(t, "", nil, args...)
@@ -422,6 +433,67 @@ func TestCLIFullWorkflowAndExitCodes(t *testing.T) {
 			}
 			if e := decodeJSONMap(t, errStr); e["code"] != float64(exitInvalidInput) {
 				t.Errorf("args %v: stderr JSON = %+v", args, e)
+			}
+		}
+	})
+
+	t.Run("flag value -- does not terminate flag parsing", func(t *testing.T) {
+		c, out, errStr := runSubprocessCLI(t, "", nil,
+			"query", "search", "--doc", docID, "--query", "--", "--zotero-dir", zoteroDir, "--data-dir", dataDir, "--json",
+		)
+		if c != exitOK || errStr != "" {
+			t.Fatalf("search with '--' value: exit=%d stdout=%q stderr=%q", c, out, errStr)
+		}
+		if got := decodeJSONMap(t, out)["action"]; got != "search" {
+			t.Fatalf("unexpected search output: %s", out)
+		}
+	})
+
+	t.Run("remembered recent_docs obey --allowed-roots", func(t *testing.T) {
+		c, out, errStr := runSubprocessCLI(t, "", nil,
+			"snapshot", "--markdown", deniedMD, "--zotero-dir", zoteroDir, "--data-dir", dataDir, "--json",
+		)
+		if c != exitOK || errStr != "" {
+			t.Fatalf("unrestricted open deniedMD failed: exit=%d stderr=%q", c, errStr)
+		}
+		deniedDocID := decodeJSONMap(t, out)["book"].(map[string]any)["docId"].(string)
+		c, _, errStr = runSubprocessCLI(t, "", nil,
+			"act", "upsert-card", "--doc", deniedDocID,
+			"--input", `{"role":"synthesis","color":"amber","title":"Denied Doc Card"}`,
+			"--zotero-dir", zoteroDir, "--data-dir", dataDir, "--json",
+		)
+		if c != exitOK {
+			t.Fatalf("upsert card on denied doc failed: exit=%d stderr=%q", c, errStr)
+		}
+
+		c, out, errStr = runSubprocessCLI(t, "", nil,
+			"library", "--allowed-roots", allowedDir, "--zotero-dir", zoteroDir, "--data-dir", dataDir, "--json",
+		)
+		if c != exitOK || errStr != "" {
+			t.Fatalf("restricted library failed: exit=%d stderr=%q", c, errStr)
+		}
+		libObj := decodeJSONMap(t, out)
+		if libObj["total"] != float64(1) || libObj["items"].([]any)[0].(map[string]any)["docId"] != docID {
+			t.Fatalf("restricted library leaked denied doc: %+v", libObj)
+		}
+
+		c, out, errStr = runSubprocessCLI(t, "", nil,
+			"snapshot", "--allowed-roots", allowedDir, "--zotero-dir", zoteroDir, "--data-dir", dataDir, "--json",
+		)
+		if c != exitOK || errStr != "" {
+			t.Fatalf("restricted omitted-doc snapshot failed: exit=%d stderr=%q", c, errStr)
+		}
+		if got := decodeJSONMap(t, out)["book"].(map[string]any)["docId"]; got != docID {
+			t.Fatalf("restricted omitted-doc snapshot docId = %v, want %q", got, docID)
+		}
+
+		for _, args := range [][]string{
+			{"query", "cards", "--doc", deniedDocID, "--allowed-roots", allowedDir, "--zotero-dir", zoteroDir, "--data-dir", dataDir, "--json"},
+			{"query", "outline", "--mode", "cards", "--doc", deniedDocID, "--allowed-roots", allowedDir, "--zotero-dir", zoteroDir, "--data-dir", dataDir, "--json"},
+		} {
+			c, out, errStr = runSubprocessCLI(t, "", nil, args...)
+			if c != exitPolicyOrConfirm || out != "" || decodeJSONMap(t, errStr)["code"] != float64(exitPolicyOrConfirm) {
+				t.Fatalf("args %v: exit=%d stdout=%q stderr=%q, want exit 4", args, c, out, errStr)
 			}
 		}
 	})

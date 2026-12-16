@@ -101,7 +101,7 @@ func checkMarkdownPayload(out OpenBookOutput) error {
 		return err
 	}
 	if len(payload) > maxPayload-(16<<10) {
-		return errors.New("Markdown file rendered output exceeds the 1 MB SideRead response limit")
+		return fmt.Errorf("%w: Markdown file rendered output exceeds the 1 MB SideRead response limit", ErrInvalidInput)
 	}
 	return nil
 }
@@ -130,7 +130,11 @@ func (a *App) lookup(ctx context.Context, id string) (zotero.BookItem, error) {
 	case strings.HasPrefix(id, "md:"), strings.HasPrefix(id, "pdf:"):
 		doc, err := a.store.Document(ctx, id)
 		if err == nil {
-			return itemFromRecent(doc), nil
+			book := itemFromRecent(doc)
+			if err := a.checkBookPolicy(book); err != nil {
+				return zotero.BookItem{}, err
+			}
+			return book, nil
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
 			return zotero.BookItem{}, err
@@ -185,21 +189,8 @@ func (a *App) openSideRead(ctx context.Context, in OpenSideReadInput) (OpenSideR
 		}
 		id = book.DocID
 	case id != "":
-		book, err := a.lookup(ctx, id)
-		if err != nil {
+		if _, err := a.lookup(ctx, id); err != nil {
 			return out, err
-		}
-		if len(a.allowedRoots) > 0 {
-			switch book.Kind {
-			case "markdown":
-				if _, err := a.openMarkdown(book.SourcePath); err != nil {
-					return out, err
-				}
-			case "pdf":
-				if _, err := a.pdfPath(book); err != nil {
-					return out, err
-				}
-			}
 		}
 	case strings.TrimSpace(in.Query) == "" || in.ChapterHref != "" || in.BlockID != "":
 		active, err := a.activeBook(ctx)
@@ -246,6 +237,9 @@ func (a *App) recentBooks(ctx context.Context, catalog *zotero.Catalog) ([]zoter
 			}
 			b.LastOpenedAt = doc.LastOpenedAt
 		} else {
+			if !a.bookAllowed(b) {
+				continue
+			}
 			if _, err := store.Stamp(b.SourcePath); err != nil {
 				continue
 			}
@@ -418,6 +412,9 @@ func (a *App) attachCovers(ctx context.Context, books []zotero.BookItem) {
 	for i := range books {
 		b := &books[i]
 		if (b.Kind != "epub" && b.Kind != "pdf") || budget < 17<<10 || ctx.Err() != nil {
+			continue
+		}
+		if !a.bookAllowed(*b) {
 			continue
 		}
 		stamp, err := store.Stamp(b.SourcePath)

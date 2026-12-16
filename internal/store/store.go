@@ -40,7 +40,10 @@ const (
 	readOnlyInitTimeout = 2 * time.Second
 )
 
-var ErrNotInitialized = errors.New("reader database is not initialized")
+var (
+	ErrNotInitialized = errors.New("reader database is not initialized")
+	ErrInvalidInput   = errors.New("invalid input")
+)
 
 const schema = `
 CREATE TABLE IF NOT EXISTS recent_docs (
@@ -294,7 +297,7 @@ func (s *Store) SaveProgress(ctx context.Context, p ReadingProgress) error {
 	if p.DocID == "" || p.ChapterHref == "" || p.SpineIndex < 0 ||
 		math.IsNaN(p.OffsetRatio) || math.IsInf(p.OffsetRatio, 0) || p.OffsetRatio < 0 || p.OffsetRatio > 1 ||
 		math.IsNaN(p.Percent) || math.IsInf(p.Percent, 0) || p.Percent < 0 || p.Percent > 100 || p.UpdatedAt < 0 {
-		return errors.New("invalid reading progress")
+		return fmt.Errorf("%w: invalid reading progress", ErrInvalidInput)
 	}
 	if p.UpdatedAt == 0 {
 		p.UpdatedAt = time.Now().UnixMilli()
@@ -359,7 +362,7 @@ func (s *Store) SavePrefs(ctx context.Context, prefs ReaderPrefs) error {
 	if (prefs.FontFamily != "serif" && prefs.FontFamily != "sans") || prefs.FontSize < 13 || prefs.FontSize > 20 ||
 		math.IsNaN(prefs.LineHeight) || math.IsInf(prefs.LineHeight, 0) || prefs.LineHeight < 1.5 || prefs.LineHeight > 2 ||
 		(prefs.ThemeMode != "host" && prefs.ThemeMode != "light" && prefs.ThemeMode != "dark") {
-		return errors.New("invalid reader preferences")
+		return fmt.Errorf("%w: invalid reader preferences", ErrInvalidInput)
 	}
 	data, err := json.Marshal(prefs)
 	if err != nil {
