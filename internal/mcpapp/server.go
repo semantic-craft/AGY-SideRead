@@ -140,6 +140,7 @@ func NewWithOptions(opts Options) (*App, error) {
 		confirm: newPersistentConfirmStore(opts.DataDir),
 	}
 	a.SetAllowedRoots(opts.AllowedRoots)
+	a.pdfs.ConfigureOCR(a.store, opts.DataDir)
 	meta := mcp.Meta{"ui": map[string]any{"prefersBorder": false}}
 	a.server.AddResource(&mcp.Resource{URI: PaneURI, Name: "SideRead", MIMEType: paneMIME, Meta: meta},
 		func(_ context.Context, _ *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {

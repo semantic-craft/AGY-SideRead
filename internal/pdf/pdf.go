@@ -7,6 +7,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"image"
+	"image/draw"
 	"io"
 	"math"
 	"os"
@@ -543,7 +545,7 @@ func (c *Cache) Chapter(ctx context.Context, filename, docID, href string, index
 		return epub.ChapterContent{}, nil, err
 	}
 	meta := d.info.Pages[pageIdx]
-	flowHTML, layout, blocks, err := d.extractPageContent(ctx, inst, meta)
+	flowHTML, layout, blocks, err := d.extractPageContent(ctx, c, inst, meta)
 	if err != nil {
 		return epub.ChapterContent{}, nil, err
 	}
@@ -577,7 +579,7 @@ func (c *Cache) IndexPage(ctx context.Context, filename string, pageIdx int) (st
 		return store.IndexedChapter{}, fmt.Errorf("%w: page is outside the PDF document", ErrInvalidInput)
 	}
 	meta := d.info.Pages[pageIdx]
-	_, _, blocks, err := d.extractPageContent(ctx, inst, meta)
+	_, _, blocks, err := d.extractPageContent(ctx, c, inst, meta)
 	if err != nil {
 		return store.IndexedChapter{}, err
 	}
@@ -658,7 +660,7 @@ func (d *document) measure(ctx context.Context, inst pdfium.Pdfium) error {
 	return nil
 }
 
-func (d *document) extractPageContent(ctx context.Context, inst pdfium.Pdfium, meta PageMeta) (string, *epub.PDFPageLayout, []epub.BlockText, error) {
+func (d *document) extractPageContent(ctx context.Context, c *Cache, inst pdfium.Pdfium, meta PageMeta) (string, *epub.PDFPageLayout, []epub.BlockText, error) {
 	if err := d.measure(ctx, inst); err != nil {
 		return "", nil, nil, err
 	}
@@ -670,6 +672,25 @@ func (d *document) extractPageContent(ctx context.Context, inst pdfium.Pdfium, m
 		return "", nil, nil, fmt.Errorf("extract PDF page %d text: %w", meta.Index+1, err)
 	}
 	lines := coalesceLines(collectRuns(structured))
+	if len(lines) == 0 && c != nil {
+		if cnt, cntErr := inst.FPDFPage_CountObjects(&requests.FPDFPage_CountObjects{Page: page}); cntErr == nil && cnt != nil && cnt.Count > 0 {
+			ocrRuns, ocrErr := c.ExtractOCRRuns(ctx, d.path, d.stamp, meta, func() (image.Image, error) {
+				rendered, renderErr := inst.RenderPageInDPI(&requests.RenderPageInDPI{Page: page, DPI: 180})
+				if renderErr != nil {
+					return nil, renderErr
+				}
+				defer rendered.Cleanup()
+				src := rendered.Result.Image
+				b := src.Bounds()
+				dst := image.NewRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
+				draw.Draw(dst, dst.Bounds(), src, b.Min, draw.Src)
+				return dst, nil
+			})
+			if ocrErr == nil && len(ocrRuns) > 0 {
+				lines = coalesceLines(ocrRuns)
+			}
+		}
+	}
 	figures := pageFigures(inst, page, meta, lines)
 	paras := structurePage(lines, figures, meta, d.measures, d.info.TOC)
 	flow, layout, blocks := buildPageContent(paras, meta)

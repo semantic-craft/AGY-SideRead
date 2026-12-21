@@ -1,14 +1,16 @@
 package pdf
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"image"
 	"image/draw"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -57,7 +59,7 @@ echo '{"page":3,"width":400,"height":800,"lines":[{"text":"Scanned book","bbox":
 		return nil, nil
 	})
 	want := []pdfRun{{text: "Scanned book", left: 75, top: 875, right: 450, bottom: 750}}
-	if err != nil || !slices.Equal(runs, want) {
+	if err != nil || !reflect.DeepEqual(runs, want) {
 		t.Fatalf("runs: %+v %v", runs, err)
 	}
 	rect := [4]float64{.125, .125, .75, .25}
@@ -69,7 +71,7 @@ echo '{"page":3,"width":400,"height":800,"lines":[{"text":"Scanned book","bbox":
 	meta.WidthPt = 400
 	meta.HeightPt = 800
 	cached, err := c.ExtractOCRRuns(t.Context(), path, stamp, meta, nil)
-	if err != nil || len(cached) != 1 || cached[0] != (pdfRun{"Scanned book", 50, 700, 300, 600}) {
+	if err != nil || len(cached) != 1 || !reflect.DeepEqual(cached[0], pdfRun{text: "Scanned book", left: 50, top: 700, right: 300, bottom: 600}) {
 		t.Fatalf("rescaled cache: %+v %v", cached, err)
 	}
 	_, layout, blocks := buildPageContent(coalesceParagraphs(coalesceLines(cached)), meta)
@@ -212,8 +214,92 @@ func TestVisionOCR(t *testing.T) {
 	reader.ConfigureOCR(ro, dir)
 	t.Setenv("AGY_SIDEREAD_DISABLE_OCR", "1")
 	cached, err := reader.ExtractOCRRuns(t.Context(), path, stamp, meta, nil)
-	if err != nil || !slices.Equal(runs, cached) {
+	if err != nil || !reflect.DeepEqual(runs, cached) {
 		t.Fatalf("cached runs: %+v %v", cached, err)
+	}
+}
+
+func TestScannedPDFChapterAndIndexShareOCRCache(t *testing.T) {
+	dir := t.TempDir()
+	st := newOCRStore(t, dir)
+	c := NewCache(2)
+	t.Cleanup(c.Close)
+	c.ConfigureOCR(st, dir)
+
+	scanPath := filepath.Join(dir, "image-only.pdf")
+	writeImageOnlyPDFForOCRTest(t, scanPath)
+
+	calls := 0
+	c.SetOCREngineForTest(func(_ context.Context, _ string, pageIdx int, renderPNG func() ([]byte, error)) ([]store.PDFOCRLine, string, error) {
+		calls++
+		if pageIdx != 0 {
+			return nil, "mock", nil
+		}
+		pngBytes, err := renderPNG()
+		if err != nil || len(pngBytes) < 64 {
+			return nil, "", fmt.Errorf("renderPNG failed: len=%d err=%v", len(pngBytes), err)
+		}
+		return []store.PDFOCRLine{
+			{Text: "Scanned Jurisprudence Heading", Rect: [4]float64{0.1, 0.12, 0.82, 0.18}, Confidence: 0.99},
+			{Text: "Recognized body line for full-text search.", Rect: [4]float64{0.1, 0.24, 0.85, 0.29}, Confidence: 0.97},
+		}, "mock", nil
+	})
+
+	idxEntry, err := c.IndexPage(t.Context(), scanPath, 0)
+	if err != nil {
+		t.Fatalf("IndexPage page 0: %v", err)
+	}
+	if calls != 1 || len(idxEntry.Blocks) == 0 {
+		t.Fatalf("IndexPage OCR calls=%d blocks=%+v", calls, idxEntry.Blocks)
+	}
+	blankEntry, err := c.IndexPage(t.Context(), scanPath, 1)
+	if err != nil {
+		t.Fatalf("IndexPage blank page 1: %v", err)
+	}
+	if calls != 1 || len(blankEntry.Blocks) != 0 {
+		t.Fatalf("0-object blank page should not invoke OCR: calls=%d blocks=%+v", calls, blankEntry.Blocks)
+	}
+
+	ch, chBlocks, err := c.Chapter(t.Context(), scanPath, "zotero:item1", "page:1", nil)
+	if err != nil {
+		t.Fatalf("Chapter page 1: %v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("Chapter should hit SQLite OCR cache from IndexPage, got calls=%d", calls)
+	}
+	if !reflect.DeepEqual(idxEntry.Blocks, chBlocks) {
+		t.Fatalf("IndexPage blocks %+v != Chapter blocks %+v", idxEntry.Blocks, chBlocks)
+	}
+	if !strings.Contains(ch.HTML, "Recognized body line") || ch.PDFPage == nil || len(ch.PDFPage.Blocks) != len(chBlocks) {
+		t.Fatalf("unexpected Chapter output: html=%s layout=%+v", ch.HTML, ch.PDFPage)
+	}
+}
+
+func writeImageOnlyPDFForOCRTest(t *testing.T, path string) {
+	t.Helper()
+	var buf bytes.Buffer
+	buf.WriteString("%PDF-1.4\n")
+	offsets := make([]int, 8)
+	writeObj := func(id int, body string) {
+		offsets[id] = buf.Len()
+		fmt.Fprintf(&buf, "%d 0 obj\n%s\nendobj\n", id, body)
+	}
+	imgStream := "\xf0\xf0\xf0\x20\x20\x20\x20\x20\x20\xf0\xf0\xf0"
+	contentStream := "q 400 0 0 600 72 96 cm /Im1 Do Q"
+	writeObj(1, "<< /Type /Catalog /Pages 2 0 R >>")
+	writeObj(2, "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>")
+	writeObj(3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /XObject << /Im1 5 0 R >> >> /Contents 6 0 R >>")
+	writeObj(4, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>")
+	writeObj(5, fmt.Sprintf("<< /Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length %d >>\nstream\n%s\nendstream", len(imgStream), imgStream))
+	writeObj(6, fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", len(contentStream), contentStream))
+	xrefOffset := buf.Len()
+	buf.WriteString("xref\n0 7\n0000000000 65535 f \n")
+	for id := 1; id <= 6; id++ {
+		fmt.Fprintf(&buf, "%010d 00000 n \n", offsets[id])
+	}
+	fmt.Fprintf(&buf, "trailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", xrefOffset)
+	if err := os.WriteFile(path, buf.Bytes(), 0600); err != nil {
+		t.Fatal(err)
 	}
 }
 
