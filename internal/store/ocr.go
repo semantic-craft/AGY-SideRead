@@ -1,0 +1,68 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"strings"
+	"time"
+)
+
+const pdfOCRSchema = `
+CREATE TABLE IF NOT EXISTS pdf_ocr_cache (
+	source_key TEXT NOT NULL,
+	page_index INTEGER NOT NULL,
+	source_mtime INTEGER NOT NULL,
+	source_size INTEGER NOT NULL,
+	engine TEXT NOT NULL,
+	lines_json TEXT NOT NULL,
+	updated_at INTEGER NOT NULL,
+	PRIMARY KEY (source_key, page_index)
+);`
+
+type PDFOCRLine struct {
+	Text       string     `json:"text"`
+	Rect       [4]float64 `json:"rect"` // Normalized x0, y0, x1, y1 from the top left.
+	Confidence float64    `json:"confidence,omitempty"`
+}
+
+func (s *Store) GetPDFOCRPage(ctx context.Context, sourceKey string, stamp SourceStamp, pageIndex int) ([]PDFOCRLine, string, bool, error) {
+	var engine, data string
+	err := s.db.QueryRowContext(ctx, `SELECT engine, lines_json FROM pdf_ocr_cache
+		WHERE source_key=? AND page_index=? AND source_mtime=? AND source_size=?`,
+		sourceKey, pageIndex, stamp.MTime, stamp.Size).Scan(&engine, &data)
+	if err != nil {
+		// A read-only CLI can open a v1 database before a writer upgrades it.
+		if errors.Is(err, sql.ErrNoRows) || strings.Contains(err.Error(), "no such table: pdf_ocr_cache") {
+			return nil, "", false, nil
+		}
+		return nil, "", false, err
+	}
+	var lines []PDFOCRLine
+	if err := json.Unmarshal([]byte(data), &lines); err != nil {
+		return nil, "", false, err
+	}
+	return lines, engine, true, nil
+}
+
+func (s *Store) PutPDFOCRPage(ctx context.Context, sourceKey string, stamp SourceStamp, pageIndex int, engine string, lines []PDFOCRLine) error {
+	if s.readOnly {
+		return nil
+	}
+	if lines == nil {
+		lines = []PDFOCRLine{}
+	}
+	data, err := json.Marshal(lines)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `INSERT INTO pdf_ocr_cache
+		(source_key,page_index,source_mtime,source_size,engine,lines_json,updated_at)
+		VALUES(?,?,?,?,?,?,?)
+		ON CONFLICT(source_key,page_index) DO UPDATE SET
+		source_mtime=excluded.source_mtime, source_size=excluded.source_size,
+		engine=excluded.engine, lines_json=excluded.lines_json, updated_at=excluded.updated_at`,
+		sourceKey, pageIndex, stamp.MTime, stamp.Size, engine, string(data), time.Now().UnixMilli())
+	return err
+}

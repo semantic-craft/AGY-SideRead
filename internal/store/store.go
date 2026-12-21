@@ -16,7 +16,8 @@ import (
 )
 
 type Store struct {
-	db *sql.DB
+	db       *sql.DB
+	readOnly bool
 }
 
 type SourceStamp struct {
@@ -36,7 +37,7 @@ func Stamp(path string) (SourceStamp, error) {
 }
 
 const (
-	schemaVersion       = 1
+	schemaVersion       = 2
 	readOnlyInitTimeout = 2 * time.Second
 )
 
@@ -179,8 +180,8 @@ func OpenReadOnly(dir string) (*Store, error) {
 		db.SetMaxOpenConns(1)
 		var version int
 		err = db.QueryRow("PRAGMA user_version").Scan(&version)
-		if err == nil && version >= schemaVersion {
-			return &Store{db: db}, nil
+		if err == nil && version >= 1 {
+			return &Store{db: db, readOnly: true}, nil
 		}
 		db.Close()
 		if err != nil {
@@ -224,13 +225,20 @@ func ensureSchema(db *sql.DB) error {
 	if err := conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return fmt.Errorf("read reader database version: %w", err)
 	}
-	if version < schemaVersion {
+	if version < 1 {
 		if _, err := conn.ExecContext(ctx, schema); err != nil {
 			return fmt.Errorf("initialize reader database: %w", err)
 		}
 		if err := migrateHighlightsToCards(ctx, conn); err != nil {
 			return fmt.Errorf("migrate highlights to cards: %w", err)
 		}
+	}
+	if version < 2 {
+		if _, err := conn.ExecContext(ctx, pdfOCRSchema); err != nil {
+			return fmt.Errorf("create PDF OCR cache: %w", err)
+		}
+	}
+	if version < schemaVersion {
 		if _, err := conn.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
 			return fmt.Errorf("set reader database version: %w", err)
 		}
