@@ -603,11 +603,11 @@ func TestStdioLenientArguments(t *testing.T) {
 	})
 	t.Run("boolean", func(t *testing.T) {
 		callTool(t, ctx, session, "sideread_act", map[string]any{"action": "upsert_card", "docId": docID, "card": map[string]any{"role": "synthesis", "title": "Unpinned", "color": "sky"}})
-		for _, value := range []any{"true", "yes", "1", 1, "false", "no", "0", 0} {
+		for _, value := range []any{"true", "yes", "1", 1, json.Number("1.0"), json.Number("1e0"), "false", "no", "0", 0, json.Number("0.0"), json.Number("-0")} {
 			cards := callTool(t, ctx, session, "sideread_query", map[string]any{"action": "cards", "docId": docID, "pinnedOnly": value})
 			want := float64(1)
 			switch value {
-			case "true", "yes", "1", 1:
+			case "true", "yes", "1", 1, json.Number("1.0"), json.Number("1e0"):
 				want = 0
 			}
 			if cards["totalCards"] != want {
@@ -622,7 +622,12 @@ func TestStdioLenientArguments(t *testing.T) {
 			t.Fatalf("progress: %+v", got)
 		}
 	})
-	for _, tc := range []struct{ name, field, value, hint string }{
+	for _, tc := range []struct {
+		name, field string
+		value       any
+		hint        string
+	}{
+		{"sideread_query", "pinnedOnly", 2, "send pinnedOnly: true or pinnedOnly: false"},
 		{"sideread_query", "pinnedOnly", "maybe", "send pinnedOnly: true or pinnedOnly: false"},
 		{"sideread_get_reading_context", "includeHighlights", "maybe", "send includeHighlights: true or includeHighlights: false"},
 		{"sideread_query", "blockLimit", "1.5", "send blockLimit: 40"},

@@ -242,8 +242,12 @@ func coerceArguments(params *mcp.CallToolParamsRaw, schema *jsonschema.Schema) e
 				return err
 			}
 			value = strings.TrimSpace(value)
-		} else if kind == "boolean" && (string(raw) == "1" || string(raw) == "0") {
-			value = string(raw)
+		} else if kind == "boolean" && (raw[0] == '-' || raw[0] >= '0' && raw[0] <= '9') {
+			// JSON numbers can also be written as 1.0, 1e0 or -0.
+			n, err := strconv.ParseFloat(string(raw), 64)
+			if err == nil && (n == 0 || n == 1) {
+				value = strconv.FormatBool(n == 1)
+			}
 		} else {
 			continue
 		}

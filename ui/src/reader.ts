@@ -926,17 +926,17 @@ export function mountReader(
     let reported = false
     const root = document.documentElement
     let dark = root.dataset.appearance === 'dark'
-    const requestAsset = async (assetHref: string) => {
-      try {
-        return await call('get_asset', { docId: book.docId, assetHref }, controller.signal)
-      } catch (error) {
+    const requestAsset = (assetHref: string) => {
+      const request = call('get_asset', { docId: book.docId, assetHref }, controller.signal).catch(error => {
         // Older PDF renderers parse the theme suffix as part of the page or crop.
-        if (!controller.signal.aborted && assetHref.endsWith('?theme=dark') && error instanceof Error &&
+        if (!controller.signal.aborted && pending.get(assetHref) === request &&
+          assetHref.startsWith('pdf:') && assetHref.endsWith('?theme=dark') && error instanceof Error &&
           /invalid PDF (page asset href|crop coordinate)/.test(error.message)) {
           return call('get_asset', { docId: book.docId, assetHref: assetHref.split('?')[0] }, controller.signal)
         }
         throw error
-      }
+      })
+      return request
     }
     const load = (image: HTMLImageElement) => {
       const raw = image.dataset.srRawAsset ??= image.dataset.srAsset!
