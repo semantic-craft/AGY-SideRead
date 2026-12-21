@@ -92,6 +92,27 @@ func testSearchOCR(t *testing.T, graphic string) {
 	if out := search("chapter"); !out.Indexed || len(out.Matches) != 1 {
 		t.Errorf("populated chapter invalidated full index: %+v", out)
 	}
+
+	// Also verify queryChapter -> querySearch(scope=book) without an intermediate chapter search.
+	app2 := newTestApp(t, "")
+	t.Setenv("AGY_SIDEREAD_DISABLE_OCR", "1")
+	app2.pdfs.SetOCREngineForTest(func(_ context.Context, _ string, page int, _ func() ([]byte, error)) ([]store.PDFOCRLine, string, error) {
+		return []store.PDFOCRLine{{Text: fmt.Sprintf("DirectQueryToken page %d", page+1), Rect: [4]float64{.1, .3, .5, .32}}}, "test", nil
+	})
+	opened2, err := app2.OpenSideRead(ctx, OpenSideReadInput{PDFPath: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if qOut, err := app2.Query(ctx, AgentQueryInput{Action: "search", DocID: opened2.TargetDocID, Scope: "book", Query: "DirectQueryToken"}); err != nil || qOut.Indexed == nil || !*qOut.Indexed || len(qOut.Matches) != 0 {
+		t.Fatalf("app2 initial disabled book search: %+v %v", qOut, err)
+	}
+	t.Setenv("AGY_SIDEREAD_DISABLE_OCR", "0")
+	if chOut, err := app2.Query(ctx, AgentQueryInput{Action: "chapter", DocID: opened2.TargetDocID, ChapterHref: "page:1"}); err != nil || len(chOut.Blocks) == 0 {
+		t.Fatalf("app2 query chapter after enabling OCR: %+v %v", chOut, err)
+	}
+	if qOut, err := app2.Query(ctx, AgentQueryInput{Action: "search", DocID: opened2.TargetDocID, Scope: "book", Query: "DirectQueryToken"}); err != nil || qOut.Indexed == nil || !*qOut.Indexed || len(qOut.Matches) != 2 {
+		t.Fatalf("app2 book search after queryChapter should rebuild index: %+v %v", qOut, err)
+	}
 }
 
 func TestConfirmStoreLifecycle(t *testing.T) {

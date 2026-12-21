@@ -608,6 +608,17 @@ func TestFlowEdgeTableAndStandalonePageNumbers(t *testing.T) {
 	if !strings.Contains(h, "4321") {
 		t.Errorf("lost a value sharing the row: %s", h)
 	}
+
+	// A tall multi-row table spanning y=600..96 must not prevent stripping an isolated page number at y=30.
+	tall := []pdfRun{run("ColA", 48, 600), run("ColB", 198, 600), run("ColC", 348, 600)}
+	for rowY := 576.0; rowY >= 96; rowY -= 24 {
+		tall = append(tall, run("Row", 48, rowY), run("120", 198, rowY), run("340", 348, rowY))
+	}
+	tall = append(tall, run("77", 300, 30))
+	hTall, _, tallBlocks := buildPageContent(structurePage(tall, nil, meta, m, nil), meta)
+	if len(tallBlocks) != 1 || strings.Contains(hTall, ">77<") || strings.HasSuffix(tallBlocks[0].Text, "77") {
+		t.Errorf("tall table swallowed isolated bottom page number 77: blocks=%+v html=%s", tallBlocks, hTall)
+	}
 }
 
 func TestFlowPreservesNumberedContent(t *testing.T) {

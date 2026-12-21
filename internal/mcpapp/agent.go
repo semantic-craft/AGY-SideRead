@@ -413,6 +413,9 @@ func (a *App) queryChapter(ctx context.Context, in AgentQueryInput) (AgentQueryO
 	if err != nil {
 		return AgentQueryOutput{}, err
 	}
+	if stamp, stampErr := store.Stamp(book.SourcePath); stampErr == nil {
+		_ = a.indexChapter(ctx, book, stamp, ch, blocks)
+	}
 	if book.Kind == "markdown" && ch.Title != "" {
 		book.Title = ch.Title
 	}

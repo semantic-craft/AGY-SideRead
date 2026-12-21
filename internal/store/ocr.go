@@ -64,5 +64,10 @@ func (s *Store) PutPDFOCRPage(ctx context.Context, sourceKey string, stamp Sourc
 		source_mtime=excluded.source_mtime, source_size=excluded.source_size,
 		engine=excluded.engine, lines_json=excluded.lines_json, updated_at=excluded.updated_at`,
 		sourceKey, pageIndex, stamp.MTime, stamp.Size, engine, string(data), time.Now().UnixMilli())
+	if err == nil && len(lines) > 0 {
+		// Newly recognized OCR text invalidates any prior pre-OCR full-book FTS index for this file stamp.
+		_, _ = s.db.ExecContext(ctx, `UPDATE chapter_index_meta SET indexed_at=0
+			WHERE source_mtime=? AND source_size=? AND indexed_at > 0`, stamp.MTime, stamp.Size)
+	}
 	return err
 }

@@ -65,7 +65,7 @@ func sharesRow(lines []pdfRun, i int) bool {
 	a := lines[i]
 	for j, b := range lines {
 		overlap := min(a.top, b.top) - max(a.bottom, b.bottom)
-		if i != j && (overlap > .3*min(a.height(), b.height()) || math.Abs(a.midY()-b.midY()) <= .65*max(a.height(), b.height())) {
+		if i != j && (overlap > .3*min(a.height(), b.height()) || (b.kind != "table" && math.Abs(a.midY()-b.midY()) <= .65*max(a.height(), b.height()))) {
 			return true
 		}
 	}
