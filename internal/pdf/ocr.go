@@ -142,13 +142,9 @@ func runOCR(ctx context.Context, timeout time.Duration, bin string, args ...stri
 }
 
 func darklineOCR(ctx context.Context, path string, index int) ([]store.PDFOCRLine, error) {
-	bin := os.Getenv("AGY_SIDEREAD_DARKLINE_BIN")
-	if bin == "" {
-		var err error
-		bin, err = exec.LookPath("darkline")
-		if err != nil {
-			return nil, err
-		}
+	bin, err := resolveDarklineBin()
+	if err != nil {
+		return nil, err
 	}
 	if !filepath.IsAbs(path) || index < 0 {
 		return nil, ErrInvalidInput

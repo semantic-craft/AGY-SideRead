@@ -58,12 +58,13 @@ type BookInfo struct {
 }
 
 type document struct {
-	path     string
-	stamp    store.SourceStamp
-	file     *os.File
-	ref      references.FPDF_DOCUMENT
-	info     BookInfo
-	measures *Measures
+	path        string
+	stamp       store.SourceStamp
+	file        *os.File
+	ref         references.FPDF_DOCUMENT
+	info        BookInfo
+	measures    *Measures
+	flowWindows []flowWindow // Most recently used first, guarded by Cache.mu.
 }
 
 type Cache struct {
@@ -661,6 +662,13 @@ func (d *document) measure(ctx context.Context, inst pdfium.Pdfium) error {
 }
 
 func (d *document) extractPageContent(ctx context.Context, c *Cache, inst pdfium.Pdfium, meta PageMeta) (string, *epub.PDFPageLayout, []epub.BlockText, error) {
+	if page := d.darklinePage(ctx, meta.Index); page != nil {
+		flow, layout, blocks := page.content(meta, d.info.PageCount)
+		return flow, layout, blocks, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return "", nil, nil, err
+	}
 	if err := d.measure(ctx, inst); err != nil {
 		return "", nil, nil, err
 	}

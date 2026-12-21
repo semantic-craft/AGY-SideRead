@@ -1032,3 +1032,60 @@ func TestAllowedRootsPolicy(t *testing.T) {
 		}
 	}
 }
+
+func TestDarklineSnapshot(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "sample.pdf")
+	writeMinimalPDF(t, path)
+	bin := filepath.Join(dir, "darkline")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nexit 1\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGY_SIDEREAD_DARKLINE_BIN", "")
+	t.Setenv("AGY_SIDEREAD_DISABLE_DARKLINE", "")
+	t.Setenv("PATH", dir)
+	app := newTestApp(t, "")
+	clientTransport, serverTransport := mcp.NewInMemoryTransports()
+	server, err := app.Connect(ctx, serverTransport)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	client := mcp.NewClient(&mcp.Implementation{Name: "snapshot-test", Version: "1"}, nil)
+	session, err := client.Connect(ctx, clientTransport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	doc := callTool(t, ctx, session, "open_sideread", map[string]any{"pdfPath": path})["targetDocId"]
+	snapshot := func() any {
+		t.Helper()
+		out := callTool(t, ctx, session, "sideread_query", map[string]any{"action": "snapshot", "docId": doc})
+		return out["snapshot"].(map[string]any)["pdfEngine"]
+	}
+	if got := snapshot(); got != "darkline" {
+		t.Errorf("PATH: %v", got)
+	}
+	t.Setenv("AGY_SIDEREAD_DISABLE_DARKLINE", "1")
+	if got := snapshot(); got != "builtin" {
+		t.Errorf("disabled: %v", got)
+	}
+	t.Setenv("AGY_SIDEREAD_DISABLE_DARKLINE", "0")
+	t.Setenv("AGY_SIDEREAD_DARKLINE_BIN", filepath.Join(dir, "missing"))
+	if got := snapshot(); got != "builtin" {
+		t.Errorf("missing override: %v", got)
+	}
+	t.Setenv("AGY_SIDEREAD_DARKLINE_BIN", bin)
+	if got := snapshot(); got != "darkline" {
+		t.Errorf("override: %v", got)
+	}
+	md := filepath.Join(dir, "sample.md")
+	if err := os.WriteFile(md, []byte("# Hello"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	doc = callTool(t, ctx, session, "open_sideread", map[string]any{"markdownPath": md})["targetDocId"]
+	if got := snapshot(); got != nil {
+		t.Errorf("non-PDF: %v", got)
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"agy-sideread/internal/epub"
+	"agy-sideread/internal/pdf"
 	"agy-sideread/internal/store"
 	"agy-sideread/internal/zotero"
 )
@@ -63,6 +64,7 @@ type CardSummary struct {
 }
 
 type SnapshotSummary struct {
+	PDFEngine        string             `json:"pdfEngine,omitempty"`
 	TOCCount         int                `json:"tocCount"`
 	TopLevelChapters []string           `json:"topLevelChapters"`
 	SpineCount       int                `json:"spineCount"`
@@ -335,6 +337,9 @@ func (a *App) querySnapshot(ctx context.Context, in AgentQueryInput) (AgentQuery
 		},
 	}
 
+	if book.Kind == "pdf" {
+		out.Snapshot.PDFEngine = pdf.ActiveEngine()
+	}
 	for {
 		raw, err := json.Marshal(out)
 		if err != nil {

@@ -1,0 +1,287 @@
+package pdf
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"unicode/utf8"
+)
+
+func fakeDarkline(t *testing.T, body string) string {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "darkline")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$0.calls\"\n"+body+"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGY_SIDEREAD_DARKLINE_BIN", bin)
+	t.Setenv("AGY_SIDEREAD_DISABLE_DARKLINE", "")
+	return bin
+}
+
+func darklinePDF(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "-sample book.pdf")
+	// Keep xref offsets intact while removing the fixture's trailing blank page.
+	pdf := bytes.Replace(buildTestPDF(t), []byte("5 0 R] /Count 3"), []byte("     ] /Count 2"), 1)
+	if err := os.WriteFile(path, pdf, 0600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+const richFlow = `{"schema":"reader.flow/1","first_page":1,"page_count":2,"body_size":10.5,"blocks":[
+ {"kind":"page","page":1,"empty":false,"reflows":true},
+ {"kind":"title","spans":[{"text":"Reader <flow>"}],"source":[{"page":1,"rects":[[153,99,306,198],[120,198,459,297]],"chars":[0,13]}]},
+ {"kind":"heading","level":1,"spans":[{"text":"Section"}]},
+ {"kind":"heading","level":3,"spans":[{"text":"Detail"}]},
+ {"kind":"heading","level":6,"spans":[{"text":"Example"}]},
+ {"kind":"para","spans":[{"text":"A","bold":true},{"text":"B","italic":true},{"text":"<&","code":true},
+ {"text":"x","sup":true},{"text":"web","link":{"uri":"https://example.org/?a=1&b=2"}},
+ {"text":"next","link":{"page":2,"top":120}},{"text":"1","note":1,"link":{"page":1}},
+ {"text":"bad","link":{"uri":"javascript:alert(1)"}},{"text":"far","link":{"page":3}}]},
+ {"kind":"caption","spans":[{"text":"Caption"}]},
+ {"kind":"list","ordered":true,"items":[{"depth":0,"number":4,"spans":[{"text":"One"}]},{"depth":0,"number":5,"spans":[{"text":"Two"}]}]},
+ {"kind":"list","ordered":false,"items":[{"depth":0,"spans":[{"text":"Bullet"}]}]},
+ {"kind":"code","lines":["x < y","z"]},
+ {"kind":"table","header_rows":1,"rows":[["stale",""],["",""],["",""]],"kept":[0,1],"cells":[
+ {"row":0,"rows":1,"at":0,"cols":2,"text":"Header"},
+ {"row":1,"rows":1,"at":1,"cols":1,"text":"R"},
+ {"row":1,"rows":2,"at":0,"cols":1,"text":"L"},
+ {"row":2,"rows":1,"at":1,"cols":1,"text":"<end>"}],"region":{"page":1,"rect":[0,0,612,396]}},
+ {"kind":"table","rows":[["A","B"],["C","D"]]},
+ {"kind":"figure","alt":"Fig \"1\"","region":{"page":1,"rect":[153,99,459,396]},"source":[{"page":2,"rects":[[1,2,3,4]]}]},
+ {"kind":"page","page":2},
+ {"kind":"para","spans":[{"text":"Full paragraph across pages"}],"source":[{"page":1,"rects":[[0,396,306,792]],"chars":[0,14]},{"page":2,"rects":[[0,0,612,99]],"chars":[14,27]}]},
+ {"kind":"footnote","n":1,"mark":"1","spans":[{"text":"Definition"}],"source":[{"page":2,"rects":[[0,700,612,792]]}]}
+]}`
+
+func TestDarklineFlow(t *testing.T) {
+	path := darklinePDF(t)
+	bin := fakeDarkline(t, `[ "$#" = 7 ] && [ "$7" = "$EXPECTED_PDF" ] || exit 1
+echo 'diagnostic' >&2
+cat <<'JSON'
+`+richFlow+`
+JSON`)
+	t.Setenv("EXPECTED_PDF", path)
+	c := NewCache(1)
+	defer c.Close()
+	for i := range 2 {
+		ch, blocks, err := c.Chapter(t.Context(), path, DocID(path), PageHref(i), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		indexed, err := c.IndexPage(t.Context(), path, i)
+		if err != nil || !slices.Equal(indexed.Blocks, blocks) || len(ch.PDFPage.Blocks) != len(blocks) {
+			t.Fatalf("index/page mismatch: %v %v", indexed, err)
+		}
+		checkLines(t, ch.PDFPage, false)
+		for j, b := range blocks {
+			l := ch.PDFPage.Blocks[j]
+			if l.BlockID != b.BlockID || l.Text != b.Text || strings.Count(ch.HTML, `data-block-id="`+b.BlockID+`"`) != 1 {
+				t.Fatalf("anchor mismatch: %+v %+v", b, l)
+			}
+		}
+		if i == 1 {
+			if len(blocks) != 1 || blocks[0].Text != "Definition" || !strings.Contains(ch.HTML, `<aside data-sr-note="1" data-anchor="fn-df-1" id="sr-a-fn-df-1" data-block-id="b0">`) {
+				t.Fatalf("page 2: %s", ch.HTML)
+			}
+			continue
+		}
+		if len(blocks) != 13 {
+			t.Fatalf("expected 13 flow blocks: %s", ch.HTML)
+		}
+		for _, want := range []string{
+			`<h2 data-block-id="b0">Reader &lt;flow&gt;</h2>`, `<h2 data-block-id="b1">Section`, `<h3 data-block-id="b2">Detail`, `<h4 data-block-id="b3">Example`,
+			`<strong>A</strong><em>B</em><code>&lt;&amp;</code><sup>x</sup>`,
+			`<a href="https://example.org/?a=1&amp;b=2" rel="noopener noreferrer" target="_blank">web</a>`,
+			`<a href="#" data-sr-href="page:2">next</a>`,
+			`<a href="#sr-a-fn-df-1" data-sr-href="page:2" data-sr-fragment="fn-df-1" data-sr-noteref="1">1</a>`,
+			`<p class="pdf-caption" data-block-id="b5">Caption`, `<ol start="4" data-block-id="b6">`, `<ul data-block-id="b7">`,
+			"<pre data-block-id=\"b8\"><code>x &lt; y\nz</code></pre>",
+			`<table data-block-id="b9"><thead><tr><th colspan="2">Header</th>`, `<tbody><tr><td rowspan="2">L</td>`, `<td>&lt;end&gt;</td>`,
+			`<table data-block-id="b10"><tbody><tr><td>A</td>`,
+			`<figure class="pdf-figure" data-block-id="b11"><img class="sr-deferred-img" data-sr-asset="pdf:crop:0:0.25,0.125,0.75,0.5" alt="Fig &#34;1&#34;">`,
+		} {
+			if !strings.Contains(ch.HTML, want) {
+				t.Errorf("missing %q in %s", want, ch.HTML)
+			}
+		}
+		if strings.Contains(ch.HTML, "javascript:") || strings.Contains(ch.HTML, "page:3") || strings.Contains(ch.HTML, "stale") {
+			t.Errorf("unexpected markup: %s", ch.HTML)
+		}
+		for j, want := range map[int]string{4: "AB<&xwebnext1badfar", 6: "One\nTwo", 8: "x < y\nz", 9: "Header\nL\tR\n<end>", 10: "A\tB\nC\tD", 11: "", 12: "Full paragraph across pages"} {
+			if blocks[j].Text != want {
+				t.Errorf("block %d: %q", j, blocks[j].Text)
+			}
+		}
+		for j, want := range map[int][4]float64{0: {120.0 / 612, .125, .75, .375}, 11: {.25, .125, .75, .5}, 12: {0, .5, .5, 1}} {
+			if got := ch.PDFPage.Blocks[j].Rect; got != want {
+				t.Errorf("block %d rect %v want %v", j, got, want)
+			}
+		}
+	}
+	calls, err := os.ReadFile(bin + ".calls")
+	if err != nil || string(calls) != "export --to json --pages 1-2 -- "+path+"\n" {
+		t.Fatalf("export calls: %s %v", calls, err)
+	}
+}
+
+func TestDarklineFallback(t *testing.T) {
+	c := NewCache(1)
+	defer c.Close()
+	for _, tc := range []struct{ name, body string }{
+		{"absent", ""},
+		{"disabled", ""},
+		{"exit", "exit 7"},
+		{"invalid", "echo '{'"},
+		{"missing-text", `echo '{"schema":"reader.flow/1","blocks":[{"kind":"page","page":1},{"kind":"para"}]}'`},
+		{"schema", "echo '" + strings.Replace(richFlow, "reader.flow/1", "reader.flow/2", 1) + "'"},
+		{"fixed", "echo '" + strings.Replace(richFlow, `"reflows":true`, `"reflows":false`, 1) + "'"},
+		{"empty", "echo '" + strings.Replace(richFlow, `"empty":false`, `"empty":true`, 1) + "'"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := darklinePDF(t)
+			bin := fakeDarkline(t, tc.body)
+			switch tc.name {
+			case "absent":
+				t.Setenv("AGY_SIDEREAD_DARKLINE_BIN", "")
+				t.Setenv("PATH", t.TempDir())
+			case "disabled":
+				t.Setenv("AGY_SIDEREAD_DISABLE_DARKLINE", "1")
+			}
+			ch, blocks, err := c.Chapter(t.Context(), path, DocID(path), "page:1", nil)
+			if err != nil || !strings.Contains(ch.HTML, "Active Reading") {
+				t.Fatalf("fallback: %s %v", ch.HTML, err)
+			}
+			indexed, err := c.IndexPage(t.Context(), path, 0)
+			if err != nil || !slices.Equal(indexed.Blocks, blocks) {
+				t.Fatalf("fallback index: %v %v", indexed, err)
+			}
+			calls, _ := os.ReadFile(bin + ".calls")
+			if (len(calls) == 0) != (tc.name == "absent" || tc.name == "disabled") {
+				t.Errorf("calls %q", calls)
+			}
+		})
+	}
+}
+
+func TestDarklineEmptyPageOCR(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "scan.pdf")
+	writeImageOnlyPDFForOCRTest(t, path)
+	t.Setenv("AGY_SIDEREAD_DISABLE_OCR", "")
+	bin := fakeDarkline(t, `case "$1" in
+ export) echo '{"schema":"reader.flow/1","first_page":1,"page_count":2,"blocks":[{"kind":"page","page":1,"empty":true},{"kind":"para","spans":[{"text":"wrong"}]}]}' ;;
+ ocr) echo '{"page":1,"width":612,"height":792,"lines":[{"text":"Recognized scan","bbox":[10,75,300,105]}]}' ;;
+esac`)
+	c := NewCache(1)
+	defer c.Close()
+	indexed, err := c.IndexPage(t.Context(), path, 0)
+	calls, _ := os.ReadFile(bin + ".calls")
+	if err != nil || len(indexed.Blocks) == 0 || indexed.Blocks[0].Text != "Recognized scan" || strings.Count(string(calls), "\n") != 2 {
+		t.Fatalf("OCR: %v %v %q", indexed, err, calls)
+	}
+	t.Setenv("AGY_SIDEREAD_DISABLE_DARKLINE", "1")
+	if _, err := darklineOCR(t.Context(), path, 0); err == nil {
+		t.Fatal("disabled darkline OCR ran")
+	}
+}
+
+func TestDarklinePageBudget(t *testing.T) {
+	path := darklinePDF(t)
+	bin := fakeDarkline(t, `cat "$0.json"`)
+	payload := fmt.Sprintf(`{"schema":"reader.flow/1","first_page":1,"page_count":2,"blocks":[{"kind":"page","page":1},{"kind":"para","spans":[{"text":"%s"}]},{"kind":"page","page":2},{"kind":"para","spans":[{"text":"first"}]},{"kind":"para","spans":[{"text":"%s"}]}]}`, strings.Repeat("文<&", 110000), strings.Repeat("&", 200000))
+	if err := os.WriteFile(bin+".json", []byte(payload), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c := NewCache(1)
+	defer c.Close()
+	for i := range 2 {
+		ch, b, err := c.Chapter(t.Context(), path, DocID(path), PageHref(i), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		indexed, err := c.IndexPage(t.Context(), path, i)
+		h, _ := json.Marshal(ch.HTML)
+		j, _ := json.Marshal(ch.PDFPage.Blocks)
+		if err != nil || len(h)+len(j) > 380<<10 || len(b) != 1 || !utf8.ValidString(ch.HTML) || !slices.Equal(indexed.Blocks, b) || b[0].Text != ch.PDFPage.Blocks[0].Text {
+			t.Fatalf("page %d: %d bytes, %d blocks, %v", i, len(h)+len(j), len(b), err)
+		}
+		if i == 0 && (!strings.HasPrefix(b[0].Text, "文<&") || !strings.HasSuffix(b[0].Text, "…")) || i == 1 && b[0].Text != "first" {
+			t.Fatal("incorrect truncation")
+		}
+	}
+}
+
+func TestDarklineWindowBoundaries(t *testing.T) {
+	bin := fakeDarkline(t, `case "$5" in
+ 1-6) echo '{"schema":"reader.flow/1","first_page":1,"page_count":6,"blocks":[{"kind":"page","page":1},{"kind":"para","spans":[{"text":"first"}]},{"kind":"page","page":6},{"kind":"para","spans":[{"text":"sixth"}]}]}' ;;
+ 7-8) echo '{"schema":"reader.flow/1","first_page":7,"page_count":2,"blocks":[{"kind":"page","page":7},{"kind":"para","spans":[{"text":"seventh"}]},{"kind":"page","page":8,"reflows":false},{"kind":"para","spans":[{"text":"skip"}]}]}' ;;
+ *) exit 1 ;;
+esac`)
+	t.Setenv("AGY_SIDEREAD_DARKLINE_BIN", "")
+	t.Setenv("PATH", filepath.Dir(bin))
+	d := document{path: "-relative.pdf", info: BookInfo{PageCount: 8}}
+	if d.darklinePage(t.Context(), 0) != nil {
+		t.Fatal("used relative path")
+	}
+	d.path = darklinePDF(t)
+	for _, tc := range []struct {
+		i    int
+		want string
+	}{{5, "sixth"}, {7, ""}, {6, "seventh"}, {0, "first"}} {
+		page := d.darklinePage(t.Context(), tc.i)
+		if tc.want == "" {
+			if page != nil {
+				t.Fatal("used fixed page")
+			}
+			continue
+		}
+		if page == nil {
+			t.Fatalf("missing page %d", tc.i+1)
+		}
+		_, _, blocks := page.content(PageMeta{Index: tc.i, WidthPt: 612, HeightPt: 792}, 8)
+		if len(blocks) != 1 || blocks[0].Text != tc.want {
+			t.Errorf("page %d: %v", tc.i+1, blocks)
+		}
+	}
+	t.Setenv("AGY_SIDEREAD_DISABLE_DARKLINE", "1")
+	if d.darklinePage(t.Context(), 0) != nil {
+		t.Fatal("returned disabled cache entry")
+	}
+	calls, err := os.ReadFile(bin + ".calls")
+	if err != nil || string(calls) != "export --to json --pages 1-6 -- "+d.path+"\nexport --to json --pages 7-8 -- "+d.path+"\n" {
+		t.Fatalf("%s %v", calls, err)
+	}
+}
+
+func TestDarklineContinuationAndStamp(t *testing.T) {
+	path := darklinePDF(t)
+	bin := fakeDarkline(t, `echo '{"schema":"reader.flow/1","first_page":1,"page_count":2,"blocks":[
+ {"kind":"page","page":1},{"kind":"para","source":[{"page":1,"rects":[[700,-2,800,-1]]},{"page":2,"rects":[[0,0,612,792]]}],"spans":[{"text":"one paragraph"}]},
+ {"kind":"page","page":2,"reflows":true}]}'`)
+	c := NewCache(1)
+	defer c.Close()
+	next, err := c.IndexPage(t.Context(), path, 1)
+	if err != nil || len(next.Blocks) != 0 {
+		t.Fatalf("duplicate continuation: %v %v", next, err)
+	}
+	ch, b, err := c.Chapter(t.Context(), path, DocID(path), "page:1", nil)
+	if err != nil || len(b) != 1 || b[0].Text != "one paragraph" || ch.PDFPage.Blocks[0].Rect != [4]float64{.998, 0, 1, .002} {
+		t.Fatalf("owner: %v %v", ch, err)
+	}
+	if err := os.WriteFile(path, buildTestPDF(t), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.IndexPage(t.Context(), path, 0); err != nil {
+		t.Fatal(err)
+	}
+	calls, err := os.ReadFile(bin + ".calls")
+	if err != nil || strings.Count(string(calls), "\n") != 2 || !strings.Contains(string(calls), "--pages 1-3 --") {
+		t.Fatalf("stamp refresh: %s %v", calls, err)
+	}
+}
