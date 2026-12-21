@@ -330,32 +330,51 @@ input[type="search"]::-webkit-search-cancel-button {
 .sr-table-wrap {
   margin: 14px 0;
   overflow-x: auto;
-  border: 1px solid var(--sr-border);
-  border-radius: var(--sr-radius-sm);
 }
 
-.sr-table-wrap table {
+.prose table {
   width: 100%;
   border-collapse: collapse;
+  border-block: 1.5px solid var(--sr-text-secondary);
   font-family: var(--sr-font-sans);
   font-size: 12px;
   line-height: 1.45;
 }
 
-.sr-table-wrap th, .sr-table-wrap td {
+.prose th, .prose td {
   padding: 7px 10px;
   text-align: left;
-  border-bottom: 1px solid var(--sr-border);
+  font-variant-numeric: tabular-nums;
 }
 
-.sr-table-wrap th {
-  background: var(--sr-bg-secondary);
+.prose th {
   color: var(--sr-text-secondary);
-  font-weight: 500;
+  font-weight: 600;
 }
 
-.sr-table-wrap tr:last-child td {
-  border-bottom: none;
+.prose thead, .prose table > tbody:first-child > tr:first-child:has(> th) {
+  border-bottom: 1px solid var(--sr-border-strong);
+}
+
+.prose tfoot {
+  border-top: 1px solid var(--sr-border-strong);
+}
+
+.pdf-figure {
+  margin: 1.4em auto;
+  text-align: center;
+  break-inside: avoid;
+}
+.pdf-figure img {
+  display: block;
+  margin-inline: auto;
+  max-width: 100%;
+  height: auto;
+}
+.pdf-figure figcaption {
+  margin-top: .6em;
+  color: var(--sr-text-secondary);
+  font: 12px/1.55 var(--sr-font-sans);
 }
 
 .bottom-rail {
@@ -1373,6 +1392,12 @@ button:focus-visible, select:focus-visible, textarea:focus-visible, .prose a:foc
 .prose [data-block-id] {
   position: relative;
 }
+[data-sr-landed="1"] {
+  box-shadow: -3px 0 var(--sr-accent);
+}
+.sr-table-wrap > table[data-sr-landed="1"] {
+  box-shadow: inset 3px 0 var(--sr-accent);
+}
 .card-beacon-rail {
   display: inline-flex;
   align-items: center;
@@ -1912,6 +1937,9 @@ button:focus-visible, select:focus-visible, textarea:focus-visible, .prose a:foc
   white-space: nowrap;
   flex-shrink: 0;
 }
+.pdf-page-count, .pdf-zoom-group, .pdf-zoom-group button, .progress-pct, .find-count {
+  font-variant-numeric: tabular-nums;
+}
 .pdf-stage-kicker .chapter-source {
   flex: 0 1 auto;
   min-width: 0;
@@ -1934,7 +1962,12 @@ button:focus-visible, select:focus-visible, textarea:focus-visible, .prose a:foc
   box-shadow: var(--sr-shadow-card);
   container-type: inline-size;
 }
+[data-appearance="dark"] .pdf-stage {
+  background: #18181a;
+}
 .pdf-page-loading {
+  visibility: hidden;
+  animation: show-page-progress 0s 150ms forwards;
   position: absolute;
   inset: 0;
   display: flex;
@@ -1947,6 +1980,9 @@ button:focus-visible, select:focus-visible, textarea:focus-visible, .prose a:foc
   background: var(--sr-bg-secondary);
   border-radius: var(--sr-radius-sm);
 }
+@keyframes show-page-progress {
+  to { visibility: visible; }
+}
 .pdf-page-img {
   display: block;
   width: 100%;
@@ -1954,6 +1990,21 @@ button:focus-visible, select:focus-visible, textarea:focus-visible, .prose a:foc
   object-fit: fill;
   border-radius: var(--sr-radius-sm);
   user-select: none;
+  pointer-events: none;
+}
+.pdf-tile-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  overflow: hidden;
+  border-radius: inherit;
+  pointer-events: none;
+  user-select: none;
+}
+.pdf-tile-img {
+  position: absolute;
+  display: block;
+  max-width: none;
   pointer-events: none;
 }
 .pdf-rect-layer {
@@ -2004,7 +2055,17 @@ button:focus-visible, select:focus-visible, textarea:focus-visible, .prose a:foc
   user-select: text;
   cursor: text;
 }
-.pdf-text-block::selection {
+.pdf-text-line {
+  position: absolute;
+  white-space: pre;
+  line-height: 1;
+  transform-origin: left top;
+  color: transparent;
+  pointer-events: auto;
+  user-select: text;
+  cursor: text;
+}
+.pdf-text-block::selection, .pdf-text-line::selection {
   background: var(--sr-hl-selection);
   color: transparent;
 }
@@ -2026,6 +2087,7 @@ button:focus-visible, select:focus-visible, textarea:focus-visible, .prose a:foc
   cursor: crosshair;
 }
 .pdf-stage.is-crop-mode .pdf-text-block,
+.pdf-stage.is-crop-mode .pdf-text-line,
 .pdf-stage.is-crop-mode .pdf-rect-overlay {
   pointer-events: none;
 }
