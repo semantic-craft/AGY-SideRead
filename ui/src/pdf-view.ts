@@ -58,6 +58,12 @@ export function formatCropAssetHref(pageIndex: number, rect: PDFRect): string {
   return `pdf:crop:${safePage}:${x0},${y0},${x1},${y1}`
 }
 
+export function themedPDFAssetHref(assetHref: string, appearance?: string): string {
+  if (!/^pdf:(page|crop|tile):/.test(assetHref)) return assetHref
+  const base = assetHref.replace(/\?theme=.*$/, '')
+  return appearance === 'dark' ? `${base}?theme=dark` : base
+}
+
 export type CropBlockOverlap = {
   text: string
   startBlockId?: string
@@ -139,6 +145,36 @@ function estimateBlockFontCqw(block: PDFTextBlock, widthPt: number, heightPt: nu
   return ((clampedPt / widthPt) * 100).toFixed(3)
 }
 
+function boxStyle(left: number, top: number, width: number, height: number): string {
+  return `left:${(left * 100).toFixed(3)}%;top:${(top * 100).toFixed(3)}%;width:${(width * 100).toFixed(3)}%;height:${(height * 100).toFixed(3)}%`
+}
+
+function renderTextBlock(block: PDFTextBlock, widthPt: number, heightPt: number): string {
+  const [x0, y0, x1, y1] = block.rect.map(clamp01)
+  const width = Math.max(0.002, x1 - x0)
+  const height = Math.max(0.002, y1 - y0)
+  const box = boxStyle(x0, y0, width, height)
+  const id = html(block.blockId)
+  if (!block.text) {
+    return `<div class="pdf-text-block is-anchor-only" data-block-id="${id}" style="${box};pointer-events:none"></div>`
+  }
+  if (!block.lines?.length) {
+    const fontCqw = estimateBlockFontCqw(block, widthPt, heightPt)
+    return `<div class="pdf-text-block" data-block-id="${id}" style="${box};font-size:${fontCqw}cqw">${html(block.text)}</div>`
+  }
+
+  // Only the outer block is a scroll anchor. Even whitespace between spans shifts highlight offsets.
+  const lines = block.lines.map(({ rect: [lx0, ly0, lx1, ly1], text }) => {
+    const left = clamp01((lx0 - x0) / width)
+    const top = clamp01((ly0 - y0) / height)
+    const w = Math.max(0, clamp01((lx1 - x0) / width) - left)
+    const h = Math.max(0, clamp01((ly1 - y0) / height) - top)
+    const fontCqw = (h * height * heightPt / widthPt * 100).toFixed(3)
+    return `<span class="pdf-text-line" style="position:absolute;${boxStyle(left, top, w, h)};font-size:${fontCqw}cqw;line-height:1;white-space:pre;color:transparent;pointer-events:auto">${html(text).replaceAll('\r', '&#13;')}</span>`
+  }).join('')
+  return `<div class="pdf-text-block" data-block-id="${id}" data-has-lines="1" style="${box};pointer-events:none">${lines}</div>`
+}
+
 export type PDFStageOptions = {
   viewport: HTMLElement
   book: Book
@@ -182,6 +218,11 @@ export function mountPDFPageStage(options: PDFStageOptions) {
 
   let currentCards: readonly ReadingCard[] = options.initialCards
   let currentZoom: PDFZoom = options.initialZoom
+  const root = document.documentElement
+  const appearance = () => root?.dataset.appearance === 'dark' ? 'dark' : 'light'
+  let currentAppearance = appearance()
+  let pageRequest: AbortController | undefined
+  let tileRequests: AbortController | undefined
   let cropMode = options.initialCropMode
   let activeCropRect: PDFRect | undefined
 
@@ -202,6 +243,7 @@ export function mountPDFPageStage(options: PDFStageOptions) {
       <div class="pdf-stage" data-testid="${TEST_IDS.pdfStage}" style="aspect-ratio: ${widthPt} / ${heightPt}">
         <div class="pdf-page-loading" data-pdf-loading>正在渲染第 ${html(pageLabel)} 页…</div>
         <img class="pdf-page-img" alt="第 ${html(pageLabel)} 页" draggable="false" hidden>
+        <div class="pdf-tile-layer" style="position:absolute;inset:0;pointer-events:none;overflow:hidden"></div>
         <div class="pdf-rect-layer"></div>
         <div class="pdf-text-layer"></div>
         <div class="pdf-crop-layer"></div>
@@ -211,20 +253,13 @@ export function mountPDFPageStage(options: PDFStageOptions) {
   const zoomBar = wrap.querySelector<HTMLElement>('.pdf-zoom-group')!
   const stage = wrap.querySelector<HTMLElement>('.pdf-stage')!
   const loadingEl = wrap.querySelector<HTMLElement>('[data-pdf-loading]')!
-  const pageImg = wrap.querySelector<HTMLImageElement>('.pdf-page-img')!
+  let pageImg = wrap.querySelector<HTMLImageElement>('.pdf-page-img')!
+  const tileLayer = wrap.querySelector<HTMLElement>('.pdf-tile-layer')!
   const rectLayer = wrap.querySelector<HTMLElement>('.pdf-rect-layer')!
   const textLayer = wrap.querySelector<HTMLElement>('.pdf-text-layer')!
   const cropLayer = wrap.querySelector<HTMLElement>('.pdf-crop-layer')!
 
-  textLayer.innerHTML = pdfPage.blocks.map(block => {
-    const [x0, y0, x1, y1] = block.rect
-    const left = (clamp01(x0) * 100).toFixed(3)
-    const top = (clamp01(y0) * 100).toFixed(3)
-    const width = (Math.max(0.002, clamp01(x1) - clamp01(x0)) * 100).toFixed(3)
-    const height = (Math.max(0.002, clamp01(y1) - clamp01(y0)) * 100).toFixed(3)
-    const fontCqw = estimateBlockFontCqw(block, widthPt, heightPt)
-    return `<div class="pdf-text-block" data-block-id="${html(block.blockId)}" style="left:${left}%;top:${top}%;width:${width}%;height:${height}%;font-size:${fontCqw}cqw">${html(block.text)}</div>`
-  }).join('')
+  textLayer.innerHTML = pdfPage.blocks.map(block => renderTextBlock(block, widthPt, heightPt)).join('')
 
   viewport.append(wrap)
 
@@ -246,10 +281,14 @@ export function mountPDFPageStage(options: PDFStageOptions) {
       stage.style.maxWidth = 'none'
       viewport.classList.add('is-pdf-zoomed')
     }
+    refreshTiles()
   }
 
   function applyCropModeClass() {
     stage.classList.toggle('is-crop-mode', cropMode)
+    for (const line of textLayer.querySelectorAll<HTMLElement>('.pdf-text-line')) {
+      line.style.pointerEvents = cropMode ? 'none' : 'auto'
+    }
   }
 
   function clearCropSelection() {
@@ -461,22 +500,110 @@ export function mountPDFPageStage(options: PDFStageOptions) {
     options.onZoomChange(zoom)
   }
 
-  function loadPageImage() {
-    void call('get_asset', { docId: book.docId, assetHref: pdfPage.assetHref }, signal).then(({ dataUri }) => {
-      if (signal.aborted || !/^data:image\//i.test(dataUri)) return
-      pageImg.addEventListener('load', () => {
-        if (signal.aborted) return
-        loadingEl.hidden = true
-        pageImg.hidden = false
-        options.onPageImageLoaded?.()
-      }, { once: true, signal })
-      pageImg.src = dataUri
-    }, error => {
-      if (!signal.aborted) {
-        loadingEl.textContent = '原版页渲染失败，可切换至流式重排查看正文'
-        options.onError(error)
+  function refreshTiles() {
+    tileRequests?.abort()
+    if (signal.aborted || currentZoom === 'fit' || currentZoom === '100') return
+    const dpi = currentZoom === '130' ? 216 : 264
+    tileRequests = new AbortController()
+    const tileSignal = tileRequests.signal
+    let observer: IntersectionObserver | undefined
+
+    function loadTile(img: HTMLImageElement) {
+      const assetHref = img.dataset.tileHref
+      if (!assetHref || tileSignal.aborted) return
+      delete img.dataset.tileHref
+      observer?.unobserve(img)
+      void call('get_asset', { docId: book.docId, assetHref }, tileSignal).then(({ dataUri }) => {
+        if (tileSignal.aborted || !/^data:image\//i.test(dataUri)) return
+        img.addEventListener('load', () => {
+          img.style.visibility = 'visible'
+        }, { once: true, signal: tileSignal })
+        img.src = dataUri
+      }, () => { /* The preview remains visible beneath missing tiles. */ })
+    }
+
+    const timer = setTimeout(() => {
+      if (typeof IntersectionObserver !== 'undefined') {
+        observer = new IntersectionObserver(entries => {
+          for (const entry of entries) {
+            if (entry.isIntersecting) loadTile(entry.target as HTMLImageElement)
+          }
+        }, { root: viewport, rootMargin: '160px' })
       }
+      for (let row = 0; row < 3; row++) {
+        for (let col = 0; col < 2; col++) {
+          const x0 = col / 2, x1 = (col + 1) / 2
+          const y0 = round4(row / 3), y1 = round4((row + 1) / 3)
+          const href = `pdf:tile:${pdfPage.pageIndex}:${dpi}:${x0},${y0},${x1},${y1}`
+          const img = document.createElement('img')
+          img.className = 'pdf-tile-img'
+          img.alt = ''
+          img.draggable = false
+          img.dataset.tileHref = themedPDFAssetHref(href, currentAppearance)
+          // Keep a measurable slot for IntersectionObserver before the image loads.
+          img.style.cssText = `position:absolute;${boxStyle(x0, y0, x1 - x0, y1 - y0)}`
+          img.style.visibility = 'hidden'
+          tileLayer.append(img)
+          if (observer) observer.observe(img)
+          else loadTile(img)
+        }
+      }
+    }, 100)
+    tileSignal.addEventListener('abort', () => {
+      clearTimeout(timer)
+      observer?.disconnect()
+      tileLayer.replaceChildren()
+    }, { once: true })
+  }
+
+  let previewLoaded = false
+  function loadPageImage(assetHref = themedPDFAssetHref(pdfPage.assetHref, currentAppearance)) {
+    if (signal.aborted) return
+    pageRequest?.abort()
+    pageRequest = new AbortController()
+    const pageSignal = pageRequest.signal
+    function failed(error: unknown) {
+      if (pageSignal.aborted) return
+      // Older renderers reject theme queries. Keep the first page readable there too.
+      const base = themedPDFAssetHref(pdfPage.assetHref)
+      if (!previewLoaded && assetHref !== base) return loadPageImage(base)
+      loadingEl.textContent = '原版页渲染失败，可切换至流式重排查看正文'
+      options.onError(error)
+    }
+    void call('get_asset', { docId: book.docId, assetHref }, pageSignal).then(({ dataUri }) => {
+      if (pageSignal.aborted) return
+      if (!/^data:image\//i.test(dataUri)) return failed(new Error('无效的 PDF 页面图片'))
+      const next = document.createElement('img')
+      next.className = 'pdf-page-img'
+      next.alt = pageImg.alt
+      next.draggable = false
+      next.addEventListener('load', () => {
+        pageImg.replaceWith(next)
+        pageImg = next
+        loadingEl.hidden = true
+        tileLayer.style.opacity = assetHref === themedPDFAssetHref(pdfPage.assetHref, currentAppearance) ? '1' : '0'
+        if (!previewLoaded) {
+          previewLoaded = true
+          options.onPageImageLoaded?.()
+        }
+      }, { once: true, signal: pageSignal })
+      next.addEventListener('error', () => failed(new Error('PDF 页面图片加载失败')), { once: true, signal: pageSignal })
+      next.src = dataUri
+    }, failed)
+  }
+
+  if (typeof MutationObserver !== 'undefined') {
+    const observer = new MutationObserver(() => {
+      const next = appearance()
+      if (signal.aborted || next === currentAppearance) return
+      currentAppearance = next
+      // Avoid painting tiles from one theme over a preview from another.
+      tileLayer.style.opacity = '0'
+      if (pageRequest) loadPageImage()
+      refreshTiles()
     })
+    observer.observe(root, { attributes: true, attributeFilter: ['data-appearance'] })
+    signal.addEventListener('abort', () => observer.disconnect(), { once: true })
   }
 
   if (typeof IntersectionObserver === 'undefined') {
@@ -494,6 +621,8 @@ export function mountPDFPageStage(options: PDFStageOptions) {
   }
 
   signal.addEventListener('abort', () => {
+    pageRequest?.abort()
+    tileRequests?.abort()
     viewport.classList.remove('is-pdf-zoomed')
     wrap.remove()
   }, { once: true })
