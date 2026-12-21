@@ -75,14 +75,19 @@ func sharesRow(lines []pdfRun, i int) bool {
 func structurePage(lines, figures []pdfRun, meta PageMeta, m *Measures, toc []epub.TOCNode) []pdfRun {
 	titles := map[string]string{}
 	outlineTitles(toc, meta, titles)
-	kept := make([]pdfRun, 0, len(lines)) // Row checks need the original runs.
+	// Protect complete tables before filtering recurring headers and footers.
+	lines = groupTables(lines, m.bodySize)
+	lines = slices.DeleteFunc(lines, func(line pdfRun) bool {
+		return line.kind == "" && m.furniture[edgeKey(line, meta)] && line.size() <= 1.1*m.bodySize &&
+			!pageNumber.MatchString(line.text) && titles[strings.ToLower(strings.Join(strings.Fields(line.text), ""))] == ""
+	})
+	kept := make([]pdfRun, 0, len(lines))
 	margin := meta.WidthPt
 	refs := map[string]bool{}
 	for i, line := range lines {
 		key := edgeKey(line, meta)
 		heading := titles[strings.ToLower(strings.Join(strings.Fields(line.text), ""))]
-		if key != "" && heading == "" && (pageNumber.MatchString(line.text) ||
-			(m.furniture[key] && line.size() <= 1.1*m.bodySize)) && !sharesRow(lines, i) {
+		if key != "" && heading == "" && pageNumber.MatchString(line.text) && !sharesRow(lines, i) {
 			continue
 		}
 		if heading != "" {
@@ -96,8 +101,7 @@ func structurePage(lines, figures []pdfRun, meta PageMeta, m *Measures, toc []ep
 			}
 		}
 	}
-	lines = groupTables(kept, m.bodySize)
-	lines = readingOrder(append(lines, figures...), meta.WidthPt, m.bodySize)
+	lines = readingOrder(append(kept, figures...), meta.WidthPt, m.bodySize)
 	notes := map[string]bool{}
 	for i := range lines {
 		l := &lines[i]

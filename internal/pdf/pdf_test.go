@@ -584,7 +584,7 @@ func TestTrackedCapitalsWithSyntheticSpaces(t *testing.T) {
 
 func TestFlowEdgeTableAndStandalonePageNumbers(t *testing.T) {
 	meta := PageMeta{WidthPt: 612, HeightPt: 792}
-	m := &Measures{bodySize: 12, furniture: map[string]bool{"bottom:#": true}}
+	m := &Measures{bodySize: 12, furniture: map[string]bool{"bottom:#": true, "bottom:journal": true, "bottom:issue": true}}
 	run := func(text string, x, y float64) pdfRun {
 		return pdfRun{text: text, left: x, right: x + 60, top: y + 6, bottom: y - 6}
 	}
@@ -593,6 +593,7 @@ func TestFlowEdgeTableAndStandalonePageNumbers(t *testing.T) {
 			run("1", 300, 770),
 			run("Region", 48, y+18), run("Revenue", 198, y+18), run("Costs", 348, y+18),
 			run("South", 48, y), run("4321", 198, y), run("8765", 348, y),
+			run("Journal", 48, 70), run("Issue", 348, 70), run("9", 500, 70),
 			run("Page 12", 300, 45), run("- 4 -", 300, 20),
 		}
 		h, _, blocks := buildPageContent(structurePage(lines, nil, meta, m, nil), meta)
@@ -600,6 +601,12 @@ func TestFlowEdgeTableAndStandalonePageNumbers(t *testing.T) {
 			!strings.Contains(h, "<table ") || !strings.Contains(h, "<tr><td>South</td>\t<td>4321</td>\t<td>8765</td></tr>") {
 			t.Errorf("y=%g: expected only the intact table, got %s", y, h)
 		}
+	}
+	// A row without a table header still has a numeric value, not a page number.
+	lines := []pdfRun{run("Total", 48, 104), run("4321", 198, 98)}
+	h, _, _ := buildPageContent(structurePage(lines, nil, meta, m, nil), meta)
+	if !strings.Contains(h, "4321") {
+		t.Errorf("lost a value sharing the row: %s", h)
 	}
 }
 

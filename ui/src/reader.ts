@@ -566,7 +566,8 @@ export function mountReader(
   function anchoredBlocksForCurrentChapter(blockIds: readonly string[]): Set<string> {
     const anchored = new Set<string>()
     for (const card of chapterCards) {
-      for (const anchor of card.anchors) {
+      for (const saved of card.anchors) {
+        const anchor = highlights?.locations.get(saved) ?? saved
         if ((anchor.docId || card.docId) !== book.docId || anchor.chapterHref !== chapter.chapterHref) continue
         if (anchor.startBlockId) {
           for (const id of blocksBetween(blockIds, anchor.startBlockId, anchor.endBlockId || anchor.startBlockId)) {

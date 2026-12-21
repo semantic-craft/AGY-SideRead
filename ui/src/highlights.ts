@@ -341,6 +341,7 @@ export function mountHighlights(
   actions: HighlightSurfaceActions,
   signal: AbortSignal,
 ) {
+  const locations = new Map<CardAnchor, CardAnchor>()
   let currentCards = initialCards
   let paintedRanges: { card: ReadingCard; anchor: CardAnchor; range: Range }[] = []
   let toolbar: HTMLElement | undefined
@@ -392,6 +393,7 @@ export function mountHighlights(
   }
 
   function draw(cards: ReadingCard[]) {
+    locations.clear()
     currentCards = cards
     if (noteCardId && !currentCards.some(card => card.id === noteCardId)) clearNote()
     paintedRanges = []
@@ -422,6 +424,7 @@ export function mountHighlights(
         if (anchor.kind === 'flow') {
           const charSpans = resolveFlowQuoteSpan(slices, anchor.startBlockId, anchor.endBlockId, anchor.quote)
           if (charSpans?.length) {
+            locations.set(anchor, { ...anchor, startBlockId: charSpans[0].blockId, endBlockId: charSpans.at(-1)!.blockId })
             addBeacon(charSpans[0].blockId, card)
             for (const seg of charSpans) {
               const blockEl = elById.get(seg.blockId)
@@ -470,7 +473,8 @@ export function mountHighlights(
     clearToolbar()
     getSelection()?.removeAllRanges()
     const existingCard = target.card
-    const primaryAnchor = existingCard?.anchors.find(a => matchesSurface(existingCard, a)) ?? target.draft?.anchor
+    const saved = existingCard?.anchors.find(a => matchesSurface(existingCard, a))
+    const primaryAnchor = saved ? locations.get(saved) ?? saved : target.draft?.anchor
     const blockId = primaryAnchor?.startBlockId
     if (!blockId) return
     const block = blockAt(prose, blockId)
@@ -759,5 +763,5 @@ export function mountHighlights(
     }
   }, { once: true })
   draw(initialCards)
-  return { draw, dismissSelection: clearToolbar }
+  return { draw, locations, dismissSelection: clearToolbar }
 }

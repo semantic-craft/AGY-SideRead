@@ -887,6 +887,9 @@ test('mountHighlights and mountPDFPageStage isolate cross-book anchors and prese
     assert.equal(painted.startContainer, b0.textNode)
     assert.equal(painted.endOffset, 'Shared opening sentence'.length)
     assert.equal(b1.rails.length, 0)
+    assert.equal(surface.locations.get(shifted).startBlockId, 'b0')
+    assert.equal(surface.locations.get(shifted).endBlockId, 'b0')
+    assert.equal(shifted.startBlockId, 'b1')
     controller.abort()
 
     const { mountPDFPageStage } = await import('../src/pdf-view.ts')

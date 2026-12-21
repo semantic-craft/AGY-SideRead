@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -59,14 +60,14 @@ func (s *Store) index(ctx context.Context, id string, stamp SourceStamp, chapter
 	}
 	sameSource := err == nil && existing == stamp
 	if sameSource && indexedAt > 0 {
-		if full || len(chapters) != 1 || len(chapters[0].Blocks) == 0 {
+		if full || len(chapters) != 1 || !slices.ContainsFunc(chapters[0].Blocks, func(b BlockText) bool { return b.Text != "" }) {
 			return nil
 		}
 		// OCR can populate a previously empty page. A partial write below
 		// also schedules the other pages for the next full-book search.
 		var populated bool
 		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM chapter_blocks
-			WHERE doc_id=? AND chapter_href=?)`, id, chapters[0].Href).Scan(&populated)
+			WHERE doc_id=? AND chapter_href=? AND text<>'')`, id, chapters[0].Href).Scan(&populated)
 		if err != nil || populated {
 			return err
 		}

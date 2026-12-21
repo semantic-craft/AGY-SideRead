@@ -40,6 +40,11 @@ func newTestApp(t *testing.T, zoteroDir string) *App {
 }
 
 func TestSearchRecoversAfterEnablingOCR(t *testing.T) {
+	t.Run("empty", func(t *testing.T) { testSearchOCR(t, "50 50 10 10 re f") })
+	t.Run("figureOnly", func(t *testing.T) { testSearchOCR(t, "50 50 100 100 re f") })
+}
+
+func testSearchOCR(t *testing.T, graphic string) {
 	ctx := t.Context()
 	app := newTestApp(t, "")
 	path := filepath.Join(t.TempDir(), "scan.pdf")
@@ -50,7 +55,7 @@ func TestSearchRecoversAfterEnablingOCR(t *testing.T) {
 	}
 	// Replace both text streams with graphics, preserving PDF lengths and xref offsets.
 	data = regexp.MustCompile("(?s)BT\n.*?\nET").ReplaceAllFunc(data, func(stream []byte) []byte {
-		return []byte(fmt.Sprintf("%-*s", len(stream), "50 50 10 10 re f"))
+		return []byte(fmt.Sprintf("%-*s", len(stream), graphic))
 	})
 	if err := os.WriteFile(path, data, 0600); err != nil {
 		t.Fatal(err)
@@ -73,6 +78,9 @@ func TestSearchRecoversAfterEnablingOCR(t *testing.T) {
 	}
 	if out := search("book"); !out.Indexed || len(out.Matches) != 0 {
 		t.Fatalf("OCR disabled: %+v", out)
+	}
+	if out := search("chapter"); !out.Indexed || len(out.Matches) != 0 {
+		t.Fatalf("still disabled: %+v", out)
 	}
 	t.Setenv("AGY_SIDEREAD_DISABLE_OCR", "0")
 	if out := search("chapter"); out.Indexed || len(out.Matches) != 1 || out.Matches[0].ChapterHref != "page:1" || out.Matches[0].BlockID != "b0" {
