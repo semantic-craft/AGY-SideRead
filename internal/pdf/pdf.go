@@ -546,7 +546,7 @@ func (c *Cache) Chapter(ctx context.Context, filename, docID, href string, index
 		return epub.ChapterContent{}, nil, err
 	}
 	meta := d.info.Pages[pageIdx]
-	flowHTML, layout, blocks, err := d.extractPageContent(ctx, c, inst, meta)
+	flowHTML, layout, blocks, err := d.extractPageContent(ctx, c, inst, meta, true)
 	if err != nil {
 		return epub.ChapterContent{}, nil, err
 	}
@@ -580,7 +580,7 @@ func (c *Cache) IndexPage(ctx context.Context, filename string, pageIdx int) (st
 		return store.IndexedChapter{}, fmt.Errorf("%w: page is outside the PDF document", ErrInvalidInput)
 	}
 	meta := d.info.Pages[pageIdx]
-	_, _, blocks, err := d.extractPageContent(ctx, c, inst, meta)
+	_, _, blocks, err := d.extractPageContent(ctx, c, inst, meta, false)
 	if err != nil {
 		return store.IndexedChapter{}, err
 	}
@@ -661,9 +661,9 @@ func (d *document) measure(ctx context.Context, inst pdfium.Pdfium) error {
 	return nil
 }
 
-func (d *document) extractPageContent(ctx context.Context, c *Cache, inst pdfium.Pdfium, meta PageMeta) (string, *epub.PDFPageLayout, []epub.BlockText, error) {
+func (d *document) extractPageContent(ctx context.Context, c *Cache, inst pdfium.Pdfium, meta PageMeta, needLayout bool) (string, *epub.PDFPageLayout, []epub.BlockText, error) {
 	flowPage := d.darklinePage(ctx, meta.Index)
-	if flowPage != nil && !flowPage.fixed {
+	if flowPage != nil && !flowPage.fixed && (!needLayout || !flowPage.straddled) {
 		flow, layout, blocks := flowPage.content(meta, d.info.PageCount)
 		return flow, layout, blocks, nil
 	}
@@ -702,6 +702,13 @@ func (d *document) extractPageContent(ctx context.Context, c *Cache, inst pdfium
 	}
 	figures := pageFigures(inst, page, meta, lines)
 	paras := structurePage(lines, figures, meta, d.measures, d.info.TOC)
+	if flowPage != nil && !flowPage.fixed {
+		// Preserve Darkline's unified cross-page prose for flow HTML and FTS blocks,
+		// while giving Original Page Mode strictly this physical page's text and geometry.
+		flow, _, blocks := flowPage.content(meta, d.info.PageCount)
+		_, physLayout, _ := buildPageContent(paras, meta)
+		return flow, fitPhysicalLayout(flow, physLayout), blocks, nil
+	}
 	flow, layout, blocks := buildPageContent(paras, meta)
 	if flowPage != nil {
 		flow = flowPage.linkFixedNotes(flow, layout)

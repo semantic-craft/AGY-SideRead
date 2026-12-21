@@ -143,7 +143,7 @@ func Open(dir string) (*Store, error) {
 	if err := file.Close(); err != nil {
 		return nil, err
 	}
-	dsn := url.URL{Scheme: "file", Path: path, RawQuery: "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(ON)"}
+	dsn := url.URL{Scheme: "file", Path: path, RawQuery: "_pragma=busy_timeout(15000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(ON)"}
 	db, err := sql.Open("sqlite", dsn.String())
 	if err != nil {
 		return nil, err
@@ -169,7 +169,7 @@ func OpenReadOnly(dir string) (*Store, error) {
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("reader database is not a regular file: %s", path)
 	}
-	dsn := url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro&_pragma=query_only(ON)&_pragma=busy_timeout(5000)"}
+	dsn := url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro&_pragma=query_only(ON)&_pragma=busy_timeout(15000)"}
 	deadline := time.Now().Add(readOnlyInitTimeout)
 	var lastErr error
 	for {

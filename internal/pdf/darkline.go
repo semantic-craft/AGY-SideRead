@@ -85,9 +85,10 @@ type flowBlock struct {
 // The JSON and note destinations are one-based. Only window starts and
 // SideRead page indices are zero-based.
 type flowPage struct {
-	blocks []*flowBlock
-	notes  map[int]int
-	fixed  bool
+	blocks    []*flowBlock
+	notes     map[int]int
+	fixed     bool
+	straddled bool
 }
 
 type flowWindow struct {
@@ -205,7 +206,11 @@ func groupFlow(blocks []flowBlock, first, last int) map[int]*flowPage {
 					continue
 				}
 				for _, s := range b.Source {
-					if s.Page == owner || s.Page < first || s.Page > last {
+					if s.Page <= 0 || s.Page == owner {
+						continue
+					}
+					p.straddled = true
+					if s.Page < first || s.Page > last {
 						continue
 					}
 					if fallback[owner] != fallback[s.Page] {
@@ -215,6 +220,7 @@ func groupFlow(blocks []flowBlock, first, last int) map[int]*flowPage {
 					if pages[s.Page] == nil {
 						pages[s.Page] = &flowPage{notes: notes}
 					}
+					pages[s.Page].straddled = true
 				}
 			}
 		}
@@ -541,4 +547,20 @@ func (p *flowPage) content(meta PageMeta, pageCount int) (string, *epub.PDFPageL
 	}
 	body.WriteString(closeTag)
 	return body.String(), layout, blocks
+}
+
+func fitPhysicalLayout(flowHTML string, layout *epub.PDFPageLayout) *epub.PDFPageLayout {
+	if layout == nil || jsonSize(flowHTML)+jsonSize(layout.Blocks) <= maxPageHTMLBytes {
+		return layout
+	}
+	for i := range layout.Blocks {
+		layout.Blocks[i].Lines = nil
+		if jsonSize(flowHTML)+jsonSize(layout.Blocks) <= maxPageHTMLBytes {
+			return layout
+		}
+	}
+	for len(layout.Blocks) > 0 && jsonSize(flowHTML)+jsonSize(layout.Blocks) > maxPageHTMLBytes {
+		layout.Blocks = layout.Blocks[:len(layout.Blocks)-1]
+	}
+	return layout
 }

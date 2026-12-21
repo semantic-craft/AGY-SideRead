@@ -55,8 +55,8 @@ const richFlow = `{"schema":"reader.flow/1","first_page":1,"page_count":2,"body_
  {"row":2,"rows":1,"at":1,"cols":1,"text":"<end>"}],"region":{"page":1,"rect":[0,0,612,396]}},
  {"kind":"table","rows":[["A","B"],["C","D"]]},
  {"kind":"figure","alt":"Fig \"1\"","region":{"page":1,"rect":[153,99,459,396]},"source":[{"page":2,"rects":[[1,2,3,4]]}]},
+ {"kind":"para","spans":[{"text":"Bottom paragraph on page one"}],"source":[{"page":1,"rects":[[0,396,306,792]],"chars":[0,28]}]},
  {"kind":"page","page":2},
- {"kind":"para","spans":[{"text":"Full paragraph across pages"}],"source":[{"page":1,"rects":[[0,396,306,792]],"chars":[0,14]},{"page":2,"rects":[[0,0,612,99]],"chars":[14,27]}]},
  {"kind":"footnote","n":1,"mark":"1","spans":[{"text":"Definition"}],"source":[{"page":2,"rects":[[0,700,612,792]]}]}
 ]}`
 
@@ -114,7 +114,7 @@ JSON`)
 		if strings.Contains(ch.HTML, "javascript:") || strings.Contains(ch.HTML, "page:3") || strings.Contains(ch.HTML, "stale") {
 			t.Errorf("unexpected markup: %s", ch.HTML)
 		}
-		for j, want := range map[int]string{4: "AB<&xwebnext1badfar", 6: "One\nTwo", 8: "x < y\nz", 9: "Header\nL\tR\n<end>", 10: "A\tB\nC\tD", 11: "", 12: "Full paragraph across pages"} {
+		for j, want := range map[int]string{4: "AB<&xwebnext1badfar", 6: "One\nTwo", 8: "x < y\nz", 9: "Header\nL\tR\n<end>", 10: "A\tB\nC\tD", 11: "", 12: "Bottom paragraph on page one"} {
 			if blocks[j].Text != want {
 				t.Errorf("block %d: %q", j, blocks[j].Text)
 			}
@@ -262,18 +262,33 @@ esac`)
 
 func TestDarklineContinuationAndStamp(t *testing.T) {
 	path := darklinePDF(t)
+	if err := os.WriteFile(path, buildTestPDF(t,
+		"BT /F1 12 Tf 72 120 Td (Physical page one start) Tj ET",
+		"BT /F1 12 Tf 72 700 Td (Physical page two continuation) Tj ET",
+	), 0600); err != nil {
+		t.Fatal(err)
+	}
 	bin := fakeDarkline(t, `echo '{"schema":"reader.flow/1","first_page":1,"page_count":2,"blocks":[
- {"kind":"page","page":1},{"kind":"para","source":[{"page":1,"rects":[[700,-2,800,-1]]},{"page":2,"rects":[[0,0,612,792]]}],"spans":[{"text":"one paragraph"}]},
+ {"kind":"page","page":1},{"kind":"para","source":[{"page":1,"rects":[[72,660,300,680]]},{"page":2,"rects":[[72,80,320,100]]}],"spans":[{"text":"Physical page one start Physical page two continuation"}]},
  {"kind":"page","page":2,"reflows":true}]}'`)
 	c := NewCache(1)
 	defer c.Close()
 	next, err := c.IndexPage(t.Context(), path, 1)
 	if err != nil || len(next.Blocks) != 0 {
-		t.Fatalf("duplicate continuation: %v %v", next, err)
+		t.Fatalf("duplicate continuation in FTS index: %v %v", next, err)
 	}
-	ch, b, err := c.Chapter(t.Context(), path, DocID(path), "page:1", nil)
-	if err != nil || len(b) != 1 || b[0].Text != "one paragraph" || ch.PDFPage.Blocks[0].Rect != [4]float64{.998, 0, 1, .002} {
-		t.Fatalf("owner: %v %v", ch, err)
+	ch1, b1, err := c.Chapter(t.Context(), path, DocID(path), "page:1", nil)
+	if err != nil || len(b1) != 1 || b1[0].Text != "Physical page one start Physical page two continuation" {
+		t.Fatalf("owner flow/FTS blocks: %v %v", ch1, err)
+	}
+	// Original Page Mode on page 1 must only expose physical page-1 text (never page-2 text in page-1 crop quotes).
+	if len(ch1.PDFPage.Blocks) != 1 || ch1.PDFPage.Blocks[0].Text != "Physical page one start" {
+		t.Fatalf("page 1 physical layout leaked page-2 text: %+v", ch1.PDFPage.Blocks)
+	}
+	// Original Page Mode on page 2 must still expose page-2's physical continuation text for selection/crops.
+	ch2, b2, err := c.Chapter(t.Context(), path, DocID(path), "page:2", nil)
+	if err != nil || len(b2) != 0 || len(ch2.PDFPage.Blocks) != 1 || ch2.PDFPage.Blocks[0].Text != "Physical page two continuation" {
+		t.Fatalf("page 2 physical layout missing continuation: flowBlocks=%+v layout=%+v err=%v", b2, ch2.PDFPage.Blocks, err)
 	}
 	if err := os.WriteFile(path, buildTestPDF(t), 0600); err != nil {
 		t.Fatal(err)
