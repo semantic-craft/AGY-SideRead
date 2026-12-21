@@ -1088,4 +1088,25 @@ func TestDarklineSnapshot(t *testing.T) {
 	if got := snapshot(); got != nil {
 		t.Errorf("non-PDF: %v", got)
 	}
+
+	// Switching between builtin and darkline invalidates and rebuilds the full-book FTS index.
+	flowBin := filepath.Join(dir, "darkline-flow")
+	flowScript := `#!/bin/sh
+echo '{"schema":"reader.flow/1","first_page":1,"page_count":3,"blocks":[{"kind":"page","page":1,"empty":false},{"kind":"para","spans":[{"text":"DarklineExclusiveFlowToken"}],"source":[{"page":1,"rects":[[72,72,300,90]]}]},{"kind":"page","page":2,"empty":false},{"kind":"para","spans":[{"text":"Page two"}],"source":[{"page":2,"rects":[[72,72,200,90]]}]},{"kind":"page","page":3,"empty":true}]}'
+`
+	if err := os.WriteFile(flowBin, []byte(flowScript), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGY_SIDEREAD_DISABLE_DARKLINE", "1")
+	pdfDoc := callTool(t, ctx, session, "open_sideread", map[string]any{"pdfPath": path})["targetDocId"]
+	builtinSearch := callTool(t, ctx, session, "sideread_query", map[string]any{"action": "search", "docId": pdfDoc, "scope": "book", "query": "DarklineExclusiveFlowToken"})
+	if matches, _ := builtinSearch["matches"].([]any); len(matches) != 0 {
+		t.Fatalf("builtin search should not have darkline token: %+v", builtinSearch)
+	}
+	t.Setenv("AGY_SIDEREAD_DISABLE_DARKLINE", "0")
+	t.Setenv("AGY_SIDEREAD_DARKLINE_BIN", flowBin)
+	dlSearch := callTool(t, ctx, session, "sideread_query", map[string]any{"action": "search", "docId": pdfDoc, "scope": "book", "query": "DarklineExclusiveFlowToken"})
+	if matches, _ := dlSearch["matches"].([]any); len(matches) != 1 {
+		t.Fatalf("enabling darkline should re-index book automatically, got: %+v", dlSearch)
+	}
 }

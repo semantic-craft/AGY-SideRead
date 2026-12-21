@@ -195,13 +195,20 @@ func checkStamp(path string, expected store.SourceStamp) error {
 	return nil
 }
 
+func pdfIndexStamp(b zotero.BookItem, raw store.SourceStamp) store.SourceStamp {
+	if b.Kind == "pdf" && pdf.ActiveEngine() == "darkline" && raw.Size > 0 {
+		raw.Size = -raw.Size
+	}
+	return raw
+}
+
 func (a *App) indexChapter(ctx context.Context, b zotero.BookItem, stamp store.SourceStamp, chapter epub.ChapterContent, blocks []epub.BlockText) error {
 	a.indexMu.Lock()
 	defer a.indexMu.Unlock()
 	if err := checkStamp(b.SourcePath, stamp); err != nil {
 		return err
 	}
-	return a.store.IndexChapter(ctx, b.DocID, stamp, chapterEntry(chapter, blocks))
+	return a.store.IndexChapter(ctx, b.DocID, pdfIndexStamp(b, stamp), chapterEntry(chapter, blocks))
 }
 
 func (a *App) searchBook(ctx context.Context, in SearchInput) (SearchOutput, error) {
@@ -222,7 +229,8 @@ func (a *App) searchBook(ctx context.Context, in SearchInput) (SearchOutput, err
 	if err != nil {
 		return out, err
 	}
-	out.Indexed, err = a.store.BookIndexed(ctx, book.DocID, stamp)
+	idxStamp := pdfIndexStamp(book, stamp)
+	out.Indexed, err = a.store.BookIndexed(ctx, book.DocID, idxStamp)
 	if err != nil {
 		return out, err
 	}
@@ -238,7 +246,7 @@ func (a *App) searchBook(ctx context.Context, in SearchInput) (SearchOutput, err
 			if err := checkStamp(book.SourcePath, stamp); err != nil {
 				return out, err
 			}
-			if err := a.store.IndexBook(ctx, book.DocID, stamp, entries); err != nil {
+			if err := a.store.IndexBook(ctx, book.DocID, idxStamp, entries); err != nil {
 				return out, err
 			}
 			out.Indexed = true
@@ -253,11 +261,11 @@ func (a *App) searchBook(ctx context.Context, in SearchInput) (SearchOutput, err
 			if err := checkStamp(book.SourcePath, stamp); err != nil {
 				return out, err
 			}
-			if err := a.store.IndexChapter(ctx, book.DocID, stamp, entry); err != nil {
+			if err := a.store.IndexChapter(ctx, book.DocID, idxStamp, entry); err != nil {
 				return out, err
 			}
 			if out.Indexed {
-				if out.Indexed, err = a.store.BookIndexed(ctx, book.DocID, stamp); err != nil {
+				if out.Indexed, err = a.store.BookIndexed(ctx, book.DocID, idxStamp); err != nil {
 					return out, err
 				}
 			}
