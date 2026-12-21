@@ -170,7 +170,7 @@ export function mountReader(
           <div class="rail-center">
             <button type="button" class="nav-btn is-jump-back" data-jump-back hidden>${icon('back', 12)}返回原处</button>
             <div class="dog-ear-bar" role="group" aria-label="折角书签"></div>
-            <span class="rail-meta" data-progress></span>
+            <span class="rail-meta progress-pct" data-progress></span>
           </div>
           <button type="button" class="nav-btn" data-next data-testid="${TEST_IDS.readerNextBtn}">${book.kind === 'pdf' ? '下一页' : '下一章'}${icon('right', 13)}</button>
         </footer>
@@ -811,15 +811,30 @@ export function mountReader(
 
   function snapshot(): Progress {
     const { top, bottom } = viewport.getBoundingClientRect()
+    const pageMode = isPdfPageMode()
+    const visible: { block: HTMLElement; rect: DOMRect }[] = []
+    let firstTop = Infinity
     let block: HTMLElement | undefined
     let rect: DOMRect | undefined
     for (const candidate of blockPositions) {
       if (blockVisualTarget(candidate).hidden) continue
       const candidateRect = candidate.getBoundingClientRect()
-      if (candidateRect.height > 0 && candidateRect.bottom > top + 1 && candidateRect.top < bottom) {
+      if (candidateRect.height <= 0 || candidateRect.bottom <= top + (pageMode ? 4 : 1)) continue
+      if (pageMode) {
+        firstTop = Math.min(firstTop, Math.max(top, candidateRect.top))
+        visible.push({ block: candidate, rect: candidateRect })
+      } else if (candidateRect.top < bottom) {
         block = candidate
         rect = candidateRect
         break
+      }
+    }
+    // Anchor the whole row to its highest visible point, even across columns.
+    // Strictly smaller left edges preserve DOM order for coincident blocks.
+    for (const item of visible) {
+      if (item.rect.top <= firstTop + 6 && (!rect || item.rect.left < rect.left)) {
+        block = item.block
+        rect = item.rect
       }
     }
     const room = viewport.scrollHeight - viewport.clientHeight
@@ -906,17 +921,34 @@ export function mountReader(
     if (isPdfPageMode()) return
     const controller = new AbortController()
     assets = controller
-    const images = Array.from(prose.querySelectorAll<HTMLImageElement>('img[data-sr-asset]:not([src])'))
+    const images = Array.from(prose.querySelectorAll<HTMLImageElement>('img[data-sr-asset]:not([src]), img[data-sr-raw-asset^="pdf:"][src]'))
     const pending = new Map<string, Promise<{ dataUri: string }>>()
     let reported = false
+    const root = document.documentElement
+    let dark = root.dataset.appearance === 'dark'
+    const requestAsset = (assetHref: string) => {
+      const request = call('get_asset', { docId: book.docId, assetHref }, controller.signal).catch(error => {
+        // Older PDF renderers parse the theme suffix as part of the page or crop.
+        if (!controller.signal.aborted && pending.get(assetHref) === request &&
+          assetHref.startsWith('pdf:') && assetHref.endsWith('?theme=dark') && error instanceof Error &&
+          /invalid PDF (page asset href|crop coordinate)/.test(error.message)) {
+          return call('get_asset', { docId: book.docId, assetHref: assetHref.split('?')[0] }, controller.signal)
+        }
+        throw error
+      })
+      return request
+    }
     const load = (image: HTMLImageElement) => {
-      const assetHref = image.dataset.srAsset!
-      const request = pending.get(assetHref) ?? call('get_asset', { docId: book.docId, assetHref }, controller.signal)
+      const raw = image.dataset.srRawAsset ??= image.dataset.srAsset!
+      const pdf = raw.startsWith('pdf:')
+      const assetHref = pdf ? raw.replace(/\?theme=.*$/, '') + (dark ? '?theme=dark' : '') : raw
+      const request = pending.get(assetHref) ?? requestAsset(assetHref)
       pending.set(assetHref, request)
+      const stale = () => controller.signal.aborted || pending.get(assetHref) !== request
       void request.then(({ dataUri }) => {
-        if (controller.signal.aborted || !/^data:image\//i.test(dataUri)) return
+        if (stale() || !/^data:image\//i.test(dataUri)) return
         image.addEventListener('load', () => {
-          if (controller.signal.aborted) return
+          if (stale()) return
           if (pendingRestore) restore({ ...pendingRestore, pulse: false })
           paintProgress(snapshot())
         }, { once: true, signal: controller.signal })
@@ -924,12 +956,23 @@ export function mountReader(
         delete image.dataset.srAsset
         image.classList.remove('sr-deferred-img')
       }, error => {
-        if (!controller.signal.aborted && !reported) {
+        if (!stale() && !reported) {
           reported = true
           reportError(error)
         }
       })
     }
+    const appearance = new MutationObserver(() => {
+      const nextDark = root.dataset.appearance === 'dark'
+      if (dark === nextDark) return
+      dark = nextDark
+      for (const href of pending.keys()) {
+        if (href.startsWith('pdf:')) pending.delete(href)
+      }
+      prose.querySelectorAll<HTMLImageElement>('img[data-sr-raw-asset^="pdf:"]').forEach(load)
+    })
+    appearance.observe(root, { attributeFilter: ['data-appearance'] })
+    controller.signal.addEventListener('abort', () => appearance.disconnect(), { once: true })
     if (typeof IntersectionObserver === 'undefined') {
       images.forEach(load)
       return
@@ -985,7 +1028,7 @@ export function mountReader(
     }
   }
 
-  function render(target: Jump, fallbackScrollTop?: number) {
+  function render(target: Jump & { landed?: boolean }, fallbackScrollTop?: number) {
     dismissPreview()
     chapterLifetime?.abort()
     pdfStage = undefined
@@ -1242,6 +1285,18 @@ export function mountReader(
     const hasBlock = target.blockId && (fallbackScrollTop === undefined || blockAt(contentRoot, target.blockId))
     pendingRestore = hasBlock || target.fragment ? target : undefined
     scheduleRestore(target, fallbackScrollTop)
+    if (target.landed && target.blockId) {
+      const node = blockAt(contentRoot, target.blockId)
+      if (node) {
+        node.dataset.srLanded = '1'
+        const clearMark = () => { delete node.dataset.srLanded }
+        const timer = window.setTimeout(clearMark, 2000)
+        signal.addEventListener('abort', () => {
+          window.clearTimeout(timer)
+          clearMark()
+        }, { once: true })
+      }
+    }
     hydrate()
     clearTimeout(progressTimer)
     const isRestoringSaved = isRestoringSavedProgress(initialRender, opening.progress, chapter.chapterHref, target)
@@ -1530,7 +1585,7 @@ export function mountReader(
       readerState.pdfMode = targetMode
       pdfCropMode = false
       scheduleReaderStateSave()
-      render({ blockId: snap.blockId, offsetRatio: snap.offsetRatio })
+      render({ blockId: snap.blockId, offsetRatio: snap.offsetRatio, landed: true })
       return
     }
     if (btn.hasAttribute('data-crop-toggle')) {

@@ -845,3 +845,94 @@ func BenchmarkStoreOpen(b *testing.B) {
 		}
 	})
 }
+
+func TestPDFOCRMigration(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A v1 upgrade must not re-import a highlight whose card was deleted.
+	if _, err := s.db.Exec(`DROP TABLE IF EXISTS pdf_ocr_cache;
+		INSERT INTO highlights VALUES('removed','doc','','page:1','b1','Quote','','','sky','',200,200);
+		PRAGMA user_version = 1`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	ro, err := OpenReadOnly(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ro.Close()
+	stamp := SourceStamp{1, 20}
+	if lines, engine, hit, err := ro.GetPDFOCRPage(ctx, "pdf:a", stamp, 0); err != nil || hit || engine != "" || lines != nil {
+		t.Fatalf("v1 miss: %v %q %v %v", lines, engine, hit, err)
+	}
+	var version int
+	if err := ro.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 1 {
+		t.Fatalf("read-only version: %d %v", version, err)
+	}
+
+	rw, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rw.Close()
+	if err := rw.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 2 {
+		t.Fatalf("migrated version: %d %v", version, err)
+	}
+	if cards, err := rw.Cards(ctx, CardsFilter{DocID: "doc"}); err != nil || len(cards) != 0 {
+		t.Fatalf("re-imported cards: %v %v", cards, err)
+	}
+	if err := rw.PutPDFOCRPage(ctx, "pdf:a", stamp, 0, "vision", nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPDFOCRCache(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	stamp := SourceStamp{4, 100}
+	line := PDFOCRLine{Text: "原文", Rect: [4]float64{.1, .2, .3, .4}, Confidence: .89}
+	if err := s.PutPDFOCRPage(ctx, "pdf:a", stamp, 2, "darkline", []PDFOCRLine{line}); err != nil {
+		t.Fatal(err)
+	}
+	ro, err := OpenReadOnly(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ro.Close()
+	if err := ro.PutPDFOCRPage(ctx, "pdf:a", stamp, 2, "vision", nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, engine, hit, err := ro.GetPDFOCRPage(ctx, "pdf:a", stamp, 2); err != nil || !hit || engine != "darkline" || len(got) != 1 || got[0] != line {
+		t.Fatalf("read-only hit: %+v %q %v %v", got, engine, hit, err)
+	}
+	miss := func(key string, stamp SourceStamp, page int) {
+		t.Helper()
+		if got, engine, hit, err := s.GetPDFOCRPage(ctx, key, stamp, page); err != nil || hit || got != nil || engine != "" {
+			t.Fatalf("expected miss: %+v %q %v %v", got, engine, hit, err)
+		}
+	}
+	miss("pdf:b", stamp, 2)
+	miss("pdf:a", stamp, 3)
+	miss("pdf:a", SourceStamp{5, 100}, 2)
+	miss("pdf:a", SourceStamp{4, 101}, 2)
+	next := SourceStamp{5, 101}
+	if err := s.PutPDFOCRPage(ctx, "pdf:a", next, 2, "vision", nil); err != nil {
+		t.Fatal(err)
+	}
+	miss("pdf:a", stamp, 2)
+	if got, engine, hit, err := ro.GetPDFOCRPage(ctx, "pdf:a", next, 2); err != nil || !hit || engine != "vision" || got == nil || len(got) != 0 {
+		t.Fatalf("blank upsert: %+v %q %v %v", got, engine, hit, err)
+	}
+}
