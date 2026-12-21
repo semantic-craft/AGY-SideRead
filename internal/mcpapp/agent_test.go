@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"agy-sideread/internal/store"
 	"agy-sideread/internal/zotero"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -36,6 +37,53 @@ func newTestApp(t *testing.T, zoteroDir string) *App {
 	}
 	t.Cleanup(func() { app.Close() })
 	return app
+}
+
+func TestSearchRecoversAfterEnablingOCR(t *testing.T) {
+	ctx := t.Context()
+	app := newTestApp(t, "")
+	path := filepath.Join(t.TempDir(), "scan.pdf")
+	writeMinimalPDF(t, path)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Replace both text streams with graphics, preserving PDF lengths and xref offsets.
+	data = regexp.MustCompile("(?s)BT\n.*?\nET").ReplaceAllFunc(data, func(stream []byte) []byte {
+		return []byte(fmt.Sprintf("%-*s", len(stream), "50 50 10 10 re f"))
+	})
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGY_SIDEREAD_DISABLE_OCR", "1")
+	app.pdfs.SetOCREngineForTest(func(_ context.Context, _ string, page int, _ func() ([]byte, error)) ([]store.PDFOCRLine, string, error) {
+		return []store.PDFOCRLine{{Text: fmt.Sprintf("Recognized page %d", page+1), Rect: [4]float64{.1, .3, .5, .32}}}, "test", nil
+	})
+	opened, err := app.OpenSideRead(ctx, OpenSideReadInput{PDFPath: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	search := func(scope string) SearchOutput {
+		t.Helper()
+		out, err := app.searchBook(ctx, SearchInput{DocID: opened.TargetDocID, Scope: scope, ChapterHref: "page:1", Query: "Recognized"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	if out := search("book"); !out.Indexed || len(out.Matches) != 0 {
+		t.Fatalf("OCR disabled: %+v", out)
+	}
+	t.Setenv("AGY_SIDEREAD_DISABLE_OCR", "0")
+	if out := search("chapter"); out.Indexed || len(out.Matches) != 1 || out.Matches[0].ChapterHref != "page:1" || out.Matches[0].BlockID != "b0" {
+		t.Errorf("recovered chapter: %+v", out)
+	}
+	if out := search("book"); !out.Indexed || len(out.Matches) != 2 || out.Matches[1].ChapterHref != "page:2" {
+		t.Errorf("rebuilt book: %+v", out)
+	}
+	if out := search("chapter"); !out.Indexed || len(out.Matches) != 1 {
+		t.Errorf("populated chapter invalidated full index: %+v", out)
+	}
 }
 
 func TestConfirmStoreLifecycle(t *testing.T) {

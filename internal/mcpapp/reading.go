@@ -249,12 +249,17 @@ func (a *App) searchBook(ctx context.Context, in SearchInput) (SearchOutput, err
 			return out, err
 		}
 		href = entry.Href
-		if !out.Indexed {
+		if !out.Indexed || len(entry.Blocks) > 0 {
 			if err := checkStamp(book.SourcePath, stamp); err != nil {
 				return out, err
 			}
 			if err := a.store.IndexChapter(ctx, book.DocID, stamp, entry); err != nil {
 				return out, err
+			}
+			if out.Indexed {
+				if out.Indexed, err = a.store.BookIndexed(ctx, book.DocID, stamp); err != nil {
+					return out, err
+				}
 			}
 		}
 	}

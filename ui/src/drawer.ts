@@ -1,5 +1,5 @@
 import { call, escapeHTML as html, reportError } from './api.ts'
-import { formatCardsMarkdown } from './highlights.ts'
+import { anchorJump, formatCardsMarkdown } from './highlights.ts'
 import { icon } from './icons.ts'
 import { TEST_IDS } from './selectors.ts'
 import {
@@ -426,7 +426,7 @@ export function openDrawer(view: HTMLElement, options: DrawerOptions, initial: D
       if (button.dataset.jumpCard) {
         const first = card.anchors[0]
         if (first) {
-          jump({ href: first.chapterHref, blockId: first.startBlockId, pulse: true })
+          jump(anchorJump(first))
         } else {
           close()
           options.pinCard(card)

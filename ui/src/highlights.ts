@@ -1,6 +1,6 @@
 import { bookTitle, colors, escapeHTML as html, flattenTOC, isColor, safeColor, safeRoleLabel } from './state.ts'
 import type {
-  Book, CardAnchor, Color, FlowCardAnchorInput, ReadingCard, SavedHighlight, TextQuote, TOCNode,
+  Book, CardAnchor, Color, FlowCardAnchorInput, Jump, ReadingCard, SavedHighlight, TextQuote, TOCNode,
 } from './state.ts'
 import { icon } from './icons.ts'
 
@@ -149,18 +149,35 @@ export function resolveFlowQuoteSpan(
   endBlockId: string | undefined,
   quote: TextQuote,
 ): BlockCharSpan[] | undefined {
-  if (!startBlockId || !quote.exact) return undefined
+  if (!quote.exact) return undefined
   const resolvedEndId = endBlockId || startBlockId
   const startIdx = blocks.findIndex(block => block.blockId === startBlockId)
   const endIdx = blocks.findIndex(block => block.blockId === resolvedEndId)
-  if (startIdx < 0 || endIdx < 0) return undefined
-  const lo = Math.min(startIdx, endIdx)
-  const hi = Math.max(startIdx, endIdx)
-  const span = blocks.slice(lo, hi + 1)
+  if (startIdx >= 0 && endIdx >= 0) {
+    const span = blocks.slice(Math.min(startIdx, endIdx), Math.max(startIdx, endIdx) + 1)
+    const original = matchSpan(span, quote)
+    if (original) return original
+  }
+  return matchSpan(blocks, quote, startIdx)
+}
 
+function matchSpan(span: readonly BlockSlice[], quote: TextQuote, near?: number): BlockCharSpan[] | undefined {
   for (const separator of ['\n\n', '\n', ' ']) {
     const joined = span.map(block => block.text).join(separator)
-    const matchStart = findQuote(joined, quote)
+    let matchStart = findQuote(joined, quote)
+    if (matchStart < 0 && near !== undefined && !quote.prefix && !quote.suffix) {
+      // Break ties by starting block, keeping the first match at equal distance.
+      let pos = joined.indexOf(quote.exact), offset = 0, distance = Infinity
+      for (let i = 0; pos >= 0 && i < span.length; i++) {
+        offset += span[i].text.length + separator.length
+        if (pos >= offset) continue
+        if (Math.abs(i - near) >= distance) break
+        matchStart = pos
+        distance = Math.abs(i - near)
+        if (i >= near) break
+        pos = joined.indexOf(quote.exact, offset)
+      }
+    }
     if (matchStart < 0) continue
     const matchEnd = matchStart + quote.exact.length
     const result: BlockCharSpan[] = []
@@ -176,7 +193,7 @@ export function resolveFlowQuoteSpan(
     if (result.length > 0) return result
   }
 
-  if (hi > lo && quote.exact.includes('\n\n')) {
+  if (near === undefined && span.length > 1 && quote.exact.includes('\n\n')) {
     const parts = quote.exact.split('\n\n')
     const firstPart = parts[0]
     const lastPart = parts[parts.length - 1]
@@ -197,6 +214,17 @@ export function resolveFlowQuoteSpan(
     }
   }
   return undefined
+}
+
+export function anchorJump(anchor: CardAnchor): Jump {
+  const target = { href: anchor.chapterHref, blockId: anchor.startBlockId, pulse: true }
+  return anchor.kind === 'flow' ? { ...target, quote: anchor.quote, endBlockId: anchor.endBlockId } : target
+}
+
+export function resolveQuoteJump(blocks: readonly BlockSlice[], target: Jump): Jump {
+  if (!target.quote?.exact) return target
+  const span = resolveFlowQuoteSpan(blocks, target.blockId ?? '', target.endBlockId, target.quote)
+  return span ? { ...target, blockId: span[0].blockId } : target
 }
 
 export function blockText(block: HTMLElement) {

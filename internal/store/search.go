@@ -59,7 +59,17 @@ func (s *Store) index(ctx context.Context, id string, stamp SourceStamp, chapter
 	}
 	sameSource := err == nil && existing == stamp
 	if sameSource && indexedAt > 0 {
-		return nil
+		if full || len(chapters) != 1 || len(chapters[0].Blocks) == 0 {
+			return nil
+		}
+		// OCR can populate a previously empty page. A partial write below
+		// also schedules the other pages for the next full-book search.
+		var populated bool
+		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM chapter_blocks
+			WHERE doc_id=? AND chapter_href=?)`, id, chapters[0].Href).Scan(&populated)
+		if err != nil || populated {
+			return err
+		}
 	}
 
 	deleteFilter := " WHERE doc_id=?"

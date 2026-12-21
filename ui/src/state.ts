@@ -354,7 +354,7 @@ export type ContextInput =
       cardIds?: string[]
       note?: string
     }
-export type Jump = { href?: string; fragment?: string; blockId?: string; offsetRatio?: number; pulse?: boolean }
+export type Jump = { href?: string; fragment?: string; blockId?: string; endBlockId?: string; quote?: TextQuote; offsetRatio?: number; pulse?: boolean }
 export type JumpOrigin = { href: string; blockId: string; offsetRatio: number }
 
 export const defaultPinGeometry: PinGeometry = {

@@ -2,7 +2,7 @@ import { call, canAttach, canMessage, canOpenLinks, escapeHTML as html, openLink
 import { openDrawer } from './drawer.ts'
 import type { DrawerTab } from './drawer.ts'
 import { anchorAt, extractPreview } from './footnotes.ts'
-import { blockAt, blockText, mountHighlights, rangeInBlock } from './highlights.ts'
+import { anchorJump, blockAt, blockText, mountHighlights, rangeInBlock, resolveQuoteJump } from './highlights.ts'
 import type { SelectedAnchorDraft } from './highlights.ts'
 import { icon } from './icons.ts'
 import type { IconName } from './icons.ts'
@@ -420,7 +420,12 @@ export function mountReader(
       lifetime.throwIfAborted()
       await sendQuestion(`请结合这张阅读卡片帮我分析与展开。\n\n${markdownText}`)
     },
-    onJump: target => { void go(target) },
+    onJump: target => {
+      const card = pinLayer.activeEditableCard()
+      const anchors = card?.anchors.filter(a => (a.docId || card.docId) === book.docId &&
+        a.chapterHref === target.href && a.startBlockId === target.blockId)
+      void go(anchors?.length === 1 ? anchorJump(anchors[0]) : target)
+    },
     onCrossBookJump: handleCrossBookJump,
     onParallelView: handleParallelView,
     onPinStateChange: () => {
@@ -872,6 +877,14 @@ export function mountReader(
     return progressWrites
   }
 
+  function relocateJump(target: Jump): Jump {
+    if (!target.quote?.exact) return target
+    const blocks = chapter.pdfPage?.blocks ?? blockPositions.map(el => ({
+      blockId: el.dataset.blockId!, text: blockText(el).text,
+    }))
+    return resolveQuoteJump(blocks, target)
+  }
+
   function restore(target: Jump, fallbackScrollTop = 0) {
     const root = activeContentRoot()
     const fragNode = target.fragment ? anchorAt(root, target.fragment) : undefined
@@ -1282,6 +1295,7 @@ export function mountReader(
     renderDogEars()
     if (findOpen && findQuery.trim()) runInPageFind(false)
 
+    target = relocateJump(target)
     const hasBlock = target.blockId && (fallbackScrollTop === undefined || blockAt(contentRoot, target.blockId))
     pendingRestore = hasBlock || target.fragment ? target : undefined
     scheduleRestore(target, fallbackScrollTop)
@@ -1357,6 +1371,7 @@ export function mountReader(
       }
       return
     }
+    target = relocateJump(target)
     commitJump(target, entry)
     if (assets?.signal.aborted) hydrate()
     chapterFragment = target.fragment

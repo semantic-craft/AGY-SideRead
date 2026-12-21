@@ -1,5 +1,5 @@
 import { call, escapeHTML as html } from './api.ts'
-import { swatches } from './highlights.ts'
+import { anchorJump, swatches } from './highlights.ts'
 import { icon } from './icons.ts'
 import { anchorChipLabel, findParallelAnchorGroup } from './pin-layer.ts'
 import { TEST_IDS } from './selectors.ts'
@@ -772,7 +772,7 @@ export function mountWorkbench(
         if (anchor.docId && anchor.docId !== options.book.docId) {
           options.onCrossBookJump?.(anchor)
         } else {
-          options.onJump({ href: anchor.chapterHref, blockId: anchor.startBlockId, pulse: true })
+          options.onJump(anchorJump(anchor))
         }
         return
       }

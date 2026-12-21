@@ -61,16 +61,28 @@ func outlineTitles(nodes []epub.TOCNode, meta PageMeta, titles map[string]string
 	}
 }
 
+func sharesRow(lines []pdfRun, i int) bool {
+	a := lines[i]
+	for j, b := range lines {
+		overlap := min(a.top, b.top) - max(a.bottom, b.bottom)
+		if i != j && (overlap > .3*min(a.height(), b.height()) || math.Abs(a.midY()-b.midY()) <= .65*max(a.height(), b.height())) {
+			return true
+		}
+	}
+	return false
+}
+
 func structurePage(lines, figures []pdfRun, meta PageMeta, m *Measures, toc []epub.TOCNode) []pdfRun {
 	titles := map[string]string{}
 	outlineTitles(toc, meta, titles)
-	kept := lines[:0]
+	kept := make([]pdfRun, 0, len(lines)) // Row checks need the original runs.
 	margin := meta.WidthPt
 	refs := map[string]bool{}
-	for _, line := range lines {
+	for i, line := range lines {
 		key := edgeKey(line, meta)
 		heading := titles[strings.ToLower(strings.Join(strings.Fields(line.text), ""))]
-		if key != "" && heading == "" && (pageNumber.MatchString(line.text) || (m.furniture[key] && line.size() <= 1.1*m.bodySize)) {
+		if key != "" && heading == "" && (pageNumber.MatchString(line.text) ||
+			(m.furniture[key] && line.size() <= 1.1*m.bodySize)) && !sharesRow(lines, i) {
 			continue
 		}
 		if heading != "" {

@@ -853,6 +853,11 @@ func TestPDFOCRMigration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	stamp := SourceStamp{1, 20}
+	old := IndexedChapter{Href: "page:1", Blocks: []BlockText{{BlockID: "b1", Text: "Original paragraph"}}}
+	if err := s.IndexBook(ctx, "pdf:a", stamp, []IndexedChapter{old}); err != nil {
+		t.Fatal(err)
+	}
 	// A v1 upgrade must not re-import a highlight whose card was deleted.
 	if _, err := s.db.Exec(`DROP TABLE IF EXISTS pdf_ocr_cache;
 		INSERT INTO highlights VALUES('removed','doc','','page:1','b1','Quote','','','sky','',200,200);
@@ -868,7 +873,6 @@ func TestPDFOCRMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ro.Close()
-	stamp := SourceStamp{1, 20}
 	if lines, engine, hit, err := ro.GetPDFOCRPage(ctx, "pdf:a", stamp, 0); err != nil || hit || engine != "" || lines != nil {
 		t.Fatalf("v1 miss: %v %q %v %v", lines, engine, hit, err)
 	}
@@ -887,6 +891,19 @@ func TestPDFOCRMigration(t *testing.T) {
 	}
 	if cards, err := rw.Cards(ctx, CardsFilter{DocID: "doc"}); err != nil || len(cards) != 0 {
 		t.Fatalf("re-imported cards: %v %v", cards, err)
+	}
+	for _, table := range []string{"chapter_index_meta", "chapter_blocks", "chapter_fts"} {
+		var count int
+		if err := rw.db.QueryRow("SELECT COUNT(*) FROM " + table).Scan(&count); err != nil || count != 0 {
+			t.Errorf("stale v1 %s: count=%d err=%v", table, count, err)
+		}
+	}
+	old.Blocks[0].BlockID = "b0"
+	if err := rw.IndexBook(ctx, "pdf:a", stamp, []IndexedChapter{old}); err != nil {
+		t.Fatal(err)
+	}
+	if hits, _, err := rw.Search(ctx, "pdf:a", "", "Original"); err != nil || len(hits) != 1 || hits[0].BlockID != "b0" {
+		t.Fatalf("rebuilt search: %v %v", hits, err)
 	}
 	if err := rw.PutPDFOCRPage(ctx, "pdf:a", stamp, 0, "vision", nil); err != nil {
 		t.Fatal(err)

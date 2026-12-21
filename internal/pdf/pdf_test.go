@@ -582,6 +582,27 @@ func TestTrackedCapitalsWithSyntheticSpaces(t *testing.T) {
 	}
 }
 
+func TestFlowEdgeTableAndStandalonePageNumbers(t *testing.T) {
+	meta := PageMeta{WidthPt: 612, HeightPt: 792}
+	m := &Measures{bodySize: 12, furniture: map[string]bool{"bottom:#": true}}
+	run := func(text string, x, y float64) pdfRun {
+		return pdfRun{text: text, left: x, right: x + 60, top: y + 6, bottom: y - 6}
+	}
+	for _, y := range []float64{104, 690} {
+		lines := []pdfRun{
+			run("1", 300, 770),
+			run("Region", 48, y+18), run("Revenue", 198, y+18), run("Costs", 348, y+18),
+			run("South", 48, y), run("4321", 198, y), run("8765", 348, y),
+			run("Page 12", 300, 45), run("- 4 -", 300, 20),
+		}
+		h, _, blocks := buildPageContent(structurePage(lines, nil, meta, m, nil), meta)
+		if len(blocks) != 1 || blocks[0].Text != "Region\tRevenue\tCosts\nSouth\t4321\t8765" ||
+			!strings.Contains(h, "<table ") || !strings.Contains(h, "<tr><td>South</td>\t<td>4321</td>\t<td>8765</td></tr>") {
+			t.Errorf("y=%g: expected only the intact table, got %s", y, h)
+		}
+	}
+}
+
 func TestFlowPreservesNumberedContent(t *testing.T) {
 	meta := PageMeta{WidthPt: 612, HeightPt: 792}
 	m := &Measures{bodySize: 12, furniture: map[string]bool{"top:chapter#": true}}

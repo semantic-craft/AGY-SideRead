@@ -881,6 +881,12 @@ test('mountHighlights and mountPDFPageStage isolate cross-book anchors and prese
     assert.equal(b0.rails.length, 1)
     assert.match(b0.rails[0].innerHTML, /data-beacon-card="card-docB"/)
     assert.equal(highlightMap.get('sr-hl-amber').ranges.length, 1)
+    const shifted = { ...localCard.anchors[0], startBlockId: 'b1', endBlockId: 'b1' }
+    surface.draw([{ ...localCard, anchors: [shifted] }])
+    const [painted] = highlightMap.get('sr-hl-amber').ranges
+    assert.equal(painted.startContainer, b0.textNode)
+    assert.equal(painted.endOffset, 'Shared opening sentence'.length)
+    assert.equal(b1.rails.length, 0)
     controller.abort()
 
     const { mountPDFPageStage } = await import('../src/pdf-view.ts')
@@ -1030,4 +1036,36 @@ test('safeColor and safeRoleLabel sanitize untrusted or unknown enum inputs with
     state.safeRoleLabel('bogus', { highlight: '划线', excerpt: '摘录', synthesis: '写作综合', 'footnote-pin': '脚注钉住' }),
     '卡片',
   )
+})
+
+test('a saved page:1 flow highlight moves from b1 to b0 after page-number removal', () => {
+  const blocks = [{ blockId: 'b0', text: 'Original paragraph' }, { blockId: 'b1', text: 'Other paragraph' }]
+  const quote = { exact: 'Original paragraph' }
+  assert.deepEqual(highlights.resolveFlowQuoteSpan(blocks, 'b1', 'b1', quote), [{ blockId: 'b0', start: 0, end: 18 }])
+  assert.equal(highlights.resolveFlowQuoteSpan(blocks, 'b1', 'b1', { exact: '' }), undefined)
+})
+
+test('card jumps use the relocated flow quote and keep the stored target on a miss', () => {
+  const blocks = [{ blockId: 'b0', text: 'Original paragraph' }, { blockId: 'b1', text: 'Other paragraph' }]
+  const [anchor] = state.legacyHighlightToCard({
+    id: 'h', docId: 'pdf:a', chapterHref: 'page:1', blockId: 'b1', quote: { exact: 'Original paragraph' },
+  }).anchors
+  const target = highlights.anchorJump(anchor)
+  assert.equal(highlights.resolveQuoteJump(blocks, target).blockId, 'b0')
+  assert.equal(highlights.resolveQuoteJump(blocks.slice(1), target).blockId, 'b1')
+  assert.equal(highlights.resolveQuoteJump(blocks, { href: 'page:1', blockId: 'b1' }).blockId, 'b1')
+  assert.equal(anchor.startBlockId, 'b1')
+})
+
+test('missing or shifted flow ranges use context, then distance for unqualified repeated quotes', () => {
+  const blocks = ['First echo', 'middle', 'second echo', 'tail', 'last'].map((text, i) => ({ blockId: 'b' + i, text }))
+  const resolve = (start, end, exact, context) => highlights.resolveFlowQuoteSpan(blocks, start, end, { exact, ...context })
+  assert.deepEqual(resolve('b3', 'b3', 'echo'), [{ blockId: 'b2', start: 7, end: 11 }])
+  assert.deepEqual(resolve('gone', 'gone', 'echo'), [{ blockId: 'b0', start: 6, end: 10 }])
+  assert.deepEqual(resolve('b3', 'b4', 'echo', { prefix: 'First ' }), [{ blockId: 'b0', start: 6, end: 10 }])
+  assert.deepEqual(resolve('b3', 'gone', 'echo\n\ntai'), [
+    { blockId: 'b2', start: 7, end: 11 },
+    { blockId: 'b3', start: 0, end: 3 },
+  ])
+  assert.deepEqual(resolve('b2', 'b2', 'echo', { prefix: 'First ' }), [{ blockId: 'b2', start: 7, end: 11 }])
 })

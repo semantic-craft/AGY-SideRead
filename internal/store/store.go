@@ -237,6 +237,13 @@ func ensureSchema(db *sql.DB) error {
 		if _, err := conn.ExecContext(ctx, pdfOCRSchema); err != nil {
 			return fmt.Errorf("create PDF OCR cache: %w", err)
 		}
+		if version >= 1 {
+			// Reflow changes block IDs even when the source stamp is unchanged.
+			if _, err := conn.ExecContext(ctx, `DELETE FROM chapter_index_meta;
+				DELETE FROM chapter_blocks; DELETE FROM chapter_fts;`); err != nil {
+				return fmt.Errorf("invalidate v1 search index: %w", err)
+			}
+		}
 	}
 	if version < schemaVersion {
 		if _, err := conn.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
