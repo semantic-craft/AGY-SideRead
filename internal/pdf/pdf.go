@@ -662,8 +662,9 @@ func (d *document) measure(ctx context.Context, inst pdfium.Pdfium) error {
 }
 
 func (d *document) extractPageContent(ctx context.Context, c *Cache, inst pdfium.Pdfium, meta PageMeta) (string, *epub.PDFPageLayout, []epub.BlockText, error) {
-	if page := d.darklinePage(ctx, meta.Index); page != nil {
-		flow, layout, blocks := page.content(meta, d.info.PageCount)
+	flowPage := d.darklinePage(ctx, meta.Index)
+	if flowPage != nil && !flowPage.fixed {
+		flow, layout, blocks := flowPage.content(meta, d.info.PageCount)
 		return flow, layout, blocks, nil
 	}
 	if err := ctx.Err(); err != nil {
@@ -702,5 +703,8 @@ func (d *document) extractPageContent(ctx context.Context, c *Cache, inst pdfium
 	figures := pageFigures(inst, page, meta, lines)
 	paras := structurePage(lines, figures, meta, d.measures, d.info.TOC)
 	flow, layout, blocks := buildPageContent(paras, meta)
+	if flowPage != nil {
+		flow = flowPage.linkFixedNotes(flow, layout)
+	}
 	return flow, layout, blocks, nil
 }

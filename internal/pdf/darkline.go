@@ -60,6 +60,7 @@ type flowBlock struct {
 	Empty    bool
 	Reflows  *bool
 	Level, N int
+	Mark     string
 	Spans    []flowSpan
 	Lines    []string
 	Ordered  bool
@@ -86,6 +87,7 @@ type flowBlock struct {
 type flowPage struct {
 	blocks []*flowBlock
 	notes  map[int]int
+	fixed  bool
 }
 
 type flowWindow struct {
@@ -218,16 +220,53 @@ func groupFlow(blocks []flowBlock, first, last int) map[int]*flowPage {
 		}
 	}
 	for page := range fallback {
-		delete(pages, page)
+		if p := pages[page]; p != nil {
+			p.fixed = true
+		}
 	}
 	return pages
+}
+
+// A fixed page uses PDFium's native note IDs. Keep those IDs for local
+// links, and expose the matching flow fragment via the UI's data-anchor
+// lookup. The printed mark may differ from darkline's window-wide number.
+func (p *flowPage) linkFixedNotes(flow string, layout *epub.PDFPageLayout) string {
+	var pairs []string
+	for _, b := range p.blocks {
+		if b.Kind != "footnote" {
+			continue
+		}
+		mark := noteNumber(b.Mark)
+		if mark == "" {
+			mark = strconv.Itoa(b.N)
+		}
+		pairs = append(pairs,
+			fmt.Sprintf(`data-anchor="fn-p%d-%s"`, layout.PageIndex+1, mark),
+			fmt.Sprintf(`data-anchor="fn-df-%d"`, b.N))
+	}
+	if len(pairs) > 0 {
+		linked := strings.NewReplacer(pairs...).Replace(flow)
+		if jsonSize(linked)+jsonSize(layout.Blocks) <= maxPageHTMLBytes {
+			return linked
+		}
+	}
+	return flow
+}
+
+func hasFlowText(s flowSpan) bool {
+	return strings.TrimSpace(s.Text) != ""
 }
 
 func (b *flowBlock) hasContent() bool {
 	switch b.Kind {
 	case "title", "heading", "para", "caption", "footnote":
-		return len(b.Spans) > 0
+		return slices.ContainsFunc(b.Spans, hasFlowText)
 	case "list":
+		for _, item := range b.Items {
+			if !slices.ContainsFunc(item.Spans, hasFlowText) {
+				return false
+			}
+		}
 		return len(b.Items) > 0
 	case "code":
 		return len(b.Lines) > 0

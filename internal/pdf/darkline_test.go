@@ -140,6 +140,7 @@ func TestDarklineFallback(t *testing.T) {
 		{"exit", "exit 7"},
 		{"invalid", "echo '{'"},
 		{"missing-text", `echo '{"schema":"reader.flow/1","blocks":[{"kind":"page","page":1},{"kind":"para"}]}'`},
+		{"empty-span", `echo '{"schema":"reader.flow/1","blocks":[{"kind":"page","page":1},{"kind":"para","spans":[{},{"text":" "}]}]}'`},
 		{"schema", "echo '" + strings.Replace(richFlow, "reader.flow/1", "reader.flow/2", 1) + "'"},
 		{"fixed", "echo '" + strings.Replace(richFlow, `"reflows":true`, `"reflows":false`, 1) + "'"},
 		{"empty", "echo '" + strings.Replace(richFlow, `"empty":false`, `"empty":true`, 1) + "'"},
@@ -236,7 +237,7 @@ esac`)
 	}{{5, "sixth"}, {7, ""}, {6, "seventh"}, {0, "first"}} {
 		page := d.darklinePage(t.Context(), tc.i)
 		if tc.want == "" {
-			if page != nil {
+			if page != nil && !page.fixed {
 				t.Fatal("used fixed page")
 			}
 			continue
@@ -283,5 +284,27 @@ func TestDarklineContinuationAndStamp(t *testing.T) {
 	calls, err := os.ReadFile(bin + ".calls")
 	if err != nil || strings.Count(string(calls), "\n") != 2 || !strings.Contains(string(calls), "--pages 1-3 --") {
 		t.Fatalf("stamp refresh: %s %v", calls, err)
+	}
+}
+
+func TestDarklineFootnoteOnFixedPage(t *testing.T) {
+	path := darklinePDF(t)
+	data := buildTestPDF(t, "BT /F1 12 Tf 72 500 Td (Original) Tj ET",
+		"BT /F1 12 Tf 72 500 Td (Body with [1]) Tj /F1 9 Tf 0 -400 Td ([1] Fixed page definition) Tj ET")
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	fakeDarkline(t, `echo '{"schema":"reader.flow/1","first_page":1,"page_count":3,"blocks":[
+ {"kind":"page","page":1},{"kind":"para","spans":[{"text":"Reader reference"},{"text":"1","note":7}]},
+ {"kind":"page","page":2,"reflows":false},{"kind":"footnote","n":7,"mark":"1","spans":[{"text":"Ignored"}]}]}'`)
+	c := NewCache(1)
+	defer c.Close()
+	ref, _, err := c.Chapter(t.Context(), path, DocID(path), "page:1", nil)
+	if err != nil || !strings.Contains(ref.HTML, `data-sr-href="page:2" data-sr-fragment="fn-df-7"`) {
+		t.Fatalf("%s %v", ref.HTML, err)
+	}
+	target, _, err := c.Chapter(t.Context(), path, DocID(path), "page:2", nil)
+	if err != nil || !strings.Contains(target.HTML, "Fixed page definition") || !strings.Contains(target.HTML, `id="sr-a-fn-p2-1"`) || !strings.Contains(target.HTML, `data-anchor="fn-df-7"`) {
+		t.Fatalf("%s %v", target.HTML, err)
 	}
 }
