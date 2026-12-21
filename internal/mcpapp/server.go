@@ -7,8 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"reflect"
+	"strconv"
+	"strings"
 	"sync"
 
 	"agy-sideread/internal/epub"
@@ -94,6 +97,7 @@ func ModelVisibleTools() []ModelToolSummary {
 
 type App struct {
 	server       *mcp.Server
+	inputs       map[string]*jsonschema.Schema
 	store        *store.Store
 	library      *zotero.Library
 	epubs        *epub.Cache
@@ -127,6 +131,7 @@ func NewWithOptions(opts Options) (*App, error) {
 		return nil, err
 	}
 	a := &App{
+		inputs:  make(map[string]*jsonschema.Schema),
 		server:  mcp.NewServer(&mcp.Implementation{Name: "agy-sideread", Version: "0.1.0"}, nil),
 		store:   db,
 		library: zotero.New(opts.ZoteroDir, opts.DataDir),
@@ -149,6 +154,7 @@ func NewWithOptions(opts Options) (*App, error) {
 			return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{{URI: PaneURI, MIMEType: paneMIME, Meta: meta, Text: page}}}, nil
 		})
 	a.registerTools()
+	a.server.AddReceivingMiddleware(a.normalizeToolArguments)
 	return a, nil
 }
 
@@ -181,8 +187,103 @@ func toolAnnotations(readOnly, destructive, idempotent bool) *mcp.ToolAnnotation
 	}
 }
 
+// Share the exact input schema with the SDK. Registration finishes before
+// serving requests, so the middleware only reads this map.
+func inputSchema[In any](a *App, name string) *jsonschema.Schema {
+	schema, err := jsonschema.For[In](nil)
+	if err != nil {
+		panic(err)
+	}
+	a.inputs[name] = schema
+	return schema
+}
+
+func (a *App) normalizeToolArguments(next mcp.MethodHandler) mcp.MethodHandler {
+	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+		if params, ok := req.GetParams().(*mcp.CallToolParamsRaw); method == "tools/call" && ok {
+			if schema := a.inputs[params.Name]; schema != nil {
+				if err := coerceArguments(params, schema); err != nil {
+					result := &mcp.CallToolResult{}
+					result.SetError(err)
+					return result, nil
+				}
+			}
+		}
+		return next(ctx, method, req)
+	}
+}
+
+func coerceArguments(params *mcp.CallToolParamsRaw, schema *jsonschema.Schema) error {
+	// Keep nested objects and unrelated numbers intact, including large integers.
+	var args map[string]json.RawMessage
+	if len(params.Arguments) == 0 || json.Unmarshal(params.Arguments, &args) != nil {
+		return nil // Leave malformed inputs to the SDK.
+	}
+	changed := false
+	for field, raw := range args {
+		property := schema.Properties[field]
+		if property == nil {
+			continue
+		}
+		kind := property.Type
+		if types := property.Types; len(types) == 2 {
+			if types[0] == "null" {
+				kind = types[1]
+			} else if types[1] == "null" {
+				kind = types[0]
+			}
+		}
+		if kind != "boolean" && kind != "integer" && kind != "number" {
+			continue
+		}
+		var value string
+		if raw[0] == '"' {
+			if err := json.Unmarshal(raw, &value); err != nil {
+				return err
+			}
+			value = strings.TrimSpace(value)
+		} else if kind == "boolean" && (string(raw) == "1" || string(raw) == "0") {
+			value = string(raw)
+		} else {
+			continue
+		}
+		switch kind {
+		case "boolean":
+			switch strings.ToLower(value) {
+			case "true", "yes", "1":
+				args[field] = json.RawMessage("true")
+			case "false", "no", "0":
+				args[field] = json.RawMessage("false")
+			default:
+				return fmt.Errorf("invalid boolean for %s: send %s: true or %s: false", field, field, field)
+			}
+		case "integer":
+			n, err := strconv.ParseInt(value, 10, 64)
+			if err != nil {
+				return fmt.Errorf("invalid integer for %s: send %s: 40", field, field)
+			}
+			args[field] = strconv.AppendInt(nil, n, 10)
+		case "number":
+			n, err := strconv.ParseFloat(value, 64)
+			if err != nil || math.IsNaN(n) || math.IsInf(n, 0) {
+				return fmt.Errorf("invalid number for %s: send %s: 1.5", field, field)
+			}
+			args[field] = strconv.AppendFloat(nil, n, 'g', -1, 64)
+		}
+		changed = true
+	}
+	if changed {
+		raw, err := json.Marshal(args)
+		if err != nil {
+			return err
+		}
+		params.Arguments = raw
+	}
+	return nil
+}
+
 func addTool[In, Out any](a *App, name, description string, meta mcp.Meta, annotations *mcp.ToolAnnotations, limit int, handler func(context.Context, In) (Out, error), schema ...*jsonschema.Schema) {
-	tool := &mcp.Tool{Name: name, Description: description, Meta: meta, Annotations: annotations}
+	tool := &mcp.Tool{Name: name, InputSchema: inputSchema[In](a, name), Description: description, Meta: meta, Annotations: annotations}
 	if len(schema) != 0 {
 		tool.OutputSchema = schema[0]
 	}
@@ -198,7 +299,7 @@ func addTool[In, Out any](a *App, name, description string, meta mcp.Meta, annot
 }
 
 func addPolymorphicTool[In, Out any](a *App, name, description string, meta mcp.Meta, annotations *mcp.ToolAnnotations, limit int, handler func(context.Context, In) (Out, error)) {
-	tool := &mcp.Tool{Name: name, Description: description, Meta: meta, Annotations: annotations}
+	tool := &mcp.Tool{Name: name, InputSchema: inputSchema[In](a, name), Description: description, Meta: meta, Annotations: annotations}
 	mcp.AddTool(a.server, tool,
 		func(ctx context.Context, _ *mcp.CallToolRequest, in In) (*mcp.CallToolResult, any, error) {
 			out, err := handler(ctx, in)
@@ -210,6 +311,22 @@ func addPolymorphicTool[In, Out any](a *App, name, description string, meta mcp.
 		})
 }
 
+type untrustedOutput interface {
+	HasUntrustedContent() bool
+}
+
+func (o ReadingContextOutput) HasUntrustedContent() bool {
+	return o.ContentTrust == ContentTrustUntrustedDocument
+}
+
+func (o BuildContextOutput) HasUntrustedContent() bool {
+	return o.ContentTrust == ContentTrustUntrustedDocument
+}
+
+func (o ListBooksOutput) HasUntrustedContent() bool {
+	return o.ContentTrust == ContentTrustUntrustedDocument
+}
+
 func buildToolResult(meta mcp.Meta, limit int, out any) (*mcp.CallToolResult, error) {
 	raw, err := json.Marshal(out)
 	if err != nil {
@@ -219,7 +336,11 @@ func buildToolResult(meta mcp.Meta, limit int, out any) (*mcp.CallToolResult, er
 	ui, _ := meta["ui"].(map[string]any)
 	visibility, _ := ui["visibility"].([]string)
 	if len(visibility) != 1 || visibility[0] != "app" {
-		result.Content = []mcp.Content{&mcp.TextContent{Text: string(raw)}}
+		if doc, ok := out.(untrustedOutput); ok && doc.HasUntrustedContent() {
+			result.Content = append(result.Content, &mcp.TextContent{Text: UntrustedDocumentBanner})
+			result.Meta = mcp.Meta{"untrustedContent": true}
+		}
+		result.Content = append(result.Content, &mcp.TextContent{Text: string(raw)})
 	}
 	wire, err := json.Marshal(result)
 	if err == nil && len(wire) > limit {
