@@ -11,10 +11,17 @@ type TOCNode struct {
 	Children []TOCNode `json:"children,omitempty"`
 }
 
+type PDFTextLine struct {
+	Text string     `json:"text"`
+	Rect [4]float64 `json:"rect"`
+}
+
 type PDFTextBlock struct {
-	BlockID string     `json:"blockId"`
-	Text    string     `json:"text"`
-	Rect    [4]float64 `json:"rect"`
+	// Lines include any joiners, so their concatenation has the same offsets as Text.
+	Lines   []PDFTextLine `json:"lines,omitempty"`
+	BlockID string        `json:"blockId"`
+	Text    string        `json:"text"`
+	Rect    [4]float64    `json:"rect"`
 }
 
 type PDFPageLayout struct {

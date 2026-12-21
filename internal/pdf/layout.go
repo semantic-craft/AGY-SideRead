@@ -1,18 +1,12 @@
 package pdf
 
 import (
-	"fmt"
-	"html"
 	"math"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
-	"agy-sideread/internal/epub"
-
-	"github.com/klippa-app/go-pdfium"
-	"github.com/klippa-app/go-pdfium/references"
-	"github.com/klippa-app/go-pdfium/requests"
 	"github.com/klippa-app/go-pdfium/responses"
 )
 
@@ -25,6 +19,11 @@ const (
 type pdfRun struct {
 	text                     string
 	left, top, right, bottom float64
+	em                       float64
+	mono                     bool
+	kind, note               string
+	ordinal                  string
+	lines                    []pdfRun
 }
 
 func (r pdfRun) height() float64 {
@@ -35,161 +34,192 @@ func (r pdfRun) midY() float64 {
 	return (r.top + r.bottom) * 0.5
 }
 
-func extractPageContent(inst pdfium.Pdfium, doc references.FPDF_DOCUMENT, meta PageMeta) (string, *epub.PDFPageLayout, []epub.BlockText, error) {
-	structured, err := inst.GetPageTextStructured(&requests.GetPageTextStructured{
-		Page: requests.Page{ByIndex: &requests.PageByIndex{Document: doc, Index: meta.Index}},
-		Mode: requests.GetPageTextStructuredModeBoth,
-	})
-	if err != nil {
-		return "", nil, nil, fmt.Errorf("extract PDF page %d text: %w", meta.Index+1, err)
+func (r pdfRun) size() float64 {
+	if r.em > 0 {
+		return r.em
 	}
-
-	runs := collectRuns(structured)
-	lines := coalesceLines(runs)
-	paras := coalesceParagraphs(lines)
-	flowHTML, layout, blocks := buildPageContent(paras, meta)
-	return flowHTML, layout, blocks, nil
+	return r.height()
 }
 
-func buildPageContent(paras []pdfRun, meta PageMeta) (string, *epub.PDFPageLayout, []epub.BlockText) {
-	layout := &epub.PDFPageLayout{
-		PageIndex: meta.Index,
-		PageLabel: meta.PageLabel,
-		WidthPt:   meta.WidthPt,
-		HeightPt:  meta.HeightPt,
-		AssetHref: fmt.Sprintf("pdf:page:%d", meta.Index),
-		Blocks:    make([]epub.PDFTextBlock, 0, len(paras)),
-	}
-
-	if len(paras) == 0 {
-		emptyHTML := `<article class="pdf-flow"><p class="pdf-empty-note" data-block-id="b0">` + html.EscapeString(scannedEmptyNote) + `</p></article>`
-		return emptyHTML, layout, []epub.BlockText{}
-	}
-
-	var b strings.Builder
-	b.WriteString(`<article class="pdf-flow">`)
-	blocks := make([]epub.BlockText, 0, len(paras))
-	totalBlocksJSONBytes := 0
-	for i, p := range paras {
-		id := fmt.Sprintf("b%d", i)
-		text := p.text
-		escaped := html.EscapeString(text)
-		htmlBytes := len(escaped) + 56
-		blockJSONBytes := max(len(text), len(escaped)) + 96
-		if i == 0 && b.Len()+htmlBytes+blockJSONBytes > maxPageHTMLBytes {
-			runes := []rune(text)
-			limit := min(len(runes), 96000)
-			for limit > 0 {
-				text = string(runes[:limit]) + "…"
-				escaped = html.EscapeString(text)
-				htmlBytes = len(escaped) + 56
-				blockJSONBytes = max(len(text), len(escaped)) + 96
-				if b.Len()+htmlBytes+blockJSONBytes <= maxPageHTMLBytes {
-					break
-				}
-				limit /= 2
-			}
-		}
-		if b.Len()+htmlBytes+totalBlocksJSONBytes+blockJSONBytes > maxPageHTMLBytes {
-			break
-		}
-		totalBlocksJSONBytes += blockJSONBytes
-		b.WriteString(`<p data-block-id="`)
-		b.WriteString(id)
-		b.WriteString(`">`)
-		b.WriteString(escaped)
-		b.WriteString(`</p>`)
-
-		rect := normalizePDFRect(p.left, p.top, p.right, p.bottom, meta.WidthPt, meta.HeightPt)
-		layout.Blocks = append(layout.Blocks, epub.PDFTextBlock{
-			BlockID: id,
-			Text:    text,
-			Rect:    rect,
-		})
-		blocks = append(blocks, epub.BlockText{
-			BlockID: id,
-			Text:    text,
-		})
-	}
-	b.WriteString(`</article>`)
-	return b.String(), layout, blocks
+func (r *pdfRun) include(other pdfRun) {
+	r.left = min(r.left, other.left)
+	r.right = max(r.right, other.right)
+	r.top = max(r.top, other.top)
+	r.bottom = min(r.bottom, other.bottom)
 }
 
+func runAt(text string, p responses.CharPosition, f *responses.FontInformation) pdfRun {
+	r := pdfRun{text: text, left: min(p.Left, p.Right), right: max(p.Left, p.Right), top: max(p.Top, p.Bottom), bottom: min(p.Top, p.Bottom)}
+	if f != nil {
+		r.em = f.RenderedSize
+		if r.em <= 0 {
+			r.em = f.Size
+		}
+		if math.IsInf(r.em, 0) || math.IsNaN(r.em) {
+			r.em = 0
+		}
+		name := strings.ToLower(f.Name)
+		r.mono = f.Flags&1 != 0 || strings.Contains(name, "courier") || strings.Contains(name, "mono")
+	}
+	return r
+}
+
+type glyph struct {
+	pdfRun
+	spaces        int
+	explicitSpace bool
+}
+
+// Keep glyph gaps until a whole line is available. Rect text alone loses
+// both TeX word boundaries and the distinction between tracking and spaces.
 func collectRuns(s *responses.GetPageTextStructured) []pdfRun {
 	if s == nil {
 		return nil
 	}
 	var runs []pdfRun
-	for _, r := range s.Rects {
-		if r == nil {
-			continue
+	var row []glyph
+	var box pdfRun
+	spaces := 0
+	explicitSpace := false
+	flush := func() {
+		if len(row) > 0 {
+			box.text = readGlyphs(row, box)
+			if box.text != "" {
+				runs = append(runs, box)
+			}
+			row = row[:0]
 		}
-		txt := cleanRunText(r.Text)
-		if txt == "" {
-			continue
-		}
-		pos := r.PointPosition
-		if !validBox(pos) {
-			continue
-		}
-		runs = append(runs, pdfRun{
-			text:   txt,
-			left:   min(pos.Left, pos.Right),
-			right:  max(pos.Left, pos.Right),
-			bottom: min(pos.Bottom, pos.Top),
-			top:    max(pos.Bottom, pos.Top),
-		})
+		spaces = 0
+		explicitSpace = false
 	}
-	if len(runs) > 0 || len(s.Chars) == 0 {
-		return runs
-	}
-	var cur *pdfRun
 	for _, ch := range s.Chars {
-		if ch == nil || ch.Text == "" || ch.Text == "\x00" {
+		if ch == nil || ch.Text == "" {
 			continue
 		}
-		if ch.Text == "\r" || ch.Text == "\n" {
-			if cur != nil {
-				if trimmed := cleanRunText(cur.text); trimmed != "" {
-					cur.text = trimmed
-					runs = append(runs, *cur)
-				}
-				cur = nil
+		c, _ := utf8.DecodeRuneInString(ch.Text)
+		if c == '\n' || c == '\r' {
+			flush()
+			continue
+		}
+		if unicode.IsSpace(c) {
+			spaces++
+			explicitSpace = explicitSpace || ch.PointPosition.Right > ch.PointPosition.Left
+			continue
+		}
+		if unicode.IsControl(c) || c == '\ufffe' || c == '\uffff' || !validBox(ch.PointPosition) {
+			continue
+		}
+		r := runAt(ch.Text, ch.PointPosition, ch.FontInformation)
+		if len(row) > 0 {
+			prev := row[len(row)-1]
+			h := max(box.size(), r.size())
+			if r.left < prev.left-.5*h || r.left-prev.right > .95*h || math.Abs(r.midY()-box.midY()) > .62*h {
+				flush()
 			}
-			continue
 		}
-		pos := ch.PointPosition
-		if !validBox(pos) {
-			continue
-		}
-		l, r := min(pos.Left, pos.Right), max(pos.Left, pos.Right)
-		b, t := min(pos.Bottom, pos.Top), max(pos.Bottom, pos.Top)
-		if cur == nil {
-			cur = &pdfRun{text: ch.Text, left: l, right: r, bottom: b, top: t}
-			continue
-		}
-		h := max(cur.height(), max(1.0, t-b))
-		if math.Abs(((t+b)*0.5)-cur.midY()) <= 0.5*h && l >= cur.left-h && l-cur.right <= 2.5*h {
-			cur.text += ch.Text
-			cur.left = min(cur.left, l)
-			cur.right = max(cur.right, r)
-			cur.bottom = min(cur.bottom, b)
-			cur.top = max(cur.top, t)
+		if len(row) == 0 {
+			box = r
 		} else {
-			if trimmed := cleanRunText(cur.text); trimmed != "" {
-				cur.text = trimmed
-				runs = append(runs, *cur)
-			}
-			cur = &pdfRun{text: ch.Text, left: l, right: r, bottom: b, top: t}
+			box.include(r)
+			box.em = max(box.em, r.em)
 		}
+		row = append(row, glyph{r, spaces, explicitSpace})
+		spaces = 0
+		explicitSpace = false
 	}
-	if cur != nil {
-		if trimmed := cleanRunText(cur.text); trimmed != "" {
-			cur.text = trimmed
-			runs = append(runs, *cur)
+	flush()
+	if len(runs) == 0 {
+		for _, r := range s.Rects {
+			if r != nil && validBox(r.PointPosition) {
+				if t := cleanRunText(r.Text); t != "" {
+					runs = append(runs, runAt(t, r.PointPosition, r.FontInformation))
+				}
+			}
 		}
 	}
 	return runs
+}
+
+func wordGap(chars []glyph, em float64) (threshold float64, tracked bool) {
+	var gaps, candidates, all []float64
+	upper, letters := 0, 0
+	for i, g := range chars {
+		c, _ := utf8.DecodeRuneInString(g.text)
+		if unicode.IsLetter(c) {
+			letters++
+			if unicode.IsUpper(c) {
+				upper++
+			}
+		}
+		if i == 0 {
+			continue
+		}
+		gap := (g.left - chars[i-1].right) / em
+		all = append(all, gap)
+		if g.spaces != 0 {
+			continue
+		}
+		gaps = append(gaps, gap)
+		if gap >= .08-1e-6 && gap <= .18+1e-6 {
+			candidates = append(candidates, gap)
+		}
+	}
+	// PDFium can synthesize a space at every tracked letter. Use the
+	// physical gap distribution instead of treating these as word breaks.
+	if letters >= 4 && upper == letters {
+		slices.Sort(all)
+		median := all[len(all)/2]
+		if median >= .12 && all[len(all)/4] >= .08 {
+			return median + .15, true
+		}
+	}
+	if len(gaps) < 3 {
+		return .32, false
+	}
+	slices.Sort(gaps)
+	median := gaps[len(gaps)/2]
+	// TeX justification often gives every word exactly the same small gap.
+	slices.Sort(candidates)
+	for i := 2; i < len(candidates); i++ {
+		lo, hi := candidates[i-2], candidates[i]
+		if hi-lo <= .015 && median < lo/3 {
+			return lo - .01, false
+		}
+	}
+	return max(.22, median+.14), false
+}
+
+const superscripts = "⁰¹²³⁴⁵⁶⁷⁸⁹"
+
+func readGlyphs(row []glyph, box pdfRun) string {
+	var b strings.Builder
+	em := box.size()
+	threshold, tracked := wordGap(row, em)
+	threshold *= em
+	var last rune
+	for i, g := range row {
+		c, _ := utf8.DecodeRuneInString(g.text)
+		if c == '\u00ad' {
+			if i == len(row)-1 {
+				b.WriteByte('-')
+			}
+			continue
+		}
+		if c >= '0' && c <= '9' && g.size() < .85*em && g.midY() > box.midY()+.13*em {
+			c = []rune(superscripts)[c-'0']
+		}
+		if i > 0 && !isCJKRune(last) && !isCJKRune(c) && !strings.ContainsRune(superscripts, c) {
+			gap := g.left - row[i-1].right
+			if box.mono {
+				b.WriteString(strings.Repeat(" ", min(80, g.spaces)))
+			} else if (g.explicitSpace || (!tracked && g.spaces > 0)) || (gap >= threshold && last != '-' && last != '/' && !strings.ContainsRune(".,;:!?)]}", c)) {
+				b.WriteByte(' ')
+			}
+		}
+		b.WriteRune(c)
+		last = c
+	}
+	return b.String()
 }
 
 func validBox(p responses.CharPosition) bool {
@@ -250,22 +280,18 @@ func cleanRunText(raw string) string {
 }
 
 func coalesceLines(runs []pdfRun) []pdfRun {
-	if len(runs) == 0 {
-		return nil
-	}
-	lines := []pdfRun{runs[0]}
-	for _, r := range runs[1:] {
-		prev := &lines[len(lines)-1]
-		h := max(prev.height(), r.height())
-		sameBaseline := math.Abs(r.midY()-prev.midY()) <= 0.45*h
-		horizGap := r.left - prev.right
-		if sameBaseline && horizGap >= -0.8*h && horizGap <= 3.0*h {
-			prev.text = joinInlineText(prev.text, r.text, horizGap > 0.16*h)
-			prev.left = min(prev.left, r.left)
-			prev.right = max(prev.right, r.right)
-			prev.bottom = min(prev.bottom, r.bottom)
-			prev.top = max(prev.top, r.top)
-			continue
+	var lines []pdfRun
+	for _, r := range runs {
+		if len(lines) > 0 {
+			prev := &lines[len(lines)-1]
+			h := max(prev.size(), r.size())
+			gap := r.left - prev.right
+			if math.Abs(r.midY()-prev.midY()) <= .42*h && gap >= -.5*h && gap <= .95*h {
+				prev.text = joinInlineText(prev.text, r.text, gap > .16*h)
+				prev.include(r)
+				prev.em = max(prev.em, r.em)
+				continue
+			}
 		}
 		lines = append(lines, r)
 	}
@@ -273,41 +299,61 @@ func coalesceLines(runs []pdfRun) []pdfRun {
 }
 
 func coalesceParagraphs(lines []pdfRun) []pdfRun {
-	if len(lines) == 0 {
-		return nil
-	}
-	type paraState struct {
-		pdfRun
-		lastLine pdfRun
-	}
-	states := []paraState{{pdfRun: lines[0], lastLine: lines[0]}}
-	for _, line := range lines[1:] {
-		cur := &states[len(states)-1]
-		prevH := cur.lastLine.height()
-		curH := line.height()
-		vGap := cur.lastLine.bottom - line.top
-		sameScale := curH >= 0.75*prevH && curH <= 1.35*prevH
-		belowPrev := vGap >= -0.35*prevH && vGap <= 0.85*prevH
-		sameColumn := math.Abs(line.left-cur.left) <= 2.5*prevH
-		prevShort := (cur.right-cur.left) > 8*prevH && cur.lastLine.right < cur.right-3.5*prevH
-		underCap := utf8.RuneCountInString(cur.text)+utf8.RuneCountInString(line.text) <= maxBlockRunes
-
-		if sameScale && belowPrev && sameColumn && !prevShort && underCap {
-			cur.text = joinLineBreakText(cur.text, line.text)
-			cur.left = min(cur.left, line.left)
-			cur.right = max(cur.right, line.right)
-			cur.bottom = min(cur.bottom, line.bottom)
-			cur.top = max(cur.top, line.top)
-			cur.lastLine = line
+	var out []pdfRun
+	for _, line := range lines {
+		if line.kind == "table" || line.kind == "figure" {
+			out = append(out, line)
 			continue
 		}
-		states = append(states, paraState{pdfRun: line, lastLine: line})
-	}
-	out := make([]pdfRun, len(states))
-	for i, s := range states {
-		out[i] = s.pdfRun
+		if len(out) > 0 {
+			cur := &out[len(out)-1]
+			if canContinue(*cur, line) {
+				last := &cur.lines[len(cur.lines)-1]
+				if line.kind == "pre" {
+					last.text += "\n"
+					indent := int(math.Round((line.left - cur.left) / (.6 * line.size())))
+					line.text = strings.Repeat(" ", min(80, max(0, indent))) + line.text
+				} else {
+					joined := joinLineBreakText(last.text, line.text)
+					last.text = joined[:len(joined)-len(line.text)]
+				}
+				cur.lines = append(cur.lines, line)
+				cur.include(line)
+				cur.text = joinLines(cur.lines)
+				continue
+			}
+		}
+		line.lines = []pdfRun{line}
+		out = append(out, line)
 	}
 	return out
+}
+
+func joinLines(lines []pdfRun) string {
+	var b strings.Builder
+	for _, l := range lines {
+		b.WriteString(l.text)
+	}
+	return b.String()
+}
+
+func canContinue(cur, line pdfRun) bool {
+	if len(cur.lines) == 0 || line.note != "" || (line.kind != "" && line.kind != "pre") ||
+		(cur.kind != "" && cur.kind != "aside" && cur.kind != "pre" && cur.kind != "ol" && cur.kind != "ul") ||
+		(cur.kind == "pre") != (line.kind == "pre") {
+		return false
+	}
+	prev := cur.lines[len(cur.lines)-1]
+	h := prev.size()
+	gap := prev.bottom - line.top
+	if gap < -.35*h || gap > 1.05*h || line.size() < .75*h || line.size() > 1.3*h ||
+		utf8.RuneCountInString(cur.text)+utf8.RuneCountInString(line.text) > maxBlockRunes {
+		return false
+	}
+	if line.kind == "pre" {
+		return math.Abs(line.left-cur.left) <= 12*h
+	}
+	return math.Abs(line.left-cur.left) <= 2.5*h && !(cur.right-cur.left > 8*h && prev.right < cur.right-3.5*h)
 }
 
 func isCJKRune(r rune) bool {

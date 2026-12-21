@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"image"
 	_ "image/jpeg"
 	"os"
@@ -15,9 +16,11 @@ import (
 	"testing"
 
 	"agy-sideread/internal/epub"
+
+	"github.com/klippa-app/go-pdfium/responses"
 )
 
-func buildTestPDF(t *testing.T) []byte {
+func buildTestPDF(t *testing.T, pages ...string) []byte {
 	t.Helper()
 	var buf bytes.Buffer
 	buf.WriteString("%PDF-1.4\n")
@@ -31,10 +34,13 @@ func buildTestPDF(t *testing.T) []byte {
 	s1 := "BT\n/F1 18 Tf\n72 720 Td\n(Chapter One: Active Reading) Tj\n/F1 12 Tf\n0 -36 Td\n(Liquid workspace anchors quotes to coordinates.) Tj\n0 -16 Td\n(Second line of the opening paragraph.) Tj\nET"
 	s2 := "BT\n/F1 16 Tf\n72 710 Td\n(Chapter Two: Synthesis) Tj\n/F1 12 Tf\n0 -34 Td\n(Pragmatic theorem verification in pure Go.) Tj\nET"
 
+	if len(pages) == 2 {
+		s1, s2 = pages[0], pages[1]
+	}
 	writeObj(1, "<< /Type /Catalog /Pages 2 0 R /Outlines 8 0 R >>")
 	writeObj(2, "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>")
-	writeObj(3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 6 0 R >> >> /Contents 7 0 R >>")
-	writeObj(4, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 6 0 R >> >> /Contents 10 0 R >>")
+	writeObj(3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 6 0 R /F2 << /Type /Font /Subtype /Type1 /BaseFont /Courier >> >> >> /Contents 7 0 R >>")
+	writeObj(4, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 6 0 R /F2 << /Type /Font /Subtype /Type1 /BaseFont /Courier >> >> >> /Contents 10 0 R >>")
 	writeObj(5, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>")
 	writeObj(6, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
 	writeObj(7, fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", len(s1), s1))
@@ -116,7 +122,7 @@ func TestPDFPipelineStructuredTextBookmarksAndAssets(t *testing.T) {
 	if r0[0] <= 0 || r0[2] <= r0[0] || r0[2] > 1 || r0[1] <= 0 || r0[1] >= 0.25 || r0[3] <= r0[1] {
 		t.Fatalf("expected top-left normalized rect near top of page, got %+v", r0)
 	}
-	if !strings.HasPrefix(ch1.HTML, `<article class="pdf-flow"><p data-block-id="b0">`) {
+	if !strings.HasPrefix(ch1.HTML, `<article class="pdf-flow"><h2 data-block-id="b0">`) {
 		t.Fatalf("unexpected reflow HTML: %s", ch1.HTML)
 	}
 
@@ -166,6 +172,8 @@ func TestPDFPipelineStructuredTextBookmarksAndAssets(t *testing.T) {
 	if _, _, err := c.Asset(ctx, resolved, "pdf:crop:0:0.8,0.2,0.4,0.5"); err == nil {
 		t.Fatal("accepted inverted crop coordinates")
 	}
+	// Reuse the WASM engine, with a separate document and cache entry.
+	t.Run("StructuredFlow", func(t *testing.T) { testStructuredFlow(t, c) })
 }
 
 func TestCleanRunTextDehyphenation(t *testing.T) {
@@ -315,5 +323,314 @@ func TestPDFAllowedRootsSymlinkEscape(t *testing.T) {
 	}
 	if got, err := ResolvePath(outsidePDF); err != nil || got != outsidePDF {
 		t.Fatalf("ResolvePath(%q) = (%q, %v)", outsidePDF, got, err)
+	}
+}
+
+func testStructuredFlow(t *testing.T, c *Cache) {
+	const columns = `
+BT /F1 9 Tf 48 770 Td (Journal 9) Tj ET
+BT /F1 19 Tf 200 715 Td (A unique title) Tj ET
+BT /F1 12 Tf 48 668 Td (Opening Chapter) Tj ET
+BT /F1 12 Tf 325 610 Td (Right starts here) Tj ET
+BT /F1 12 Tf 48 610 Td (Left starts here) Tj ET
+BT /F1 12 Tf 325 594 Td (right ends here.) Tj ET
+BT /F1 12 Tf 48 594 Td (left ends here.) Tj ET
+0.5 g 50 490 250 75 re f 305 490 250 75 re f
+BT /F1 12 Tf 325 440 Td (Right below) Tj ET
+BT /F1 12 Tf 48 440 Td (Left below) Tj ET
+BT /F1 9 Tf 48 40 Td (Journal footer) Tj ET
+BT /F1 9 Tf 300 20 Td (9) Tj ET`
+	const semantic = `
+1 g 0 0 612 792 re f 0.9 g 48 645 160 32 re f 0 g
+BT /F1 9 Tf 48 770 Td (Journal 10) Tj ET
+BT /F1 15 Tf 48 700 Td (Results) Tj ET
+BT /F1 12 Tf 48 650 Td (The evidence [1] and more) Tj /F1 7 Tf 5 Ts (2) Tj ET
+BT /F1 12 Tf 48 625 Td (- First item) Tj 0 -16 Td (- Second item) Tj ET
+BT /F1 12 Tf 48 575 Td (1. Alpha) Tj 0 -16 Td (2. Beta) Tj ET
+BT /F2 12 Tf 80 515 Td (if x < y:) Tj 15 -15 Td (print x) Tj ET
+BT /F1 12 Tf 48 440 Td (Metric) Tj 150 0 Td (Mean) Tj 150 0 Td (SD) Tj ET
+BT /F1 12 Tf 48 422 Td (Score) Tj 150 0 Td (12) Tj 150 0 Td (3) Tj ET
+q 153 0 0 99 153 198 cm BI /W 1 /H 1 /CS /RGB /BPC 8 /F /AHx ID FF8800> EI Q
+0.2 g 20 300 490 1 re f
+BT /F1 9 Tf 48 100 Td ([1] Source material.) Tj 0 -13 Td (2 Another source.) Tj ET
+BT /F1 9 Tf 48 40 Td (Journal footer) Tj ET
+BT /F1 9 Tf 300 20 Td (10) Tj ET`
+	path := filepath.Join(t.TempDir(), "flow.pdf")
+	if err := os.WriteFile(path, buildTestPDF(t, columns, semantic), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := c.Info(ctx, path); err != nil {
+		t.Fatal(err)
+	}
+	doc := c.entries.Front().Value.(*document)
+	if doc.measures != nil {
+		t.Fatal("Info triggered reflow sampling")
+	}
+	read := func(index int) epub.ChapterContent {
+		t.Helper()
+		ch, blocks, err := c.Chapter(ctx, path, DocID(path), "", &index)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Log(ch.HTML)
+		checkLines(t, ch.PDFPage, true)
+		idx, err := c.IndexPage(ctx, path, index)
+		if err != nil || len(idx.Blocks) != len(blocks) || len(blocks) != len(ch.PDFPage.Blocks) {
+			t.Fatalf("index mismatch %v", err)
+		}
+		for i, b := range blocks {
+			if b != idx.Blocks[i] || b.Text != ch.PDFPage.Blocks[i].Text || b.BlockID != ch.PDFPage.Blocks[i].BlockID || strings.Contains(b.Text, "Journal") || b.Text == "9" || b.Text == "10" {
+				t.Errorf("invalid indexed block %+v", b)
+			}
+		}
+		if strings.Count(ch.HTML, "pdf:crop:") != 1 {
+			t.Error("expected one figure")
+		}
+		return ch
+	}
+	a := read(0)
+	measured := doc.measures
+	if measured == nil || measured.bodySize != 12 {
+		t.Fatalf("wrong body font: %+v", measured)
+	}
+	for _, want := range []string{`<h2 data-block-id="b0">A unique title</h2>`, `<h2 data-block-id="b1">Opening Chapter</h2>`, "Left starts here left ends here.", "Right starts here right ends here.", "pdf:crop:0:", "Left below", "Right below"} {
+		_, rest, ok := strings.Cut(a.HTML, want)
+		if !ok {
+			t.Errorf("missing or out of order %q", want)
+			continue
+		}
+		a.HTML = rest
+	}
+	b := read(1)
+	if doc.measures != measured {
+		t.Fatal("repeated sampling of cached document")
+	}
+	for _, want := range []string{`<h3 data-block-id="b0">Results</h3>`, `<ul><li`, `<ol><li`, `<pre data-block-id=`, "<code>if x &lt; y:\n  print x</code>", `<table data-block-id=`, `<td>12</td>`, `<a href="#sr-a-fn-p2-1" data-sr-href="page:2" data-sr-fragment="fn-p2-1" data-sr-noteref="1">[1]</a>`, `<aside data-sr-note="1" data-anchor="fn-p2-1" id="sr-a-fn-p2-1" data-block-id=`, `href="#sr-a-fn-p2-2"`, `data-anchor="fn-p2-2"`} {
+		if !strings.Contains(b.HTML, want) {
+			t.Errorf("missing %s", want)
+		}
+	}
+	const crop = "pdf:crop:1:0.25,0.625,0.5,0.75"
+	found := false
+	for _, block := range b.PDFPage.Blocks {
+		if block.Text == "" && block.Rect == [4]float64{.25, .625, .5, .75} && strings.Contains(b.HTML, `<figure class="pdf-figure" data-block-id="`+block.BlockID+`"><img class="sr-deferred-img" data-sr-asset="`+crop+`" alt="Figure"></figure>`) {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("missing exact image crop or layout anchor")
+	}
+	if _, mime, err := c.Asset(ctx, path, crop); err != nil || mime != "image/jpeg" {
+		t.Fatalf("crop: %q %v", mime, err)
+	}
+}
+
+func checkLines(t *testing.T, page *epub.PDFPageLayout, required bool) {
+	t.Helper()
+	for _, b := range page.Blocks {
+		if len(b.Lines) == 0 && (!required || b.Text == "") {
+			continue
+		}
+		var joined strings.Builder
+		for _, l := range b.Lines {
+			joined.WriteString(l.Text)
+			if l.Rect[0] < b.Rect[0] || l.Rect[1] < b.Rect[1] || l.Rect[2] > b.Rect[2] || l.Rect[3] > b.Rect[3] || l.Rect[0] >= l.Rect[2] || l.Rect[1] >= l.Rect[3] {
+				t.Errorf("line outside block %s: %v in %v", b.BlockID, l.Rect, b.Rect)
+			}
+		}
+		if joined.String() != b.Text {
+			t.Errorf("line text mismatch for %s", b.BlockID)
+		}
+	}
+}
+
+func TestGlyphSpacingAndLineOffsets(t *testing.T) {
+	s := &responses.GetPageTextStructured{}
+	add := func(words string, y, tracking, gap float64) {
+		x := 30.
+		for _, r := range words {
+			if r == ' ' {
+				x += gap - tracking
+				continue
+			}
+			s.Chars = append(s.Chars, &responses.GetPageTextStructuredChar{Text: string(r), PointPosition: responses.CharPosition{Left: x, Right: x + 5, Top: y, Bottom: y - 10}})
+			x += 5 + tracking
+		}
+	}
+	add("TALL TITLE", 750, 2.4, 6)
+	add("one two three four", 700, .1, 1.2)
+	add("meta-", 686, .1, 0)
+	add("phors", 672, .1, 0)
+	add("中文", 620, 2, 0)
+	add("重排", 606, 2, 0)
+	lines := coalesceLines(collectRuns(s))
+	_, layout, blocks := buildPageContent(coalesceParagraphs(lines), PageMeta{WidthPt: 600, HeightPt: 800})
+	if len(blocks) != 3 || blocks[0].Text != "TALL TITLE" || blocks[1].Text != "one two three four metaphors" || blocks[2].Text != "中文重排" {
+		t.Fatalf("unexpected runs: %+v", blocks)
+	}
+	checkLines(t, layout, true)
+	ll := layout.Blocks[1].Lines
+	if len(ll) != 3 || ll[0].Text != "one two three four " || ll[1].Text != "meta" || ll[2].Text != "phors" || ll[0].Rect[1] != .125 || ll[1].Rect[1] != .1425 {
+		t.Fatalf("wrong line offsets: %+v", ll)
+	}
+}
+
+func TestDenseLineBudget(t *testing.T) {
+	meta := PageMeta{WidthPt: 600, HeightPt: 800}
+	makePara := func(text string) pdfRun {
+		return coalesceParagraphs([]pdfRun{{text: text, left: 10, right: 510, top: 600, bottom: 590}, {text: "end", left: 10, right: 100, top: 586, bottom: 576}})[0]
+	}
+	paras := make([]pdfRun, 2000)
+	for i := range paras {
+		paras[i] = makePara(strings.Repeat("例<>&\n\"\\", 28))
+	}
+	for _, input := range [][]pdfRun{paras, {makePara(strings.Repeat("x", 200)), {text: strings.Repeat("x", 180000), left: 10, right: 510, top: 570, bottom: 560}}, {{text: strings.Repeat("漢<&\"\\", 80000), left: 10, right: 510, top: 600, bottom: 590}}} {
+		h, l, blocks := buildPageContent(input, meta)
+		raw, _ := json.Marshal(h)
+		j, _ := json.Marshal(l.Blocks)
+		if len(raw)+len(j) > maxPageHTMLBytes || len(blocks) == 0 || len(blocks) != len(l.Blocks) {
+			t.Fatalf("html %d blocks %d count %d", len(raw), len(j), len(blocks))
+		}
+		checkLines(t, l, false)
+		var expected strings.Builder
+		for i, b := range blocks {
+			if b.Text != l.Blocks[i].Text {
+				t.Fatal("layout and search diverged")
+			}
+			fmt.Fprintf(&expected, `<p data-block-id="%s">%s</p>`, b.BlockID, html.EscapeString(b.Text))
+		}
+		if h != `<article class="pdf-flow">`+expected.String()+"</article>" {
+			t.Fatal("HTML diverged from indexed blocks")
+		}
+		if len(input) == 1 && (l.Blocks[0].Lines != nil || !strings.HasSuffix(blocks[0].Text, "…")) {
+			t.Fatal("oversized first block must omit geometry and truncate")
+		}
+	}
+}
+
+func TestOffsetGutterAndSpanningAbstract(t *testing.T) {
+	meta := PageMeta{WidthPt: 600, HeightPt: 800}
+	var lines []pdfRun
+	add := func(text string, x, end, y float64) {
+		lines = append(lines, pdfRun{text: text, left: x, right: end, top: y, bottom: y - 10})
+	}
+	add("A single title", 50, 340, 760)
+	add("Abstract across the page", 50, 540, 680)
+	add("First left", 50, 245, 610)
+	add("First right", 270, 535, 609)
+	add("Second left", 50, 246, 584)
+	add("Second right", 270, 510, 583)
+	add("Below both columns", 50, 520, 520)
+	add("17", 297, 310, 32)
+	paras := structurePage(lines, nil, meta, &Measures{bodySize: 10}, nil)
+	var got []string
+	for _, p := range paras {
+		got = append(got, p.text)
+	}
+	if strings.Join(got, "|") != "A single title|Abstract across the page|First left|Second left|First right|Second right|Below both columns" {
+		t.Fatalf("column order %v", got)
+	}
+}
+
+func TestOptionalGeometryDoesNotDisplaceText(t *testing.T) {
+	meta := PageMeta{WidthPt: 600, HeightPt: 800}
+	var rows []pdfRun
+	for range 200 {
+		rows = append(rows, pdfRun{text: strings.Repeat("x", 800), left: 10, right: 550, top: 600, bottom: 590})
+	}
+	paras := coalesceParagraphs(rows)
+	h, l, blocks := buildPageContent(paras, meta)
+	withLines := 0
+	for _, b := range l.Blocks {
+		if b.Lines != nil {
+			withLines++
+		}
+	}
+	if len(blocks) != 200 || withLines == 0 || withLines >= 200 {
+		t.Fatalf("retained %d blocks and %d line arrays", len(blocks), withLines)
+	}
+	raw, _ := json.Marshal(h)
+	j, _ := json.Marshal(l.Blocks)
+	if len(raw)+len(j) > maxPageHTMLBytes {
+		t.Fatal("geometry exceeded budget")
+	}
+	checkLines(t, l, false)
+
+	oversized := coalesceParagraphs([]pdfRun{{text: strings.Repeat("長", 90000)}})
+	_, l, blocks = buildPageContent(oversized, meta)
+	if len(blocks) != 1 || l.Blocks[0].Lines != nil || !strings.HasSuffix(blocks[0].Text, "…") {
+		t.Fatal("truncated text retained stale line offsets")
+	}
+}
+
+func TestTrackedCapitalsWithSyntheticSpaces(t *testing.T) {
+	s := &responses.GetPageTextStructured{}
+	for i, c := range "T I T L E" {
+		x := float64(i/2) * 8
+		if c == ' ' {
+			x += 6
+		}
+		w := 5.
+		if c == ' ' {
+			w = 0
+		}
+		s.Chars = append(s.Chars, &responses.GetPageTextStructuredChar{Text: string(c), PointPosition: responses.CharPosition{Left: x, Right: x + w, Top: 700, Bottom: 690}})
+	}
+	if runs := collectRuns(s); len(runs) != 1 || runs[0].text != "TITLE" {
+		t.Fatalf("tracked text %+v", runs)
+	}
+}
+
+func TestFlowPreservesNumberedContent(t *testing.T) {
+	meta := PageMeta{WidthPt: 612, HeightPt: 792}
+	m := &Measures{bodySize: 12, furniture: map[string]bool{"top:chapter#": true}}
+	lines := []pdfRun{
+		{text: "Chapter 2", left: 48, right: 132, top: 742, bottom: 724},
+		{text: "See [1]", left: 48, right: 90, top: 510, bottom: 498},
+		{text: "7. Alpha", left: 48, right: 120, top: 470, bottom: 458},
+		{text: "8. Beta", left: 48, right: 120, top: 452, bottom: 440},
+		{text: "[1] 2020 Census.", left: 48, right: 144, top: 95, bottom: 86},
+	}
+	h, layout, _ := buildPageContent(structurePage(lines, nil, meta, m, nil), meta)
+	for _, want := range []string{`>Chapter 2</h2>`, `<ol start="7">`, `data-sr-noteref="1"`, `data-sr-note="1"`} {
+		if !strings.Contains(h, want) {
+			t.Errorf("missing %q in %s", want, h)
+		}
+	}
+	checkLines(t, layout, true)
+}
+
+func TestNarrowGutter(t *testing.T) {
+	s := &responses.GetPageTextStructured{}
+	for i, c := range "ABCD" {
+		x, y := float64(48+266*(i%2)), float64(650-16*(i/2))
+		s.Chars = append(s.Chars, &responses.GetPageTextStructuredChar{Text: string(c), PointPosition: responses.CharPosition{Left: x, Right: x + 250, Top: y, Bottom: y - 12}})
+	}
+	got := structurePage(coalesceLines(collectRuns(s)), nil, PageMeta{WidthPt: 612, HeightPt: 792}, &Measures{bodySize: 12}, nil)
+	if len(got) != 2 || got[0].text != "A C" || got[1].text != "B D" {
+		t.Errorf("narrow gutter lost: %v", got)
+	}
+}
+
+func TestTrackedHeadingRealSpace(t *testing.T) {
+	s := &responses.GetPageTextStructured{}
+	x := 0.
+	for _, c := range "NEW WAY" {
+		w := 5.
+		if c == ' ' {
+			w = 2.8
+		}
+		s.Chars = append(s.Chars, &responses.GetPageTextStructuredChar{Text: string(c), PointPosition: responses.CharPosition{Left: x, Right: x + w, Top: 700, Bottom: 690}})
+		if c == ' ' {
+			x += 3.1
+		} else if c == 'W' && x < 20 {
+			x += 5
+		} else {
+			x += 6.8
+		}
+	}
+	if runs := collectRuns(s); len(runs) != 1 || runs[0].text != "NEW WAY" {
+		t.Fatalf("space lost: %v", runs)
 	}
 }

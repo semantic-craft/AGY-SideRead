@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -55,11 +56,12 @@ type BookInfo struct {
 }
 
 type document struct {
-	path  string
-	stamp store.SourceStamp
-	file  *os.File
-	ref   references.FPDF_DOCUMENT
-	info  BookInfo
+	path     string
+	stamp    store.SourceStamp
+	file     *os.File
+	ref      references.FPDF_DOCUMENT
+	info     BookInfo
+	measures *Measures
 }
 
 type Cache struct {
@@ -541,7 +543,7 @@ func (c *Cache) Chapter(ctx context.Context, filename, docID, href string, index
 		return epub.ChapterContent{}, nil, err
 	}
 	meta := d.info.Pages[pageIdx]
-	flowHTML, layout, blocks, err := extractPageContent(inst, d.ref, meta)
+	flowHTML, layout, blocks, err := d.extractPageContent(ctx, inst, meta)
 	if err != nil {
 		return epub.ChapterContent{}, nil, err
 	}
@@ -575,7 +577,7 @@ func (c *Cache) IndexPage(ctx context.Context, filename string, pageIdx int) (st
 		return store.IndexedChapter{}, fmt.Errorf("%w: page is outside the PDF document", ErrInvalidInput)
 	}
 	meta := d.info.Pages[pageIdx]
-	_, _, blocks, err := extractPageContent(inst, d.ref, meta)
+	_, _, blocks, err := d.extractPageContent(ctx, inst, meta)
 	if err != nil {
 		return store.IndexedChapter{}, err
 	}
@@ -584,4 +586,92 @@ func (c *Cache) IndexPage(ctx context.Context, filename string, pageIdx int) (st
 		Title:  meta.Title,
 		Blocks: blocks,
 	}, nil
+}
+
+// Measures are shared by chapter reads and indexing. Cache.mu serializes
+// the first sampling pass and invalidates it with the document's stamp.
+type Measures struct {
+	bodySize  float64
+	furniture map[string]bool
+}
+
+func (d *document) page(index int) requests.Page {
+	return requests.Page{ByIndex: &requests.PageByIndex{Document: d.ref, Index: index}}
+}
+
+func (d *document) measure(ctx context.Context, inst pdfium.Pdfium) error {
+	if d.measures != nil {
+		return nil
+	}
+	n := min(24, len(d.info.Pages))
+	sizes := map[int]int{}
+	counts := map[string]int{}
+	sampled := 0
+	for i := 0; i < n; i++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		index := i * (len(d.info.Pages) - 1) / max(1, n-1)
+		meta := d.info.Pages[index]
+		// Rects need only one font query per run for the sampling pass.
+		page, err := inst.GetPageTextStructured(&requests.GetPageTextStructured{
+			Page: d.page(index), Mode: requests.GetPageTextStructuredModeRects, CollectFontInformation: true,
+		})
+		if err != nil {
+			continue
+		}
+		seen := map[string]bool{}
+		lines := coalesceLines(collectRuns(page))
+		if len(lines) > 0 {
+			sampled++
+		}
+		for _, line := range lines {
+			key := edgeKey(line, meta)
+			if key != "" && !seen[key] {
+				seen[key] = true
+				counts[key]++
+			}
+			size := int(math.Round(line.size() * 2))
+			if size > 0 && size <= 400 {
+				weight := min(120, len([]rune(line.text)))
+				if key == "" {
+					weight *= 3
+				}
+				sizes[size] += weight
+			}
+		}
+	}
+	m := &Measures{bodySize: 12, furniture: map[string]bool{}}
+	best := 0
+	for size, weight := range sizes {
+		if weight > best || (weight == best && float64(size)/2 < m.bodySize) {
+			best = weight
+			m.bodySize = float64(size) / 2
+		}
+	}
+	for key, count := range counts {
+		if count >= 2 && count*3 >= sampled {
+			m.furniture[key] = true
+		}
+	}
+	d.measures = m
+	return nil
+}
+
+func (d *document) extractPageContent(ctx context.Context, inst pdfium.Pdfium, meta PageMeta) (string, *epub.PDFPageLayout, []epub.BlockText, error) {
+	if err := d.measure(ctx, inst); err != nil {
+		return "", nil, nil, err
+	}
+	page := d.page(meta.Index)
+	structured, err := inst.GetPageTextStructured(&requests.GetPageTextStructured{
+		Page: page, Mode: requests.GetPageTextStructuredModeChars, CollectFontInformation: true,
+	})
+	if err != nil {
+		return "", nil, nil, fmt.Errorf("extract PDF page %d text: %w", meta.Index+1, err)
+	}
+	lines := coalesceLines(collectRuns(structured))
+	figures := pageFigures(inst, page, meta, lines)
+	paras := structurePage(lines, figures, meta, d.measures, d.info.TOC)
+	flow, layout, blocks := buildPageContent(paras, meta)
+	return flow, layout, blocks, nil
 }
