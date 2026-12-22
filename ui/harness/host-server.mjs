@@ -192,7 +192,7 @@ async function main() {
     await mcp.request('initialize', {
       protocolVersion: '2025-11-25',
       capabilities: {},
-      clientInfo: { name: 'agy-sideread-harness', version: '0.1.0' },
+      clientInfo: { name: 'agy-sideread-harness', version: '0.2.0' },
     })
     mcp.notify('notifications/initialized')
 

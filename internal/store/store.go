@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -143,7 +144,7 @@ func Open(dir string) (*Store, error) {
 	if err := file.Close(); err != nil {
 		return nil, err
 	}
-	dsn := url.URL{Scheme: "file", Path: path, RawQuery: "_pragma=busy_timeout(15000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(ON)"}
+	dsn := url.URL{Scheme: "file", Path: path, RawQuery: "_pragma=busy_timeout(15000)&_pragma=foreign_keys(ON)"}
 	db, err := sql.Open("sqlite", dsn.String())
 	if err != nil {
 		return nil, err
@@ -196,20 +197,82 @@ func OpenReadOnly(dir string) (*Store, error) {
 	}
 }
 
+func isSQLiteBusy(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "sqlite_busy") || strings.Contains(msg, "database is locked") || strings.Contains(msg, "database table is locked")
+}
+
+func ensureWAL(ctx context.Context, conn *sql.Conn) error {
+	deadline := time.Now().Add(15 * time.Second)
+	backoff := 2 * time.Millisecond
+	for {
+		var mode string
+		err := conn.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&mode)
+		if err == nil && strings.EqualFold(mode, "wal") {
+			return nil
+		}
+		if err == nil {
+			err = conn.QueryRowContext(ctx, "PRAGMA journal_mode = WAL").Scan(&mode)
+			if err == nil && strings.EqualFold(mode, "wal") {
+				return nil
+			}
+			if err == nil {
+				return fmt.Errorf("enable WAL journal mode: got %q", mode)
+			}
+		}
+		if !isSQLiteBusy(err) || time.Now().After(deadline) {
+			return fmt.Errorf("enable WAL journal mode: %w", err)
+		}
+		time.Sleep(backoff)
+		if backoff < 25*time.Millisecond {
+			backoff = min(25*time.Millisecond, backoff*2)
+		}
+	}
+}
+
+func queryUserVersion(ctx context.Context, conn *sql.Conn) (int, error) {
+	deadline := time.Now().Add(15 * time.Second)
+	backoff := 2 * time.Millisecond
+	for {
+		var version int
+		err := conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version)
+		if err == nil {
+			return version, nil
+		}
+		if !isSQLiteBusy(err) || time.Now().After(deadline) {
+			return 0, fmt.Errorf("read reader database version: %w", err)
+		}
+		time.Sleep(backoff)
+		if backoff < 25*time.Millisecond {
+			backoff = min(25*time.Millisecond, backoff*2)
+		}
+	}
+}
+
 func ensureSchema(db *sql.DB) error {
 	ctx := context.Background()
-	var version int
-	if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
-		return fmt.Errorf("read reader database version: %w", err)
-	}
-	if version >= schemaVersion {
-		return nil
-	}
 	conn, err := db.Conn(ctx)
 	if err != nil {
 		return fmt.Errorf("acquire schema connection: %w", err)
 	}
 	defer conn.Close()
+
+	// Configure WAL explicitly outside the DSN so concurrent opens on a brand-new
+	// 0-byte database retry PRAGMA journal_mode's SHARED->EXCLUSIVE upgrade cleanly
+	// instead of deadlocking inside sql.Open before BEGIN IMMEDIATE runs.
+	if err := ensureWAL(ctx, conn); err != nil {
+		return err
+	}
+	version, err := queryUserVersion(ctx, conn)
+	if err != nil {
+		return err
+	}
+	if version >= schemaVersion {
+		return nil
+	}
 
 	// BEGIN IMMEDIATE serializes concurrent upgraders via busy_timeout instead of failing a deferred read->write upgrade.
 	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {

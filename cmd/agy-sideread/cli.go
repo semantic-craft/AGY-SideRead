@@ -711,7 +711,7 @@ type cliSchemaOutput struct {
 func buildCLISchema() cliSchemaOutput {
 	return cliSchemaOutput{
 		Name:    "agy-sideread",
-		Version: "0.1.0",
+		Version: "0.2.0",
 		GlobalFlags: []cliFlagSpec{
 			{Name: "--zotero-dir", Type: "string", Env: "AGY_SIDEREAD_ZOTERO_DIR", Description: "Zotero data directory containing zotero.sqlite"},
 			{Name: "--data-dir", Type: "string", Env: "AGY_SIDEREAD_DATA_DIR", Description: "SideRead data directory for sideread.sqlite and zotero-cache"},

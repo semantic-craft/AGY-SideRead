@@ -236,7 +236,10 @@ export function openDrawer(view: HTMLElement, options: DrawerOptions, initial: D
     list.onclick = event => {
       const button = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('[data-result]') : null
       const match = button && matches[Number(button.dataset.result)]
-      if (match) jump({ href: match.chapterHref, blockId: match.blockId, pulse: true })
+      if (match) {
+        const exact = match.snippet.replace(/^…+|…+$/g, '').trim() || query.trim()
+        jump({ href: match.chapterHref, blockId: match.blockId, quote: exact ? { exact } : undefined, pulse: true })
+      }
     }
     refresh()
     input.focus({ preventScroll: true })

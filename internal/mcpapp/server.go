@@ -132,7 +132,7 @@ func NewWithOptions(opts Options) (*App, error) {
 	}
 	a := &App{
 		inputs:  make(map[string]*jsonschema.Schema),
-		server:  mcp.NewServer(&mcp.Implementation{Name: "agy-sideread", Version: "0.1.0"}, nil),
+		server:  mcp.NewServer(&mcp.Implementation{Name: "agy-sideread", Version: "0.2.0"}, nil),
 		store:   db,
 		library: zotero.New(opts.ZoteroDir, opts.DataDir),
 		epubs:   epub.NewCache(4),

@@ -195,15 +195,21 @@ func normalizeOCRLines(raw []ocrOutputLine, width, height float64) ([]store.PDFO
 	lines := make([]store.PDFOCRLine, 0, len(raw))
 	for _, line := range raw {
 		b := line.BBox
-		if len(b) != 4 || slices.Contains(b, nil) || strings.TrimSpace(line.Text) == "" {
+		if len(b) != 4 || slices.Contains(b, nil) {
 			return nil, errors.New("invalid OCR line")
+		}
+		if *b[0] > *b[2] || *b[1] > *b[3] {
+			return nil, errors.New("invalid OCR bounds")
+		}
+		if strings.TrimSpace(line.Text) == "" {
+			continue
 		}
 		r := [4]float64{
 			clamp01(*b[0] / width), clamp01(*b[1] / height),
 			clamp01(*b[2] / width), clamp01(*b[3] / height),
 		}
 		if r[0] >= r[2] || r[1] >= r[3] {
-			return nil, errors.New("invalid OCR bounds")
+			continue
 		}
 		conf := line.Confidence
 		if conf == 0 && len(line.Words) > 0 {

@@ -224,7 +224,25 @@ export function anchorJump(anchor: CardAnchor): Jump {
 export function resolveQuoteJump(blocks: readonly BlockSlice[], target: Jump): Jump {
   if (!target.quote?.exact) return target
   const span = resolveFlowQuoteSpan(blocks, target.blockId ?? '', target.endBlockId, target.quote)
-  return span ? { ...target, blockId: span[0].blockId } : target
+  if (span) return { ...target, blockId: span[0].blockId }
+  const needle = target.quote.exact.replace(/\s+/g, ' ').trim()
+  if (!needle) return target
+  const near = Math.max(0, blocks.findIndex(block => block.blockId === target.blockId))
+  if (blocks[near]?.text.replace(/\s+/g, ' ').includes(needle)) {
+    return { ...target, blockId: blocks[near].blockId }
+  }
+  let bestId: string | undefined
+  let bestDist = Infinity
+  for (let i = 0; i < blocks.length; i++) {
+    if (blocks[i].text.replace(/\s+/g, ' ').includes(needle)) {
+      const dist = Math.abs(i - near)
+      if (dist < bestDist) {
+        bestDist = dist
+        bestId = blocks[i].blockId
+      }
+    }
+  }
+  return bestId ? { ...target, blockId: bestId } : target
 }
 
 export function blockText(block: HTMLElement) {

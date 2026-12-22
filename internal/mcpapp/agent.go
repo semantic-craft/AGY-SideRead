@@ -3,6 +3,7 @@ package mcpapp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -649,6 +650,14 @@ func (a *App) actDeleteCard(ctx context.Context, in AgentActInput) (AgentActOutp
 	}
 	if !found {
 		return AgentActOutput{}, fmt.Errorf("%w: card %q not found", ErrNotFound, cardID)
+	}
+	if len(a.allowedRoots) > 0 && !strings.HasPrefix(card.DocID, "zotero:") {
+		if _, err := a.lookup(ctx, card.DocID); err != nil {
+			if errors.Is(err, ErrNotFound) {
+				return AgentActOutput{}, fmt.Errorf("%w: card document %q is outside allowed roots", ErrPolicyDenied, card.DocID)
+			}
+			return AgentActOutput{}, err
+		}
 	}
 	if in.ConfirmToken == "" {
 		if in.DocID != "" && in.DocID != card.DocID {

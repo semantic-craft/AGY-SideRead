@@ -288,10 +288,11 @@ func TestDarklineContinuationAndStamp(t *testing.T) {
 	if len(ch1.PDFPage.Blocks) != 1 || ch1.PDFPage.Blocks[0].Text != "Physical page one start" {
 		t.Fatalf("page 1 physical layout leaked page-2 text: %+v", ch1.PDFPage.Blocks)
 	}
-	// Original Page Mode on page 2 must still expose page-2's physical continuation text for selection/crops.
+	// Original Page Mode on page 2 must still expose page-2's physical continuation text for selection/crops,
+	// and Flow HTML must render the continuation prose instead of a blank page while FTS blocks stay deduplicated.
 	ch2, b2, err := c.Chapter(t.Context(), path, DocID(path), "page:2", nil)
-	if err != nil || len(b2) != 0 || len(ch2.PDFPage.Blocks) != 1 || ch2.PDFPage.Blocks[0].Text != "Physical page two continuation" {
-		t.Fatalf("page 2 physical layout missing continuation: flowBlocks=%+v layout=%+v err=%v", b2, ch2.PDFPage.Blocks, err)
+	if err != nil || len(b2) != 0 || len(ch2.PDFPage.Blocks) != 1 || ch2.PDFPage.Blocks[0].Text != "Physical page two continuation" || !strings.Contains(ch2.HTML, "Physical page two continuation") {
+		t.Fatalf("page 2 physical layout/flow missing continuation: html=%s flowBlocks=%+v layout=%+v err=%v", ch2.HTML, b2, ch2.PDFPage.Blocks, err)
 	}
 	if err := os.WriteFile(path, buildTestPDF(t), 0600); err != nil {
 		t.Fatal(err)

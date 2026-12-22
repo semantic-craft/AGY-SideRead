@@ -2069,11 +2069,13 @@ button:focus-visible, select:focus-visible, textarea:focus-visible, .prose a:foc
   background: var(--sr-hl-selection);
   color: transparent;
 }
-.pdf-text-block::highlight(sr-search-hit) {
+.pdf-text-block::highlight(sr-search-hit),
+.pdf-text-line::highlight(sr-search-hit) {
   background-color: rgba(234, 179, 8, 0.40);
   color: transparent;
 }
-.pdf-text-block::highlight(sr-search-active) {
+.pdf-text-block::highlight(sr-search-active),
+.pdf-text-line::highlight(sr-search-active) {
   background-color: rgba(180, 83, 9, 0.46);
   color: transparent;
 }

@@ -319,12 +319,16 @@ echo '{"page":1,"width":400,"height":800,"lines":[{"text":"bad","bbox":[null,100
 	if lines, err := darklineOCR(t.Context(), filepath.Join(dir, "scan.pdf"), 0); err == nil {
 		t.Errorf("accepted malformed Darkline bounds: %+v", lines)
 	}
-	for _, result := range []string{"null", "[{}]", `[{"text":"bad","bbox":[null,0,1,1]}]`} {
+	for _, result := range []string{"null", "[{}]", `[{"text":"bad","bbox":[null,0,1,1]}]`, `[{"text":"inverted","bbox":[0.8,0.2,0.1,0.5]}]`} {
 		if lines, err := decodeVisionLines([]byte(result)); err == nil {
 			t.Errorf("accepted malformed Vision result %s: %+v", result, lines)
 		}
 	}
 	if lines, err := decodeVisionLines([]byte("[]")); err != nil || len(lines) != 0 {
 		t.Fatalf("blank Vision result: %+v %v", lines, err)
+	}
+	mixedNoise := `[{"text":"   ","bbox":[0.1,0.1,0.4,0.2]},{"text":"|","bbox":[-0.05,0.1,0,0.2]},{"text":"Kept body line","bbox":[0.1,0.2,0.8,0.25],"confidence":0.95}]`
+	if lines, err := decodeVisionLines([]byte(mixedNoise)); err != nil || len(lines) != 1 || lines[0].Text != "Kept body line" {
+		t.Fatalf("expected degenerate noise lines skipped and valid line kept: %+v %v", lines, err)
 	}
 }

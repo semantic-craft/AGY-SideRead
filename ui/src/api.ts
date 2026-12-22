@@ -24,7 +24,7 @@ type Tools = {
   search_book: [{ docId: string; query: string; scope: SearchScope; chapterHref?: string }, SearchResult]
   build_context: [ContextInput, { pillLabel: string; markdownText: string }]
 }
-const app = new App({ name: 'SideRead', version: '0.1.0' }, {})
+const app = new App({ name: 'SideRead', version: '0.2.0' }, {})
 const queue = new ToolQueue()
 const scheme = typeof matchMedia === 'function' ? matchMedia('(prefers-color-scheme: dark)') : undefined
 let hostTheme: Appearance | undefined

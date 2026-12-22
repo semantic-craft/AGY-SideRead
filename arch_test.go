@@ -181,7 +181,7 @@ func TestModelVisibleToolBudget(t *testing.T) {
 	}
 	defer serverSession.Close()
 
-	client := mcp.NewClient(&mcp.Implementation{Name: "arch-test", Version: "0.1.0"}, nil)
+	client := mcp.NewClient(&mcp.Implementation{Name: "arch-test", Version: "0.2.0"}, nil)
 	clientSession, err := client.Connect(ctx, clientTransport, nil)
 	if err != nil {
 		t.Fatalf("client connect: %v", err)

@@ -702,6 +702,20 @@ test('resolveFlowQuoteSpan resolves cross-block quotes captured across folded in
     highlights.resolveFlowQuoteSpan(blocks.slice(0, 3), 'b0', 'b2', { exact: 'wrong start\n\nwrong end' }),
     undefined,
   )
+
+  // resolveQuoteJump relocates across straddled page <-> flow block shifts even when line wraps differ (\n vs space).
+  const physicalPageBlocks = [
+    { blockId: 'b0', text: 'Continuation tail from previous physical page.' },
+    { blockId: 'b1', text: 'First new paragraph\non straddled physical page.' },
+    { blockId: 'b2', text: 'Second paragraph on straddled physical page.' },
+  ]
+  const relocated = highlights.resolveQuoteJump(physicalPageBlocks, {
+    href: 'page:13',
+    blockId: 'b0',
+    quote: { exact: 'First new paragraph on straddled physical page.' },
+    pulse: true,
+  })
+  assert.equal(relocated.blockId, 'b1')
 })
 
 test('mountHighlights and mountPDFPageStage isolate cross-book anchors and preserve nowrap PDF page count', async () => {

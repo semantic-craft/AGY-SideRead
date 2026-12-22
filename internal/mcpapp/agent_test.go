@@ -1109,4 +1109,37 @@ echo '{"schema":"reader.flow/1","first_page":1,"page_count":3,"blocks":[{"kind":
 	if matches, _ := dlSearch["matches"].([]any); len(matches) != 1 {
 		t.Fatalf("enabling darkline should re-index book automatically, got: %+v", dlSearch)
 	}
+
+	// delete_card must enforce --allowed-roots before issuing a confirmToken or exposing card title.
+	created := callTool(t, ctx, session, "sideread_act", map[string]any{
+		"action": "upsert_card",
+		"docId":  doc,
+		"card": map[string]any{
+			"role":         "synthesis",
+			"color":        "amber",
+			"title":        "RestrictedSecretCardTitle",
+			"bodyMarkdown": "Body",
+		},
+	})
+	cardID := created["card"].(map[string]any)["id"].(string)
+	allowedSubdir := filepath.Join(dir, "allowed-only")
+	if err := os.MkdirAll(allowedSubdir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	app.SetAllowedRoots([]string{allowedSubdir})
+	res, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "sideread_act",
+		Arguments: map[string]any{"action": "delete_card", "cardId": cardID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.IsError {
+		t.Fatalf("expected delete_card outside allowed-roots to fail policy check, got %+v", res.StructuredContent)
+	}
+	for _, c := range res.Content {
+		if tc, ok := c.(*mcp.TextContent); ok && strings.Contains(tc.Text, "RestrictedSecretCardTitle") {
+			t.Fatalf("policy-denied delete_card leaked restricted card title: %s", tc.Text)
+		}
+	}
 }

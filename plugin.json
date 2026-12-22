@@ -1,8 +1,8 @@
 {
   "name": "agy-sideread",
   "displayName": "SideRead",
-  "version": "0.1.0",
-  "description": "Local-first Antigravity MCP App side-pane reader for Zotero EPUB/PDF libraries and local PDF/Markdown files. Read-only Zotero WAL snapshots, inline footnote previews, spatial reading cards, FTS5 search, project-aware literature recommendations, and one-click chat citations.",
+  "version": "0.2.0",
+  "description": "Local-first Antigravity MCP App side-pane reader for Zotero EPUB/PDF libraries and local PDF/Markdown files. Dual-engine PDF reflow (built-in WASM PDFium + optional darkline CLI), offline OCR, Oklab semantic PDF dark mode, read-only Zotero WAL snapshots, inline footnote previews, spatial reading cards, FTS5 search, and one-click chat citations.",
   "logo": "assets/logo.svg",
   "repository": "https://github.com/semantic-craft/AGY-SideRead",
   "suggestedPrompts": [

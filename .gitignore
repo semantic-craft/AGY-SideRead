@@ -7,6 +7,8 @@
 
 # Local runtime & scratch
 /.scratch/
+/.artideck/
+/.agents/
 *.sqlite
 *.sqlite-shm
 *.sqlite-wal

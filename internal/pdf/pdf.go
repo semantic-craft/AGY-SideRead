@@ -705,8 +705,14 @@ func (d *document) extractPageContent(ctx context.Context, c *Cache, inst pdfium
 	if flowPage != nil && !flowPage.fixed {
 		// Preserve Darkline's unified cross-page prose for flow HTML and FTS blocks,
 		// while giving Original Page Mode strictly this physical page's text and geometry.
+		// When an entire page is a continuation of the previous page (0 owned Darkline blocks),
+		// render this page's physical prose in Flow HTML so the reader never lands on a blank page,
+		// while keeping returned FTS blocks empty so full-book search does not double-index.
 		flow, _, blocks := flowPage.content(meta, d.info.PageCount)
-		_, physLayout, _ := buildPageContent(paras, meta)
+		physFlow, physLayout, _ := buildPageContent(paras, meta)
+		if len(blocks) == 0 && len(physLayout.Blocks) > 0 {
+			flow = physFlow
+		}
 		return flow, fitPhysicalLayout(flow, physLayout), blocks, nil
 	}
 	flow, layout, blocks := buildPageContent(paras, meta)

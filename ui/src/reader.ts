@@ -880,9 +880,11 @@ export function mountReader(
 
   function relocateJump(target: Jump): Jump {
     if (!target.quote?.exact) return target
-    const blocks = chapter.pdfPage?.blocks ?? blockPositions.map(el => ({
-      blockId: el.dataset.blockId!, text: blockText(el).text,
-    }))
+    const blocks = isPdfPageMode() && chapter.pdfPage
+      ? chapter.pdfPage.blocks
+      : blockPositions.map(el => ({
+          blockId: el.dataset.blockId!, text: blockText(el).text,
+        }))
     return resolveQuoteJump(blocks, target)
   }
 
@@ -1598,10 +1600,13 @@ export function mountReader(
       const targetMode = btn.dataset.pdfMode
       if (effectivePDFMode(readerState.pdfMode) === targetMode) return
       const snap = snapshot()
+      const snapEl = snap.blockId ? blockAt(activeContentRoot(), snap.blockId) : undefined
+      const snapText = snapEl ? blockText(snapEl).text.replace(/\s+/g, ' ').trim() : ''
+      const quote = snapText ? { exact: snapText.slice(0, 120) } : undefined
       readerState.pdfMode = targetMode
       pdfCropMode = false
       scheduleReaderStateSave()
-      render({ blockId: snap.blockId, offsetRatio: snap.offsetRatio, landed: true })
+      render({ blockId: snap.blockId, offsetRatio: snap.offsetRatio, quote, landed: true })
       return
     }
     if (btn.hasAttribute('data-crop-toggle')) {
