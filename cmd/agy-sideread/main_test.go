@@ -729,3 +729,167 @@ func TestInstallScriptLinkCLI(t *testing.T) {
 		t.Fatalf("unrelated CLI symlink was removed on --uninstall: %v", err)
 	}
 }
+
+func writeMinimalCLIPDF(t *testing.T, path string) {
+	t.Helper()
+	var buf bytes.Buffer
+	buf.WriteString("%PDF-1.4\n")
+	offsets := make([]int, 7)
+	writeObj := func(id int, body string) {
+		offsets[id] = buf.Len()
+		fmt.Fprintf(&buf, "%d 0 obj\n%s\nendobj\n", id, body)
+	}
+	stream := "BT /F1 14 Tf 72 720 Td (Fallback PDFium Text) Tj ET"
+	writeObj(1, "<< /Type /Catalog /Pages 2 0 R >>")
+	writeObj(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+	writeObj(3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>")
+	writeObj(4, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+	writeObj(5, fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", len(stream), stream))
+	xref := buf.Len()
+	buf.WriteString("xref\n0 6\n0000000000 65535 f \n")
+	for id := 1; id <= 5; id++ {
+		fmt.Fprintf(&buf, "%010d 00000 n \n", offsets[id])
+	}
+	fmt.Fprintf(&buf, "trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", xref)
+	if err := os.WriteFile(path, buf.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMCPServerAugmentsMinimalGUIPathForDarkline(t *testing.T) {
+	if os.PathListSeparator == ';' {
+		t.Skip("POSIX minimal GUI PATH test")
+	}
+	dir := t.TempDir()
+	fakeHome := filepath.Join(dir, "home")
+	localBin := filepath.Join(fakeHome, ".local", "bin")
+	if err := os.MkdirAll(localBin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	darklineScript := `#!/bin/sh
+echo '{"schema":"reader.flow/1","first_page":1,"page_count":1,"blocks":[{"kind":"page","page":1,"empty":false},{"kind":"para","spans":[{"text":"GUIPathDarklineToken"}],"source":[{"page":1,"rects":[[72,72,300,90]]}]}]}'
+`
+	if err := os.WriteFile(filepath.Join(localBin, "darkline"), []byte(darklineScript), 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	pdfPath := filepath.Join(dir, "gui-path.pdf")
+	writeMinimalCLIPDF(t, pdfPath)
+	zoteroDir := filepath.Join(dir, "absent-zotero")
+	dataDir := filepath.Join(dir, "data")
+	rawArgs, err := json.Marshal([]string{"--zotero-dir", zoteroDir, "--data-dir", dataDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Build a minimal LaunchServices-like environment whose PATH lacks ~/.local/bin
+	// and any host darkline installation.
+	minimalDir := filepath.Join(dir, "sysbin")
+	if err := os.MkdirAll(minimalDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if sh, err := exec.LookPath("sh"); err == nil {
+		_ = os.Symlink(sh, filepath.Join(minimalDir, "sh"))
+	}
+
+	cmd := exec.Command(os.Args[0], "-test.run=^TestCLISubprocessHelper$")
+	var filteredEnv []string
+	for _, kv := range os.Environ() {
+		switch {
+		case strings.HasPrefix(kv, "HOME="),
+			strings.HasPrefix(kv, "PATH="),
+			strings.HasPrefix(kv, "AGY_SIDEREAD_"):
+			continue
+		default:
+			filteredEnv = append(filteredEnv, kv)
+		}
+	}
+	cmd.Env = append(filteredEnv,
+		"HOME="+fakeHome,
+		"PATH="+minimalDir+":/usr/bin:/bin",
+		"AGY_SIDEREAD_CLI_HELPER=1",
+		"AGY_SIDEREAD_CLI_ARGS="+string(rawArgs),
+	)
+	cmd.Stderr = os.Stderr
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	client := mcp.NewClient(&mcp.Implementation{Name: "gui-path-test", Version: "0.1.0"}, nil)
+	session, err := client.Connect(ctx, &mcp.CommandTransport{Command: cmd}, nil)
+	if err != nil {
+		t.Fatalf("connect MCP stdio: %v", err)
+	}
+	defer session.Close()
+
+	openRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "open_sideread",
+		Arguments: map[string]any{"pdfPath": pdfPath},
+	})
+	if err != nil || openRes.IsError {
+		t.Fatalf("open_sideread: %+v %v", openRes, err)
+	}
+	rawOpen, _ := json.Marshal(openRes.StructuredContent)
+	docID := decodeJSONMap(t, string(rawOpen))["targetDocId"].(string)
+
+	snapRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "sideread_query",
+		Arguments: map[string]any{"action": "snapshot", "docId": docID},
+	})
+	if err != nil || snapRes.IsError {
+		t.Fatalf("sideread_query snapshot: %+v %v", snapRes, err)
+	}
+	rawSnap, _ := json.Marshal(snapRes.StructuredContent)
+	snap := decodeJSONMap(t, string(rawSnap))["snapshot"].(map[string]any)
+	if snap["pdfEngine"] != "darkline" {
+		t.Fatalf("pdfEngine under minimal GUI PATH = %v, want darkline", snap["pdfEngine"])
+	}
+
+	chRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "sideread_query",
+		Arguments: map[string]any{"action": "chapter", "docId": docID, "spineIndex": 0},
+	})
+	if err != nil || chRes.IsError {
+		t.Fatalf("sideread_query chapter: %+v %v", chRes, err)
+	}
+	rawCh, _ := json.Marshal(chRes.StructuredContent)
+	blocks := decodeJSONMap(t, string(rawCh))["blocks"].([]any)
+	if len(blocks) != 1 || blocks[0].(map[string]any)["text"] != "GUIPathDarklineToken" {
+		t.Fatalf("unexpected chapter blocks under minimal GUI PATH: %+v", blocks)
+	}
+
+	// CLI subcommands launched under the same minimal PATH must resolve the same
+	// darkline engine and reuse the darkline FTS index without thrashing.
+	searchRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "sideread_query",
+		Arguments: map[string]any{"action": "search", "docId": docID, "scope": "book", "query": "GUIPathDarklineToken"},
+	})
+	if err != nil || searchRes.IsError {
+		t.Fatalf("sideread_query search: %+v %v", searchRes, err)
+	}
+	if err := session.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	cliEnv := []string{
+		"HOME=" + fakeHome,
+		"PATH=" + minimalDir + ":/usr/bin:/bin",
+		"AGY_SIDEREAD_DARKLINE_BIN=",
+		"AGY_SIDEREAD_DISABLE_DARKLINE=",
+	}
+	code, cliOut, cliErr := runSubprocessCLI(t, "", cliEnv, "--zotero-dir", zoteroDir, "--data-dir", dataDir, "snapshot", "--doc", docID, "--json")
+	if code != 0 {
+		t.Fatalf("CLI snapshot under minimal PATH exited %d: %s", code, cliErr)
+	}
+	cliSnap := decodeJSONMap(t, cliOut)["snapshot"].(map[string]any)
+	if cliSnap["pdfEngine"] != "darkline" {
+		t.Fatalf("CLI pdfEngine under minimal PATH = %v, want darkline", cliSnap["pdfEngine"])
+	}
+	code, searchOut, searchErr := runSubprocessCLI(t, "", cliEnv, "--zotero-dir", zoteroDir, "--data-dir", dataDir, "query", "search", "--doc", docID, "--query", "GUIPathDarklineToken", "--json")
+	if code != 0 {
+		t.Fatalf("CLI search under minimal PATH exited %d: %s", code, searchErr)
+	}
+	matches := decodeJSONMap(t, searchOut)["matches"].([]any)
+	if len(matches) != 1 {
+		t.Fatalf("CLI search under minimal PATH matches = %+v, want 1 darkline hit", matches)
+	}
+}

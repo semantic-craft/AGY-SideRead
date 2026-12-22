@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 
@@ -226,7 +228,50 @@ func runMCPServer(ctx context.Context, g globalFlags) (err error) {
 	return app.Run(ctx)
 }
 
+func augmentToolPath() {
+	existing := filepath.SplitList(os.Getenv("PATH"))
+	seen := make(map[string]bool, len(existing)+5)
+	parts := make([]string, 0, len(existing)+5)
+	for _, dir := range existing {
+		if dir == "" {
+			continue
+		}
+		clean := filepath.Clean(dir)
+		if !seen[clean] {
+			seen[clean] = true
+			parts = append(parts, dir)
+		}
+	}
+	var extras []string
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		extras = append(extras,
+			filepath.Join(home, ".local", "bin"),
+			filepath.Join(home, ".cargo", "bin"),
+			filepath.Join(home, ".nix-profile", "bin"),
+		)
+	}
+	if runtime.GOOS != "windows" {
+		extras = append(extras, "/opt/homebrew/bin", "/usr/local/bin")
+	}
+	added := false
+	for _, dir := range extras {
+		clean := filepath.Clean(dir)
+		if seen[clean] {
+			continue
+		}
+		if info, err := os.Stat(clean); err == nil && info.IsDir() {
+			seen[clean] = true
+			parts = append(parts, clean)
+			added = true
+		}
+	}
+	if added {
+		_ = os.Setenv("PATH", strings.Join(parts, string(os.PathListSeparator)))
+	}
+}
+
 func openApp(g globalFlags, readOnly bool) (*mcpapp.App, error) {
+	augmentToolPath()
 	zoteroDir, dataDir, htmlPath, err := resolveConfig(g.zoteroDir, g.dataDir, g.htmlPath)
 	if err != nil {
 		return nil, err

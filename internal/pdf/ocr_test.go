@@ -44,13 +44,14 @@ func TestDarklineOCR(t *testing.T) {
 	bin := filepath.Join(dir, "fake darkline")
 	// The CLI returns one PageOcr object in displayed page points.
 	script := `#!/bin/sh
-[ "$#" = 5 ] && [ "$1" = ocr ] && [ "$2" = "$EXPECTED_PDF" ] &&
-[ "$3" = --pages ] && [ "$4" = 3 ] && [ "$5" = --json ] || exit 1
-echo '{"page":3,"width":400,"height":800,"lines":[{"text":"Scanned book","bbox":[50,100,300,200],"words":[{"text":"Scanned","quad":[[50,100],[200,100],[200,200],[50,200]],"confidence":0.98}]}]}'
+[ "$#" = 7 ] && [ "$1" = ocr ] && [ "$2" = --pages ] && [ "$3" = 3 ] &&
+[ "$4" = --force ] && [ "$5" = --json ] && [ "$6" = -- ] && [ "$7" = "$EXPECTED_PDF" ] || exit 1
+echo '{"page":3,"width":400,"height":800,"lines":[{"text":"Scanned book","bbox":[50,100,300,200],"words":[{"text":"Scanned","quad":[[50,100],[200,100],[200,200],[50,200]],"confidence":0.99},{"text":"book","quad":[[205,100],[300,100],[300,200],[205,200]],"confidence":0.97}]}]}'
 `
 	if err := os.WriteFile(bin, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("AGY_SIDEREAD_DISABLE_DARKLINE", "")
 	t.Setenv("AGY_SIDEREAD_DARKLINE_BIN", bin)
 	stamp := store.SourceStamp{MTime: 7, Size: 45}
 	meta := PageMeta{Index: 2, Href: "page:3", WidthPt: 600, HeightPt: 1000}
@@ -64,7 +65,7 @@ echo '{"page":3,"width":400,"height":800,"lines":[{"text":"Scanned book","bbox":
 	}
 	rect := [4]float64{.125, .125, .75, .25}
 	lines, engine, ok, err := st.GetPDFOCRPage(t.Context(), DocID(path), stamp, 2)
-	if err != nil || !ok || engine != "darkline" || len(lines) != 1 || lines[0].Rect != rect {
+	if err != nil || !ok || engine != "darkline" || len(lines) != 1 || lines[0].Rect != rect || lines[0].Confidence != 0.98 {
 		t.Fatalf("cache: %+v %q %v %v", lines, engine, ok, err)
 	}
 	t.Setenv("AGY_SIDEREAD_DISABLE_OCR", "1")
@@ -130,6 +131,7 @@ func TestVisionOCR(t *testing.T) {
 	if err := os.WriteFile(bin, []byte("#!/bin/sh\necho '{}'\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("AGY_SIDEREAD_DISABLE_DARKLINE", "")
 	t.Setenv("AGY_SIDEREAD_DARKLINE_BIN", bin)
 	// Concurrent first use must publish one complete executable.
 	var wg sync.WaitGroup
@@ -312,6 +314,7 @@ echo '{"page":1,"width":400,"height":800,"lines":[{"text":"bad","bbox":[null,100
 	if err := os.WriteFile(bin, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("AGY_SIDEREAD_DISABLE_DARKLINE", "")
 	t.Setenv("AGY_SIDEREAD_DARKLINE_BIN", bin)
 	if lines, err := darklineOCR(t.Context(), filepath.Join(dir, "scan.pdf"), 0); err == nil {
 		t.Errorf("accepted malformed Darkline bounds: %+v", lines)

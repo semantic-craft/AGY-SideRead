@@ -66,6 +66,7 @@ func TestLazyCacheCloseWithoutPDF(t *testing.T) {
 }
 
 func TestPDFPipelineStructuredTextBookmarksAndAssets(t *testing.T) {
+	t.Setenv("AGY_SIDEREAD_DISABLE_DARKLINE", "1")
 	ctx := context.Background()
 	dir := t.TempDir()
 	pdfPath := filepath.Join(dir, "sample.PDF")

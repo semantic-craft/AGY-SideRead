@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"agy-sideread/internal/store"
 )
 
 func fakeDarkline(t *testing.T, body string) string {
@@ -321,5 +324,101 @@ func TestDarklineFootnoteOnFixedPage(t *testing.T) {
 	target, _, err := c.Chapter(t.Context(), path, DocID(path), "page:2", nil)
 	if err != nil || !strings.Contains(target.HTML, "Fixed page definition") || !strings.Contains(target.HTML, `id="sr-a-fn-p2-1"`) || !strings.Contains(target.HTML, `data-anchor="fn-df-7"`) {
 		t.Fatalf("%s %v", target.HTML, err)
+	}
+}
+
+func TestRealDarklineBinaryIntegration(t *testing.T) {
+	t.Setenv("AGY_SIDEREAD_DISABLE_DARKLINE", "")
+	t.Setenv("AGY_SIDEREAD_DISABLE_OCR", "")
+	bin, err := resolveDarklineBin()
+	if err != nil {
+		t.Skip("darkline CLI is not installed on PATH")
+	}
+	verOut, err := exec.CommandContext(t.Context(), bin, "--version").Output()
+	if err != nil || !strings.HasPrefix(strings.TrimSpace(string(verOut)), "darkline ") {
+		t.Skipf("skipping real darkline integration: %v (%q)", err, verOut)
+	}
+	if got := ActiveEngine(); got != "darkline" {
+		t.Fatalf("ActiveEngine() = %q, want darkline", got)
+	}
+
+	dir := t.TempDir()
+	st := newOCRStore(t, dir)
+	c := NewCache(2)
+	t.Cleanup(c.Close)
+	c.ConfigureOCR(st, dir)
+
+	textPDF := filepath.Join(dir, "real-flow.pdf")
+	if err := os.WriteFile(textPDF, buildTestPDF(t), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ch, blocks, err := c.Chapter(t.Context(), textPDF, DocID(textPDF), "page:1", nil)
+	if err != nil {
+		t.Fatalf("real darkline Chapter(page:1): %v", err)
+	}
+	idx, err := c.IndexPage(t.Context(), textPDF, 0)
+	if err != nil || !slices.Equal(idx.Blocks, blocks) || len(blocks) < 2 {
+		t.Fatalf("real darkline IndexPage mismatch: idx=%+v blocks=%+v err=%v", idx, blocks, err)
+	}
+	checkLines(t, ch.PDFPage, false)
+	var joined strings.Builder
+	for _, b := range blocks {
+		joined.WriteString(b.Text)
+		joined.WriteByte('\n')
+	}
+	for _, want := range []string{"Chapter One: Active Reading", "Liquid workspace anchors quotes to coordinates."} {
+		if !strings.Contains(joined.String(), want) {
+			t.Fatalf("real darkline flow output missing %q: %q", want, joined.String())
+		}
+	}
+
+	blankPDF := filepath.Join(dir, "blank.pdf")
+	textSeedPDF := filepath.Join(dir, "seed.pdf")
+	pngPage := filepath.Join(dir, "page.png")
+	scannedPDF := filepath.Join(dir, "scanned.pdf")
+	for _, args := range [][]string{
+		{"create", "-o", blankPDF, "--pages", "1"},
+		{"add-text", blankPDF, "--page", "1", "--at", "72,120", "--size", "28", "--text", "SIDEREAD REAL OCR 2026", "-o", textSeedPDF},
+		{"render", textSeedPDF, "--pages", "1", "-o", pngPage},
+		{"images-to-pdf", pngPage, "-o", scannedPDF},
+	} {
+		if out, err := exec.CommandContext(t.Context(), bin, args...).CombinedOutput(); err != nil {
+			t.Fatalf("darkline %v failed: %v\n%s", args, err, out)
+		}
+	}
+	scanIdx, err := c.IndexPage(t.Context(), scannedPDF, 0)
+	if err != nil || len(scanIdx.Blocks) == 0 {
+		t.Fatalf("real darkline OCR IndexPage: %+v %v", scanIdx, err)
+	}
+	scanCh, scanBlocks, err := c.Chapter(t.Context(), scannedPDF, DocID(scannedPDF), "page:1", nil)
+	if err != nil || !slices.Equal(scanIdx.Blocks, scanBlocks) || !strings.Contains(strings.ToUpper(scanCh.HTML), "SIDEREAD REAL OCR 2026") {
+		t.Fatalf("real darkline OCR Chapter: blocks=%+v html=%s err=%v", scanBlocks, scanCh.HTML, err)
+	}
+	stamp, err := store.Stamp(scannedPDF)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ocrLines, engine, ok, err := st.GetPDFOCRPage(t.Context(), DocID(scannedPDF), stamp, 0)
+	if err != nil || !ok || engine != "darkline" || len(ocrLines) == 0 || ocrLines[0].Confidence <= 0 {
+		t.Fatalf("real darkline OCR SQLite cache: lines=%+v engine=%q ok=%v err=%v", ocrLines, engine, ok, err)
+	}
+
+	// Non-full-page image on a zero-text page requires `darkline ocr --force`;
+	// without --force, darkline skips pages lacking a single large image.
+	stampSeedPDF := filepath.Join(dir, "stamp-seed.pdf")
+	stampPNG := filepath.Join(dir, "stamp.png")
+	smallImgPDF := filepath.Join(dir, "small-img.pdf")
+	for _, args := range [][]string{
+		{"add-text", blankPDF, "--page", "1", "--at", "20,400", "--size", "160", "--text", "STAMP", "-o", stampSeedPDF},
+		{"render", stampSeedPDF, "--pages", "1", "-o", stampPNG},
+		{"add-image", blankPDF, "--page", "1", "--image", stampPNG, "--box", "72,100,120,150", "-o", smallImgPDF},
+	} {
+		if out, err := exec.CommandContext(t.Context(), bin, args...).CombinedOutput(); err != nil {
+			t.Fatalf("darkline %v failed: %v\n%s", args, err, out)
+		}
+	}
+	smallCh, smallBlocks, err := c.Chapter(t.Context(), smallImgPDF, DocID(smallImgPDF), "page:1", nil)
+	if err != nil || len(smallBlocks) == 0 || !strings.Contains(strings.ToUpper(smallCh.HTML), "STAMP") {
+		t.Fatalf("real darkline --force small-image OCR failed: blocks=%+v html=%s err=%v", smallBlocks, smallCh.HTML, err)
 	}
 }

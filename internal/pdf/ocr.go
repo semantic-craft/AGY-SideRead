@@ -138,7 +138,12 @@ func runOCR(ctx context.Context, timeout time.Duration, bin string, args ...stri
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.WaitDelay = time.Second
-	return cmd.Output()
+	var out flowOutput
+	cmd.Stdout = &out
+	if err := cmd.Run(); err != nil {
+		return nil, err
+	}
+	return out.data.Bytes(), nil
 }
 
 func darklineOCR(ctx context.Context, path string, index int) ([]store.PDFOCRLine, error) {
@@ -149,7 +154,11 @@ func darklineOCR(ctx context.Context, path string, index int) ([]store.PDFOCRLin
 	if !filepath.IsAbs(path) || index < 0 {
 		return nil, ErrInvalidInput
 	}
-	out, err := runOCR(ctx, 20*time.Second, bin, "ocr", path, "--pages", strconv.Itoa(index+1), "--json")
+	// Cold Vision requests on macOS may compile models for the Neural Engine.
+	// Pass --force because PDFium already confirmed this page has 0 text lines
+	// and >0 page objects; without --force, darkline skips non-full-page images
+	// and emits an empty result that would be cached as a blank page.
+	out, err := runOCR(ctx, 90*time.Second, bin, "ocr", "--pages", strconv.Itoa(index+1), "--force", "--json", "--", path)
 	if err != nil {
 		return nil, err
 	}
@@ -174,6 +183,9 @@ type ocrOutputLine struct {
 	Text       string
 	BBox       []*float64 // A JSON null must not become a valid zero coordinate.
 	Confidence float64
+	Words      []struct {
+		Confidence float64
+	}
 }
 
 func normalizeOCRLines(raw []ocrOutputLine, width, height float64) ([]store.PDFOCRLine, error) {
@@ -193,7 +205,15 @@ func normalizeOCRLines(raw []ocrOutputLine, width, height float64) ([]store.PDFO
 		if r[0] >= r[2] || r[1] >= r[3] {
 			return nil, errors.New("invalid OCR bounds")
 		}
-		lines = append(lines, store.PDFOCRLine{Text: line.Text, Rect: r, Confidence: line.Confidence})
+		conf := line.Confidence
+		if conf == 0 && len(line.Words) > 0 {
+			var sum float64
+			for _, w := range line.Words {
+				sum += w.Confidence
+			}
+			conf = sum / float64(len(line.Words))
+		}
+		lines = append(lines, store.PDFOCRLine{Text: line.Text, Rect: r, Confidence: clamp01(conf)})
 	}
 	return lines, nil
 }
