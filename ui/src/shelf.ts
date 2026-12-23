@@ -87,7 +87,7 @@ function recommendationCard(item: RecommendationItem): string {
     return `<div class="rec-card is-library is-unavailable" title="${html(item.title)}">${body}</div>`
   }
 
-  const sourceLabel = !item.source || item.source.toLowerCase() === 'exa' ? 'Exa' : item.source
+  const sourceLabel = !item.source ? '站外' : item.source.toLowerCase() === 'exa' ? 'Exa' : item.source
   const meta = [item.authors, item.year, item.doi ? `DOI: ${item.doi}` : ''].filter(Boolean).join(' · ')
   const action = canMessage()
     ? `<button type="button" class="icon-btn is-subtle rec-import-btn" data-import-rec="${html(item.id)}">${icon('plus', 12)}下载并导入</button>`

@@ -699,9 +699,10 @@ export function buildDiscoverPrompt(): string {
   return [
     '请按 `sideread-recommend` 流程为当前工作区发现相关文献：',
     '1. 先阅读当前项目核心文档（如 PROJECT.md、AGENTS.md、docs/argument-state.md、README.md 或活动草稿标题）提炼主题与中英检索词；',
-    '2. 执行 Zotero 全库检索（优先 `zsemantic` / `zfulltext` 混合检索，并补检索引后新入库条目）及站外 Exa 学术补充（`search-router` academic_en）；',
-    '3. 调用 `sideread_set_recommendations` 将结果固定到 SideRead 书架顶部，并用 `open_sideread` 打开排名第一的本地匹配文献；',
-    '4. 站外文献仅作推荐展示，未经我明确确认前不要自动下载或导入 Zotero（确认后按开放获取/arXiv/SSRN 优先、`zlib` 专著兜底执行）。',
+    '2. 检索本地书库：以内置 `sideread_list_library` 为保底直读本地 Zotero 与近期文档；若当前环境已安装 `zsemantic` / `zfulltext`（如有 `with-secrets` 则经其运行，否则直调），优先做混合语义与全文检索，再以 `sideread_list_library` 补齐索引后新入库条目；',
+    '3. 补充站外学术文献：若当前环境挂载 `search-router` 可优先调用，否则自然降级为宿主网络搜索或 arXiv / Crossref / OpenAlex 等开放学术检索，不因缺少外部工具报错；',
+    '4. 调用 `sideread_set_recommendations` 将结果固定到 SideRead 书架顶部，并用 `open_sideread` 打开排名第一的本地匹配文献；',
+    '5. 站外文献仅作推荐展示，未经我明确确认前严禁自动下载或入库（确认后优先开放获取/arXiv 直链 PDF，若环境可用再按来源选用 `browser-scholar` / `zlib` 及 `zotero-cli`）。',
   ].join('\n')
 }
 
@@ -713,7 +714,7 @@ export function buildExternalImportPrompt(item: RecommendationItem): string {
     item.doi ? `DOI：${item.doi}` : '',
     item.url ? `链接：${item.url}` : '',
   ].filter(Boolean).join('\n')
-  return `请确认并执行以下站外文献的获取与入库：\n${details}\n\n请优先按来源获取（arXiv/开放获取直接拉 PDF，SSRN/学术期刊走 \`browser-scholar\` 或开放链接，出版专著再走 \`zlib\` 搜索下载），查重核验 Zotero 后导入条目并挂载附件，验证入库后使用 \`open_sideread\` 在 SideRead 中打开阅读。`
+  return `请确认并获取以下站外文献：\n${details}\n\n请优先通过开放获取直链或 arXiv 获取 PDF；若当前环境可用，再按来源择优调用 \`browser-scholar\`（期刊/SSRN）或 \`zlib\`（出版专著）。若环境装有 \`zotero-cli\`，先查重再导入 Zotero 并挂载附件，验证后用 \`open_sideread\` 打开；若无 \`zotero-cli\`，则下载到本地临时或指定目录后直接用 \`open_sideread\` 打开本地 PDF，并提示我可手动拖入 Zotero。`
 }
 
 export function escapeHTML(text: string): string {

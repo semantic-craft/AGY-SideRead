@@ -988,14 +988,18 @@ test('mountHighlights and mountPDFPageStage isolate cross-book anchors and prese
   }
 })
 
-test('recommendation prompt builders cover discovery workflow and external import details cleanly', () => {
+test('recommendation prompt builders cover built-in fallback and optional tool enhancements cleanly', () => {
   const discover = state.buildDiscoverPrompt()
   assert.match(discover, /sideread-recommend/)
-  assert.match(discover, /zsemantic/)
-  assert.match(discover, /search-router/)
+  assert.match(discover, /sideread_list_library/)
+  assert.match(discover, /若.*zsemantic.*zfulltext/)
+  assert.match(discover, /with-secrets/)
+  assert.match(discover, /若.*search-router/)
+  assert.match(discover, /arXiv \/ Crossref \/ OpenAlex/)
   assert.match(discover, /sideread_set_recommendations/)
   assert.match(discover, /open_sideread/)
-  assert.match(discover, /zlib/)
+  assert.match(discover, /明确确认/)
+  assert.match(discover, /若环境可用.*browser-scholar.*zlib.*zotero-cli/)
 
   const fullPrompt = state.buildExternalImportPrompt({
     id: 'rec-2',
@@ -1013,7 +1017,11 @@ test('recommendation prompt builders cover discovery workflow and external impor
   assert.match(fullPrompt, /年份：2026/)
   assert.match(fullPrompt, /DOI：10\.2139\/ssrn\.12345/)
   assert.match(fullPrompt, /链接：https:\/\/example\.org\/paper\.pdf/)
-  assert.match(fullPrompt, /zlib/)
+  assert.match(fullPrompt, /开放获取直链或 arXiv/)
+  assert.match(fullPrompt, /若当前环境可用.*browser-scholar.*zlib/)
+  assert.match(fullPrompt, /若环境装有 `zotero-cli`/)
+  assert.match(fullPrompt, /若无 `zotero-cli`/)
+  assert.match(fullPrompt, /手动拖入 Zotero/)
   assert.match(fullPrompt, /open_sideread/)
 
   const minimalPrompt = state.buildExternalImportPrompt({
