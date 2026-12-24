@@ -146,8 +146,22 @@ func TestStdioReaderFlow(t *testing.T) {
 		t.Fatalf("restarted app state: %+v", boot)
 	}
 	resume := call("open_sideread", map[string]any{})
-	if resume["targetBlockId"] != "b1" || resume["targetChapterHref"] != "document.md" {
+	if resume["resume"] != true || resume["targetBlockId"] != "b1" || resume["targetChapterHref"] != "document.md" {
 		t.Fatalf("resume target: %+v", resume)
+	}
+	for _, args := range []map[string]any{doc, {"markdownPath": path}} {
+		if got := call("open_sideread", args); got["resume"] != true || got["targetDocId"] != id {
+			t.Fatalf("implicit positions must be resumable: %+v", got)
+		}
+	}
+	for _, args := range []map[string]any{
+		{"docId": id, "chapterHref": "document.md"},
+		{"docId": id, "blockId": "b0"},
+	} {
+		if got := call("open_sideread", args); got["resume"] == true ||
+			got["targetChapterHref"] != args["chapterHref"] || got["targetBlockId"] != args["blockId"] {
+			t.Fatalf("explicit destination changed: %+v -> %+v", args, got)
+		}
 	}
 	contextResult := call("sideread_get_reading_context", map[string]any{"includeHighlights": true})
 	if !strings.Contains(contextResult["chapterExcerpt"].(string), "法理学与pragmatic") ||

@@ -12,6 +12,7 @@
 
 ## Invariants
 
+- 普通续读的 `open_sideread` 结果标记 `resume: true`，随附上次记录的位置供旧客户端显示。面板在前一次写入结束后通过 `open_book` 读取最新进度。显式跳转只传指定的页、章节或正文块。[books.go:App.openSideRead] [books.go:App.openBook]
 - 允许目录限制本地 Markdown 和 PDF，`zotero:` 文档走书库路径。向模型返回标记为不可信的文档内容时添加提示和 `untrustedContent` 元数据，侧栏专用结果跳过文本副本。[policy.go:App.checkBookPolicy] [policy.go:App.pdfPath] [server.go:buildToolResult]
 - Zotero PDF 批注可与本地卡片合并展示，但不能修改或删除。模型调用 `delete_card` 时，首次返回 `confirmation_required`，再次调用须带 120 秒内有效、绑定操作、文档及卡片的一次性令牌。侧栏的 `sideread_app_delete_card` 直接删除本地卡片。[cards.go:App.collectCards] [cards.go:App.upsertCard] [cards.go:App.deleteCard] [agent.go:App.actDeleteCard] [confirm.go:confirmTTL] [confirm.go:confirmStore.Issue] [confirm.go:confirmStore.Consume]
 - PDF 段落翻页时沿用 `ranking`，将上次的 `nextOffset` 作为本次的 `offset`，因为偏移量包含已核查但无法定位的候选。首次缺少同版本排名时改用本地搜索。侧栏请求 `citation` 时须确认每段选文在当前页唯一出现。[passages.go:App.passages] [passages.go:App.citation]

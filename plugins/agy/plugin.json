@@ -1,7 +1,7 @@
 {
   "name": "agy-sideread",
   "displayName": "SideRead",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Read local PDFs, Markdown and Zotero books beside your conversation. Find passages, annotate text and copy citations. No account or remote search service required.",
   "logo": "assets/logo.svg",
   "repository": "https://github.com/semantic-craft/AGY-SideRead",

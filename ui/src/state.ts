@@ -288,6 +288,8 @@ export type BookOpening = {
 }
 export type OpenTarget = {
   initialView: 'reader' | 'shelf'
+  resume?: boolean
+  reference?: boolean
   targetDocId?: string
   targetChapterHref?: string
   targetBlockId?: string
