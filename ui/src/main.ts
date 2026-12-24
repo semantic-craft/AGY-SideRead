@@ -6,6 +6,7 @@ import { mountShelf } from './shelf.ts'
 import { state } from './state.ts'
 import type { BookInput, Bootstrap, OpenTarget } from './state.ts'
 import './styles.css'
+import './toc.css'
 
 const view = document.querySelector<HTMLElement>('.view')!
 let screen = new AbortController()
