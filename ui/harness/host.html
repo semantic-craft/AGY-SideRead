@@ -27,6 +27,8 @@
     (() => {
       const frame = document.getElementById('sideread-frame')
       const events = []
+      const panelRequests = new Map()
+      let nextPanelRequest = 0
       let resolveReady
       const ready = new Promise(resolve => { resolveReady = resolve })
 
@@ -69,6 +71,26 @@
         frame.contentWindow.postMessage(payload, '*')
       }
 
+      async function requestPanel(method, params = {}) {
+        if (method !== 'tools/list' && method !== 'tools/call') throw new Error('Unsupported panel method')
+        await ready
+        const id = `panel-${++nextPanelRequest}`
+        return new Promise((resolve, reject) => {
+          const timeout = setTimeout(() => {
+            panelRequests.delete(id)
+            reject(new Error(`Panel request timed out: ${method}`))
+          }, 15000)
+          panelRequests.set(id, { resolve, reject, timeout })
+          try {
+            postToFrame({ jsonrpc: '2.0', id, method, params })
+          } catch (error) {
+            clearTimeout(timeout)
+            panelRequests.delete(id)
+            reject(error)
+          }
+        })
+      }
+
       async function callRpc(name, args = {}) {
         const res = await fetch('/rpc', {
           method: 'POST',
@@ -88,7 +110,18 @@
       window.addEventListener('message', async event => {
         if (event.source !== frame.contentWindow) return
         const msg = event.data
-        if (!msg || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string') return
+        if (!msg || msg.jsonrpc !== '2.0') return
+        // A panel response is distinct from its own concurrent calls to the Go server.
+        if (msg.method === undefined) {
+          const pending = panelRequests.get(msg.id)
+          if (!pending) return
+          panelRequests.delete(msg.id)
+          clearTimeout(pending.timeout)
+          if (msg.error) pending.reject(Object.assign(new Error(msg.error.message), msg.error))
+          else pending.resolve(msg.result)
+          return
+        }
+        if (typeof msg.method !== 'string') return
 
         const hasId = msg.id !== undefined && msg.id !== null
         const replyResult = result => {
@@ -169,6 +202,7 @@
           return result
         },
         callTool: callRpc,
+        requestPanel,
       }
     })()
   </script>
