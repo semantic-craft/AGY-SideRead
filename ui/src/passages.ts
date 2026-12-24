@@ -4,6 +4,7 @@ import { bookTitle } from './state.ts'
 import type { Book, Citation, Jump, PassageMatch, PassageResult, SearchScope, TextQuote } from './state.ts'
 
 export type PassageSession = {
+  external?: boolean
   drafts?: Map<string, NoteDraft>
   scope: SearchScope | 'passages'
   query: string
@@ -15,8 +16,9 @@ export type PassageSession = {
 // One pane instance belongs to one host thread. Keep only recent searches, never persist queries.
 const sessions = new Map<string, PassageSession>()
 
-export function passageSession(docId: string): PassageSession {
-  const session = sessions.get(docId) ?? { scope: 'passages', query: '', scrollTop: 0, drafts: new Map() }
+export function passageSession(docId: string, external = false): PassageSession {
+  const session: PassageSession = sessions.get(docId) ?? { scope: 'passages', query: '', scrollTop: 0, drafts: new Map() }
+  session.external = external
   sessions.delete(docId)
   sessions.set(docId, session)
   if (sessions.size > 12) sessions.delete(sessions.keys().next().value!)

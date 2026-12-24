@@ -36,7 +36,7 @@ export function mountSearch(
     <div class="filter-input-box search-filter">${icon('search', 13)}<input type="search" data-testid="${TEST_IDS.drawerSearchInput}" aria-label="搜索正文">
       <button type="button" class="filter-clear" aria-label="清除搜索">${icon('close', 13)}</button></div>
     <div class="scope-row"><div class="tab-bar">
-      ${enabled ? '<button type="button" class="tab-btn" data-scope="passages">混合检索</button>' : ''}
+      ${enabled ? `<button type="button" class="tab-btn" data-scope="passages">${session.external ? '混合检索' : '原文与出处'}</button>` : ''}
       <button type="button" class="tab-btn" data-scope="book">${enabled ? '全书查词' : '全书'}</button>
       <button type="button" class="tab-btn" data-scope="chapter">${book.kind === 'pdf' ? '本页' : '本章'}</button>
     </div><button type="button" class="tb-btn is-primary" data-submit-passages hidden>查原文</button></div>
@@ -136,18 +136,20 @@ export function mountSearch(
     cancel()
     list.replaceChildren()
     foot.hidden = more.hidden = true
-    const hybrid = session.scope === 'passages'
-    submit.hidden = !hybrid
+    const passages = session.scope === 'passages'
+    submit.hidden = !passages
     submit.disabled = !session.query.trim()
     more.disabled = false
-    input.placeholder = hybrid ? '输入问题，查找书中原文' : '搜索正文'
-    status.textContent = hybrid ? '在本书中查找，提交后会将问题发给 Gemini。' : ''
+    input.placeholder = passages && session.external ? '输入问题，查找书中原文' : '搜索正文'
+    status.textContent = !passages ? '' : session.external
+      ? '提交后，问题和版本标识将交给你配置的检索程序，可能联网。'
+      : '输入原文关键词，在本地查找段落和出处。'
     for (const button of panel.querySelectorAll<HTMLButtonElement>('[data-scope]')) {
       const selected = button.dataset.scope === session.scope
       button.classList.toggle('is-active', selected)
       button.setAttribute('aria-pressed', String(selected))
     }
-    if (hybrid) {
+    if (passages) {
       if (session.result) renderPassages()
       return
     }

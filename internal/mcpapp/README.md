@@ -7,7 +7,7 @@
 ## Interface
 
 - `New` 或 `NewWithOptions` 创建 `App`。`Run` 使用 stdio，`Connect` 接受指定的 MCP 传输，结束时调用 `Close`。[server.go:New] [server.go:NewWithOptions] [server.go:App.Run] [server.go:App.Connect] [server.go:App.Close]
-- `open_sideread` 连接阅读界面。默认注册 Antigravity 侧栏和全局入口。Codex 注册会话和深链接入口，另提供 `sideread_reference` 以及侧栏专用的 `resolve_link`、`citation`、`passages` 操作。侧栏专用工具统一带 `sideread_app_` 前缀。[server.go:App.registerTools] [server.go:addAppTool] [codex.go:App.registerCodex]
+- `open_sideread` 连接阅读界面。默认注册 Antigravity 侧栏和全局入口。Codex 注册会话和深链接入口，另提供 `sideread_reference` 以及侧栏专用的 `resolve_link`。两端共用 `citation` 和 `passages`。侧栏专用工具统一带 `sideread_app_` 前缀。[server.go:App.registerTools] [server.go:addAppTool] [codex.go:App.registerCodex]
 - `OpenSideRead`、`ListLibrary` 和 `ReadingContext` 可直接调用。`sideread_query` 由 `Query` 分派快照、目录、章节、搜索、卡片与提纲查询。`sideread_act` 由 `Act` 分派卡片写入和删除、进度保存与阅读状态更新。[books.go:App.OpenSideRead] [books.go:App.ListLibrary] [reading.go:App.ReadingContext] [agent.go:App.Query] [agent.go:App.Act]
 
 ## Invariants

@@ -15,6 +15,18 @@ import (
 	"agy-sideread/internal/store"
 )
 
+func (a *App) registerPassages() {
+	addAppTool(a, "citation", "Check quotations and read attribution from the current PDF.", toolAnnotations(true, false, true), a.citation)
+	hints := toolAnnotations(true, false, true)
+	external := a.discovery.Provider != nil
+	hints.OpenWorldHint = boolPtr(external)
+	description := "Search this PDF locally by keyword."
+	if external {
+		description = "Search this PDF. The configured provider can receive the question and edition identifiers."
+	}
+	addAppTool(a, "passages", description, hints, a.passages)
+}
+
 type passageInput struct {
 	Ranking string `json:"ranking,omitempty"`
 	DocID   string `json:"docId"`
@@ -147,7 +159,9 @@ func (a *App) passages(ctx context.Context, in passageInput) (passageOutput, err
 			return out, localErr
 		}
 		out.Mode = "keyword"
-		out.Reason = "没有可用的同版本索引，已改为在当前 PDF 中逐字搜索"
+		if a.discovery.Provider != nil && b.AttachmentKey != "" && b.ParentItemKey != "" {
+			out.Reason = "没有可用的同版本索引，已改为在当前 PDF 中逐字搜索"
+		}
 		out.Total = len(local.Matches)
 		out.Truncated = local.Truncated
 		out.NextOffset = min(in.Offset, out.Total)
@@ -188,7 +202,7 @@ func (a *App) passages(ctx context.Context, in passageInput) (passageOutput, err
 			missed++
 			continue
 		}
-		out.Matches = append(out.Matches, passage.Match{Citation: passage.Cite(ctx, a.pdfs, path, hit.Page), ChapterHref: href, BlockID: id, Snippet: snippet, Channels: hit.Channels})
+		out.Matches = append(out.Matches, passage.Match{Citation: passage.Cite(ctx, a.pdfs, path, hit.Page), ChapterHref: href, BlockID: id, Snippet: snippet, Channels: append([]string{}, hit.Channels...)})
 	}
 	if missed > 0 {
 		out.Reason = strings.TrimSpace(out.Reason + fmt.Sprintf(" 本批有 %d 条无法核对，已略过", missed))

@@ -1,6 +1,6 @@
 <div align="center">
-  <img src="./assets/logo.svg" width="96" height="96" alt="AGY-SideRead 图标" />
-  <h1>AGY-SideRead</h1>
+  <img src="./assets/logo.svg" width="96" height="96" alt="SideRead 图标" />
+  <h1>SideRead · 侧读</h1>
   <p><strong>在 Codex 和 Antigravity 的对话旁读原书、做标注、整理引文。</strong></p>
   <p>把论文、专著和设计文档中的多处选文放在一张卡片上，折叠段落对照阅读，再将卡片整理成提纲。</p>
 
@@ -55,6 +55,14 @@ SideRead 在对话旁打开 Zotero 中的 EPUB 和 PDF，也能阅读本地 PDF 
 <sub>以上预览截图均使用合成示例书目与元数据生成。</sub>
 
 ## 快速安装
+
+### 即装即用
+
+[下载插件包](https://github.com/semantic-craft/AGY-SideRead/releases/latest)，支持 macOS 和 Linux 的 arm64、x86_64。AGY 解压后运行 `agy plugin install /path/to/agy`。Codex 解压对应市场包后，运行 `codex plugin marketplace add /path/to/unpacked-marketplace` 和 `codex plugin add sideread@sideread-local`。选择一种安装方式即可。
+
+不需要 Zotero、API 密钥或另一套插件。先让助手打开一份本地 PDF 或 Markdown。原文检索、卡片和进度都在本机。可选[检索程序](./internal/discovery/README.md)由用户配置，更新插件不会改动用户配置目录。其他支持 stdio 的助手可直接将解压后的 `scripts/reader` 作为 MCP 命令，支持 MCP Apps 的宿主还能显示侧栏。独立命令行使用 `scripts/reader schema --json`。详见[隐私说明](./PRIVACY.md)。
+
+### 从源码安装
 
 在仓库根目录使用 Go 1.27.4 或更新版本编译。仓库已包含打包好的界面。重新构建前端或执行完整检查还需要 Node.js 和 npm。
 
@@ -137,7 +145,7 @@ flowchart LR
   UI["内嵌 pane.html"] <-->|侧栏工具| MCP
   MCP --> Books["Zotero 快照 · EPUB / PDF · 本地 PDF / Markdown"]
   MCP <--> DB["各自的 SQLite · 进度 / 卡片 / 检索"]
-  MCP -->|Codex 书内检索| Query["plugins/codex/query → zfulltext passages"]
+  MCP -->|PDF| Query["SIDEREAD_PASSAGES · optional provider"]
   Query -->|混合检索的问题| Embed["嵌入服务"]
 ```
 
@@ -146,7 +154,7 @@ flowchart LR
 | 要改的功能 | 从这里开始 | 职责 |
 | --- | --- | --- |
 | Antigravity 插件 | [清单](./plugins/agy/plugin.json) · [MCP 启动配置](./plugins/agy/mcp_config.json) · [文献推荐技能](./plugins/agy/skills/sideread-recommend/SKILL.md) | [AGY 插件](./plugins/agy/README.md)维护侧栏入口和推荐技能。 |
-| Codex 插件 | [宿主适配](./plugins/codex/README.md) · [引文技能](./plugins/codex/skills/sideread/SKILL.md) | 启动器选择宿主模式、数据目录和检索命令。 |
+| Codex 插件 | [宿主适配](./plugins/codex/README.md) · [引文技能](./plugins/codex/skills/sideread/SKILL.md) | 启动器选择宿主模式、数据目录。 |
 | 安装与升级 | [安装脚本](./scripts/README.md) | 分别维护安装位置、清单和注册检查。 |
 | 进程入口 | [命令行](./cmd/README.md) | 解析配置，按参数启动 CLI 或 stdio 服务。 |
 | 阅读与持久化 | [Go 模块](./internal/README.md) | 管理文档解析、Zotero、SQLite 和 [MCP 工具](./internal/mcpapp/README.md)。 |
@@ -163,7 +171,7 @@ flowchart LR
 
 - 两端各自在选定目录的 `sideread.sqlite` 保存进度、卡片和搜索数据，通过私有快照读取 Zotero。非空的 `AGY_SIDEREAD_DATA_DIR` 优先于命令行指定的数据目录。[internal/store/store.go:Open] [internal/zotero/snapshot.go:refresh] [cmd/agy-sideread/main.go:envOrFlag]
 - 阅读器可调用本机的重排和 OCR 工具。安装版界面通过 MCP 请求服务，开发用模拟宿主另行监听本机回环地址。[internal/pdf/darkline.go:exportFlow] [internal/pdf/ocr.go:ExtractOCRRuns] [ui/harness/host-server.mjs:main]
-- 全书查词和本页查找在本地完成。手动提交混合检索时，Codex 默认适配器可将问题交给外部嵌入服务。AGY 的文献推荐技能还可使用宿主的联网检索。[internal/mcpapp/reading.go:searchBook] [plugins/codex/query:--mode] [plugins/agy/skills/sideread-recommend/SKILL.md:sideread_list_library]
+- PDF 查词默认在本地完成。只有自行配置[检索程序](./internal/discovery/README.md)后，提交混合检索才会把问题和版本标识交给它。宿主的联网搜索需单独授权。详见[隐私说明](./PRIVACY.md)。
 
 ### 内容与大小限制
 
@@ -172,12 +180,12 @@ flowchart LR
 
 ## MCP 工具接口
 
-两端共用 6 个模型可见工具和 15 个侧栏专用工具，各自注册 `open_sideread` 的宿主入口。Codex 另外提供以下 4 个工具。[internal/mcpapp/server.go:registerTools] [internal/mcpapp/codex.go:registerCodex]
+两端共用 6 个模型工具和 17 个侧栏工具。Codex 另有引文链接的生成和解析。
 
-| Codex 扩展 | 调用方 | 用途 |
+| 功能 | 调用方 | 用途 |
 | --- | --- | --- |
-| `sideread_reference` | 模型 | 为已核对的原文块生成本机引文链接。 |
-| `sideread_app_resolve_link` | 侧栏 | 复核本机记录，定位原文块。 |
+| Codex · `sideread_reference` | 模型 | 为已核对的原文块生成本机引文链接。 |
+| Codex · `sideread_app_resolve_link` | 侧栏 | 复核本机记录，定位原文块。 |
 | `sideread_app_passages` | 侧栏 | 检索当前 PDF 版本，按同一排序分页取回候选。 |
 | `sideread_app_citation` | 侧栏 | 将选文和当前页面核对，再提供出处。 |
 

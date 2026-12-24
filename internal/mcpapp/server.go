@@ -25,6 +25,7 @@ import (
 )
 
 const (
+	Version    = "0.3.0"
 	PaneURI    = "ui://sideread/pane.html"
 	paneMIME   = "text/html;profile=mcp-app"
 	maxPayload = (1 << 20) - 1024
@@ -135,7 +136,7 @@ func NewWithOptions(opts Options) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
-	version := "0.2.0"
+	version := Version
 	if opts.Codex && os.Getenv("SIDEREAD_PLUGIN_VERSION") != "" {
 		version = os.Getenv("SIDEREAD_PLUGIN_VERSION")
 	}
@@ -151,8 +152,11 @@ func NewWithOptions(opts Options) (*App, error) {
 	a.SetAllowedRoots(opts.AllowedRoots)
 	a.pdfs.ConfigureOCR(a.store, opts.DataDir)
 	meta := mcp.Meta{"ui": map[string]any{"prefersBorder": false}}
+	if opts.PassageCommand != "" {
+		a.discovery.Provider = discovery.Command(opts.PassageCommand)
+	}
 	if opts.Codex {
-		a.configureCodex(opts)
+		a.configureCodex(opts.DataDir)
 		meta["ui"].(map[string]any)["permissions"] = map[string]any{"clipboardWrite": map[string]any{}}
 	}
 	// Keep the original URL readable for previously opened desktop tabs.
@@ -400,6 +404,7 @@ func (a *App) registerTools() {
 	} else {
 		addTool(a, "open_sideread", "Open the SideRead shelf or resume a Zotero EPUB/PDF or local PDF/Markdown document.", openMeta, writeIdempotent, (16<<10)-128, a.openSideRead)
 	}
+	a.registerPassages()
 	addTool(a, "sideread_list_library", "Find Zotero EPUBs/PDFs and recently opened local PDF or Markdown documents.", nil, readOnly, maxPayload, a.listLibrary)
 	addTool(a, "sideread_get_reading_context", "Read the active book, reading position, chapter excerpt and optional highlights.", modelMeta, readOnly, maxPayload, a.readingContext)
 	addTool(a, "sideread_set_recommendations", "Pin project-relevant Zotero and external reading recommendations onto the SideRead shelf, or clear them.",

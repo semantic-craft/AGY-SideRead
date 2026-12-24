@@ -337,7 +337,7 @@ func TestRecommendationsStore(t *testing.T) {
 	}
 
 	saved, err := s.SaveRecommendations(ctx, RecommendationSet{
-		ProjectLabel: "论文 19",
+		ProjectLabel: "示例项目",
 		Summary:      "AI 交互开发与软件著作权",
 		Items: []RecommendationItem{
 			{
@@ -347,8 +347,8 @@ func TestRecommendationsStore(t *testing.T) {
 				Year:      "2026",
 				Reason:    "核心比较法文献",
 				Badge:     "书库新发现",
-				ZoteroKey: "PQ9G5JUI",
-				DocID:     "zotero:PQ9G5JUI",
+				ZoteroKey: "DEMO0001",
+				DocID:     "zotero:DEMO0001",
 				BookKind:  "pdf",
 			},
 			{
@@ -373,12 +373,12 @@ func TestRecommendationsStore(t *testing.T) {
 	}
 
 	loaded, err := s.Recommendations(ctx)
-	if err != nil || loaded == nil || loaded.ProjectLabel != "论文 19" || len(loaded.Items) != 2 || loaded.Items[1].DOI != "10.1000/test" {
+	if err != nil || loaded == nil || loaded.ProjectLabel != "示例项目" || len(loaded.Items) != 2 || loaded.Items[1].DOI != "10.1000/test" {
 		t.Fatalf("loaded recommendations mismatch: %+v %v", loaded, err)
 	}
 
 	overwritten, err := s.SaveRecommendations(ctx, RecommendationSet{
-		ProjectLabel: "论文 19 v2",
+		ProjectLabel: "示例项目 v2",
 		Items: []RecommendationItem{
 			{Kind: RecommendationKindLibrary, Title: "Only One", Reason: "Updated", DocID: "md:note"},
 		},

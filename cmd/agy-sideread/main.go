@@ -47,3 +47,28 @@ func envOrFlag(name, value string) string {
 	}
 	return value
 }
+
+// A user can opt in for all local hosts or override (including disable)
+// the adapter for one process. Never discover providers in a project.
+func passageCommand() string {
+	path, explicit := os.LookupEnv("SIDEREAD_PASSAGES")
+	if !explicit {
+		dir := os.Getenv("XDG_CONFIG_HOME")
+		if dir == "" {
+			home, err := os.UserHomeDir()
+			if err != nil {
+				return ""
+			}
+			dir = filepath.Join(home, ".config")
+		}
+		path = filepath.Join(dir, "sideread", "passages")
+	}
+	if !filepath.IsAbs(path) {
+		return ""
+	}
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
+		return ""
+	}
+	return path
+}

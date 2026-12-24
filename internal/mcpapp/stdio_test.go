@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"agy-sideread/internal/discovery"
+
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"golang.org/x/net/html"
 	_ "modernc.org/sqlite"
@@ -67,7 +69,7 @@ func TestStdioReaderFlow(t *testing.T) {
 		t.Fatalf("empty open: %+v", got)
 	}
 	bootstrap := call("sideread_app_bootstrap", map[string]any{})
-	if bootstrap["zoteroAvailable"] != false || bootstrap["zoteroError"] == "" ||
+	if bootstrap["passages"] != true || bootstrap["passageProvider"] != nil || bootstrap["deepLinks"] != nil || bootstrap["zoteroAvailable"] != false || bootstrap["zoteroError"] == "" ||
 		bootstrap["prefs"].(map[string]any)["fontSize"] != float64(15) {
 		t.Fatalf("bootstrap without Zotero: %+v", bootstrap)
 	}
@@ -334,7 +336,7 @@ func TestStdioBinarySmoke(t *testing.T) {
 	}
 	dir := t.TempDir()
 	cmd := exec.Command(binary, "--zotero-dir", filepath.Join(dir, "missing"), "--data-dir", filepath.Join(dir, "data"))
-	cmd.Env = append(os.Environ(), "AGY_SIDEREAD_ZOTERO_DIR=", "AGY_SIDEREAD_DATA_DIR=", "AGY_SIDEREAD_HTML_PATH=")
+	cmd.Env = append(os.Environ(), "AGY_SIDEREAD_ZOTERO_DIR=", "AGY_SIDEREAD_DATA_DIR=", "AGY_SIDEREAD_HTML_PATH=", "SIDEREAD_PASSAGES=", "SIDEREAD_HOST=")
 	ctx, session := stdioSession(t, cmd)
 	assertToolContract(t, ctx, session)
 	page := assertResource(t, ctx, session, "")
@@ -372,7 +374,7 @@ func TestStdioBinarySmoke(t *testing.T) {
 	if scripts != 1 || styles != 1 {
 		t.Fatalf("expected one inline script and style, got %d scripts and %d styles", scripts, styles)
 	}
-	t.Logf("initialize, tools/list (21), resources/read (single-file MCP App HTML, %d bytes) passed", len(page))
+	t.Logf("initialize, tools/list (23), resources/read (single-file MCP App HTML, %d bytes) passed", len(page))
 }
 
 func stdioSession(t *testing.T, cmd *exec.Cmd) (context.Context, *mcp.ClientSession) {
@@ -395,11 +397,11 @@ func stdioSession(t *testing.T, cmd *exec.Cmd) (context.Context, *mcp.ClientSess
 func assertToolContract(t *testing.T, ctx context.Context, session *mcp.ClientSession) {
 	t.Helper()
 	got, err := session.ListTools(ctx, nil)
-	if err != nil || len(got.Tools) != 21 {
+	if err != nil || len(got.Tools) != 23 {
 		t.Fatalf("tools/list: %+v %v", got, err)
 	}
 	appNames := map[string]bool{
-		"bootstrap": true, "clear_recommendations": true, "list_books": true, "open_book": true, "get_chapter": true, "get_asset": true,
+		"passages": true, "citation": true, "bootstrap": true, "clear_recommendations": true, "list_books": true, "open_book": true, "get_chapter": true, "get_asset": true,
 		"save_progress": true, "save_prefs": true, "list_highlights": true, "upsert_card": true,
 		"delete_card": true, "list_cards": true, "save_reader_state": true, "search_book": true, "build_context": true,
 	}
@@ -474,8 +476,8 @@ func assertToolContract(t *testing.T, ctx context.Context, session *mcp.ClientSe
 			}
 		}
 	}
-	if appCount != 15 || modelCount != 6 {
-		t.Fatalf("tool counts: app=%d model=%d, want 15 and 6", appCount, modelCount)
+	if appCount != len(appNames) || modelCount != 6 {
+		t.Fatalf("tool counts: app=%d model=%d, want 17 and 6", appCount, modelCount)
 	}
 	for name := range modelNames {
 		if !seen[name] {
@@ -564,7 +566,8 @@ func writeMinimalPDF(t *testing.T, path string) {
 	}
 }
 
-func TestStdioPDFZoteroCardsReaderStateAndContext(t *testing.T) {
+func pdfLibraryFixture(t *testing.T) (string, string, string) {
+	t.Helper()
 	dir := t.TempDir()
 	zoteroDir := filepath.Join(dir, "zotero")
 	if err := os.MkdirAll(zoteroDir, 0700); err != nil {
@@ -612,6 +615,27 @@ func TestStdioPDFZoteroCardsReaderStateAndContext(t *testing.T) {
 	}
 	db.Close()
 
+	return dir, zoteroDir, localPDF
+}
+
+func TestOptionalPassageChannels(t *testing.T) {
+	_, zoteroDir, _ := pdfLibraryFixture(t)
+	for _, codex := range []bool{false, true} {
+		app, err := NewWithOptions(Options{DataDir: t.TempDir(), ZoteroDir: zoteroDir, Codex: codex})
+		if err != nil {
+			t.Fatal(err)
+		}
+		app.discovery.Provider = testPassages{}
+		result, err := app.passages(t.Context(), passageInput{DocID: "zotero:ZPDF1", Query: "ideas"})
+		app.Close()
+		if err != nil || result.Mode != "hybrid" || len(result.Matches) != 1 || result.Matches[0].Channels == nil {
+			t.Fatalf("codex=%v: omitted channels must serialize as an array: %+v %v", codex, result, err)
+		}
+	}
+}
+
+func TestStdioPDFZoteroCardsReaderStateAndContext(t *testing.T) {
+	dir, zoteroDir, localPDF := pdfLibraryFixture(t)
 	ctx, session := stdioTestSessionWithZotero(t, dir, zoteroDir, "")
 	call := func(name string, args any) map[string]any {
 		t.Helper()
@@ -622,6 +646,11 @@ func TestStdioPDFZoteroCardsReaderStateAndContext(t *testing.T) {
 	localDocID, _ := localTarget["targetDocId"].(string)
 	if localTarget["initialView"] != "reader" || !strings.HasPrefix(localDocID, "pdf:") {
 		t.Fatalf("open_sideread pdfPath failed: %+v", localTarget)
+	}
+
+	local := call("sideread_app_passages", map[string]any{"docId": localDocID, "query": "Spatial cards"})
+	if local["mode"] != "keyword" || len(local["matches"].([]any)) != 1 || local["reason"] != nil {
+		t.Fatalf("unexpected local passage results: %+v", local)
 	}
 
 	pdfList := call("sideread_app_list_books", map[string]any{"filter": "pdf"})
@@ -825,7 +854,7 @@ func TestStdioRecommendationsLifecycle(t *testing.T) {
 	mdDocID := mdTarget["targetDocId"].(string)
 
 	setOut := call("sideread_set_recommendations", map[string]any{
-		"projectLabel": "论文 19",
+		"projectLabel": "示例项目",
 		"summary":      "软件著作权之死核心文献",
 		"items": []any{
 			map[string]any{
@@ -833,7 +862,7 @@ func TestStdioRecommendationsLifecycle(t *testing.T) {
 				"zoteroKey": "ZPDF1",
 				"reason":    "直接讨论生成式代码与版权失灵",
 				"badge":     "书库新发现",
-				"source":    "zsemantic",
+				"source":    "library",
 			},
 			map[string]any{
 				"kind":      "library",
@@ -872,7 +901,7 @@ func TestStdioRecommendationsLifecycle(t *testing.T) {
 	}
 	recs := setOut["recommendations"].(map[string]any)
 	items := recs["items"].([]any)
-	if recs["projectLabel"] != "论文 19" || len(items) != 5 {
+	if recs["projectLabel"] != "示例项目" || len(items) != 5 {
 		t.Fatalf("unexpected recommendations output: %+v", recs)
 	}
 	pdfItem := items[0].(map[string]any)
@@ -903,7 +932,7 @@ func TestStdioRecommendationsLifecycle(t *testing.T) {
 
 	boot := call("sideread_app_bootstrap", map[string]any{})
 	bootRecs := boot["recommendations"].(map[string]any)
-	if bootRecs["projectLabel"] != "论文 19" || len(bootRecs["items"].([]any)) != 5 {
+	if bootRecs["projectLabel"] != "示例项目" || len(bootRecs["items"].([]any)) != 5 {
 		t.Fatalf("bootstrap recommendations mismatch after restart: %+v", boot)
 	}
 
@@ -947,4 +976,10 @@ func TestStdioRecommendationsLifecycle(t *testing.T) {
 			t.Fatalf("unexpected offline library recommendation: %+v", res)
 		}
 	})
+}
+
+type testPassages struct{}
+
+func (testPassages) Search(_ context.Context, _ discovery.Publication, _, _ string) (discovery.Result, error) {
+	return discovery.Result{IndexedPages: 1, Matches: []discovery.Candidate{{Page: 1, Text: "Spatial cards anchor ideas directly to pages."}}}, nil
 }

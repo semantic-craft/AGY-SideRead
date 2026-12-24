@@ -22,3 +22,21 @@
 ## Verification
 
 - 在仓库根目录运行 `go test ./internal/discovery`。
+
+## Connecting your own search provider
+
+SideRead searches locally unless you explicitly configure an executable. This is optional for all hosts. To enable it for one process, set `SIDEREAD_PASSAGES` to the absolute path of a trusted program. Set it to an empty string to disable external search for that process. For desktop hosts that do not inherit a shell environment, install your adapter at `${XDG_CONFIG_HOME:-$HOME/.config}/sideread/passages` with owner-only execute permission. Restart the host's MCP server. Remove that file to return to the local default. Keep provider credentials and indexes outside the plugin.
+
+自定义程序只在用户提交有条目和附件标识的 Zotero PDF 混合检索时收到查询。命令行参数可能出现在本机进程列表中。不要把密钥作为参数传递。请将适配器放在自己的配置目录中，并确保只有自己可以修改。接口示例如下。
+
+```sh
+passages passages --item ITEM --attachment ATTACHMENT --sha256 HEX --mode hybrid --json -- "search terms"
+```
+
+The first word is your executable. The second is a literal subcommand. Verify the edition digest, search only the matching index and emit one JSON object on stdout. Use one-based physical PDF pages and verbatim text. Log only to stderr. Never put keys in the response.
+
+```json
+{"ok":true,"data":{"indexedPages":1,"truncated":false,"matches":[{"page":1,"text":"Exact passage from the PDF","channels":["keyword","vector"],"terms":["passage"]}]}}
+```
+
+Return nonzero if the index is unavailable. The reader retries with `--mode keyword`, then searches locally if needed. It verifies each candidate against the open PDF. The provider never needs the reader database, user annotations or a particular model vendor.

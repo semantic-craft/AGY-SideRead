@@ -104,14 +104,9 @@ func TestCodexPluginManifest(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, manifest.Skills, manifest.Name, "SKILL.md")); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"launch", "query"} {
-		info, err := os.Stat(filepath.Join(root, name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
-			t.Errorf("%s must be executable", name)
-		}
+	info, err := os.Stat(filepath.Join(root, "launch"))
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
+		t.Fatalf("missing executable Codex launcher: %v", err)
 	}
 }
 

@@ -13,7 +13,7 @@
 ## Invariants
 
 - 非空的 `AGY_SIDEREAD_*` 路径变量优先于对应参数。直接启动且未配置时，Zotero 目录取 `~/Zotero`，数据目录取用户配置目录下的 `agy-sideread`。[main.go:envOrFlag] [main.go:resolveConfig] [main.go:resolveAllowedRoots]
-- AGY 插件传入 `--data-dir=${PLUGIN_DATA}`。Codex 启动脚本设置 `SIDEREAD_HOST=codex`，默认使用 `${XDG_DATA_HOME:-$HOME/.local/share}/codex-sideread` 存储数据，`SIDEREAD_PASSAGES` 默认指向脚本同目录的 `query`。入口仅在宿主值为 `codex` 时启用 Codex 模式。[plugins/agy/mcp_config.json:--data-dir] [plugins/codex/launch:SIDEREAD_HOST] [cli.go:openApp]
+- AGY 插件传入 `--data-dir=${PLUGIN_DATA}`。Codex 启动脚本设置 `SIDEREAD_HOST=codex`，默认使用 `${XDG_DATA_HOME:-$HOME/.local/share}/codex-sideread` 存储数据，`SIDEREAD_PASSAGES` 用于为当前进程指定可选的[段落检索程序](../../internal/discovery/README.md)。入口仅在宿主值为 `codex` 时启用 Codex 模式。[plugins/agy/mcp_config.json:--data-dir] [plugins/codex/launch:SIDEREAD_HOST] [cli.go:openApp]
 - `snapshot` 的 `--doc`、`--markdown` 和 `--pdf` 最多指定一个。`act` 输入上限为 2 MiB。参数与 JSON 外层同时给出的文档 ID、删除目标卡片 ID 或确认令牌必须一致。[cli.go:runSnapshotCmd] [cli.go:readCLIInput] [cli.go:buildActInput]
 - 退出码为成功 `0`、输入错误 `2`、未找到 `3`、策略拒绝或待确认 `4`、内部错误 `5`。删除返回 `confirmation_required` 时，确认信息在标准输出，退出码为 `4`。普通错误写入标准错误，`--json` 可将其结构化。[cli.go:classifyExitCode] [cli.go:runActCmd] [cli.go:writeCLIError]
 

@@ -9,8 +9,7 @@ import (
 	"time"
 )
 
-// Command adapts the zfulltext passages JSON contract. A launcher may
-// provision the query credential, but only for the hybrid subprocess.
+// Command runs the user-selected provider. It owns authentication and indexing.
 type Command string
 
 func (c Command) Search(ctx context.Context, p Publication, q, mode string) (Result, error) {

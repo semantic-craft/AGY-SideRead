@@ -11,7 +11,6 @@ import (
 	"regexp"
 	"strings"
 
-	"agy-sideread/internal/discovery"
 	"agy-sideread/internal/store"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -53,10 +52,6 @@ func (a *App) registerCodex() {
 	addTool(a, "open_sideread", "Open the SideRead library or an existing book and passage.", meta, toolAnnotations(false, false, true), (16<<10)-128, a.openCodex)
 	addTool(a, "sideread_reference", "Create a local SideRead link to an exact block from sideread_query. Use the returned URL in the citation.", nil, toolAnnotations(false, false, true), 4096, a.makeReference)
 	addAppTool(a, "resolve_link", "Resolve a locally issued book reference.", toolAnnotations(true, false, true), a.resolveLink)
-	addAppTool(a, "citation", "Read byline and printed page from the current PDF.", toolAnnotations(true, false, true), a.citation)
-	hints := toolAnnotations(true, false, true)
-	hints.OpenWorldHint = boolPtr(true)
-	addAppTool(a, "passages", "Search this PDF using the configured index. A semantic query sends the question to the embedding provider.", hints, a.passages)
 }
 
 func (a *App) openCodex(ctx context.Context, in codexOpenInput) (OpenSideReadOutput, error) {
@@ -146,9 +141,6 @@ func (a *App) resolveLink(ctx context.Context, in linkInput) (OpenSideReadOutput
 	return OpenSideReadOutput{InitialView: "reader", TargetDocID: ref.Target.DocID, TargetChapterHref: ref.Target.ChapterHref, TargetBlockID: ref.Target.BlockID, Reference: true}, nil
 }
 
-func (a *App) configureCodex(opts Options) {
-	a.links = filepath.Join(opts.DataDir, "references")
-	if opts.PassageCommand != "" {
-		a.discovery.Provider = discovery.Command(opts.PassageCommand)
-	}
+func (a *App) configureCodex(dataDir string) {
+	a.links = filepath.Join(dataDir, "references")
 }

@@ -8,7 +8,7 @@
 
 - `connect` 接收工具结果、取消通知、宿主主题和 OpenAI 深链。深链经 `resolve_link` 解析为打开目标。`call` 为 `Tools` 中的操作加上 `sideread_app_` 前缀，优先读取结构化响应，也能解析文本 JSON。[api.ts:connect] [main.ts:followLink] [api.ts:Tools] [api.ts:call] [api.ts:decode]
 - `mountShelf` 按分类、格式或关键词列书。本地路径输入接受 `.pdf`、`.md` 和 `.markdown`。打开结果含 `reusePattern` 时，`bookTabs` 更新书籍标签和页面标题，并通知宿主可复用的链接模式。[shelf.ts:mountShelf] [shelf.ts:parseLocalFileInput] [books.ts:bookTabs] [api.ts:advertiseBooks]
-- `mountReader` 管理章节跳转、折叠和阅读位置。`openDrawer` 提供目录、搜索与卡片列表。普通搜索调用 `search_book`，仅当 `bootstrap.passages` 为真且当前文档为 PDF 时才提供混合检索。[reader.ts:mountReader] [drawer.ts:openDrawer] [search-panel.ts:mountSearch]
+- `mountReader` 管理章节跳转、折叠和阅读位置。`openDrawer` 提供目录、搜索与卡片列表。普通搜索调用 `search_book`，仅当 `bootstrap.passages` 为真且当前文档为 PDF 时才提供原文与出处。配置检索程序且有条目和附件标识时显示混合检索。[reader.ts:mountReader] [drawer.ts:openDrawer] [search-panel.ts:mountSearch]
 - `mountHighlights` 处理正文选区，`mountPDFPageStage` 叠放页图、放大分片和文本层。原版页按行坐标放置文本，有完整有效的字符位置时按字分配宽度。没有行坐标的段落需切到重排视图选文。[pdf-view.ts:lineMarkup] 截图锚点包含归一化矩形、页索引、裁剪资源地址和重叠文本。[highlights.ts:mountHighlights] [pdf-view.ts:mountPDFPageStage] [pdf-view.ts:buildPDFCropAnchor]
 - 脚注预览会清理返回箭头并把预览限制在 1,400 个字符内。图标由 `icon` 输出 SVG，自动化定位标识集中在 `TEST_IDS`。[footnotes.ts:cleanPreviewText] [icons.ts:icon] [selectors.ts:TEST_IDS]
 - `mountPinLayer` 管理浮动卡片，`mountWorkbench` 管理分组、排序和提纲。复制或附加提纲前先提交工作台草稿，再按当前筛选结果生成 Markdown 或提交卡片 ID。[pin-layer.ts:mountPinLayer] [workbench.ts:mountWorkbench] [workbench.ts:formatWorkbenchOutlineMarkdown]

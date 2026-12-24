@@ -27,3 +27,7 @@
 ## Verification
 
 在仓库根目录运行 `./scripts/check`。只预览 AGY 安装布局可用 `./scripts/install --dry-run`。核对 Codex 注册用 `codex mcp get sideread --json`。
+
+## 发布
+
+先运行 `./scripts/check`，再用 `./scripts/package dist/release` 写入一个不存在的目录。打包器按清单复制发布文件，生成 macOS 和 Linux 的 arm64、amd64 可执行文件。两个插件各带一个平台选择脚本和同一次构建的阅读器。独立 MCP 可直接启动其中任一份 `scripts/reader`。AGY 使用 `plugins/agy`，Codex 市场使用 `.agents/plugins/marketplace.json` 和 `plugins/sideread`。运行 `agy plugin validate dist/release/plugins/agy --strict` 并在隔离的配置目录安装市场，核对实际启动命令和数据位置。不要打包本地安装目录。

@@ -13,3 +13,9 @@
 *.sqlite-shm
 *.sqlite-wal
 .DS_Store
+
+# Private design notes and environment configuration
+/concepts_brief.md
+.env
+.env.*
+.secrets

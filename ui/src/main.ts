@@ -42,7 +42,7 @@ function rememberProgress() {
 function shelf(boot: Bootstrap, query = '') {
   reader = undefined
   mountShelf(view, boot, input => run(signal => open(input, signal)), switchScreen(), query)
-  if (boot.passages) tabs.shelf()
+  if (boot.deepLinks) tabs.shelf()
 }
 
 async function open(input: BookInput, signal: AbortSignal, target?: OpenTarget) {

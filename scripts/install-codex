@@ -6,7 +6,7 @@ market="${XDG_DATA_HOME:-$HOME/.local/share}/sideread-marketplace"
 plugin="$market/plugins/sideread"
 mkdir -p "$market/.agents/plugins" "$plugin"
 cp -R "$src/.codex-plugin" "$src/skills" "$plugin/"
-cp "$src/launch" "$src/query" assets/logo.svg "$plugin/"
+cp "$src/launch" assets/logo.svg "$plugin/"
 # Desktop and CLI may run from any project. Resolve the stable local launcher
 # at install time; the MCP command is not expanded like a hook command.
 python3 - "$plugin" <<'PYTHON'
@@ -14,8 +14,15 @@ import json, pathlib, sys
 root = pathlib.Path(sys.argv[1]).resolve()
 # Give Codex a changed server spec on upgrade even though launch stays put.
 version = json.loads((root / ".codex-plugin/plugin.json").read_text())["version"]
-server = {"command": str(root / "launch"), "env": {"SIDEREAD_PLUGIN_VERSION": version}}
-(root / ".mcp.json").write_text(json.dumps({"mcpServers": {"sideread": server}}))
+path = root / ".mcp.json"
+config = json.loads(path.read_text()) if path.exists() else {}
+server = config.setdefault("mcpServers", {}).setdefault("sideread", {})
+server["command"] = str(root / "launch")
+server.setdefault("env", {})["SIDEREAD_PLUGIN_VERSION"] = version
+tmp = root / ".mcp.json.tmp"
+tmp.write_text(json.dumps(config, indent=2) + "\n")
+tmp.chmod(0o600)
+tmp.replace(path)
 PYTHON
 CGO_ENABLED=0 go build -trimpath -o "$plugin/reader" ./cmd/agy-sideread
 cp "$src/marketplace.json" "$market/.agents/plugins/marketplace.json"

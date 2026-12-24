@@ -1,6 +1,6 @@
 <div align="center">
-  <img src="./assets/logo.svg" width="96" height="96" alt="AGY-SideRead logo" />
-  <h1>AGY-SideRead</h1>
+  <img src="./assets/logo.svg" width="96" height="96" alt="SideRead logo" />
+  <h1>SideRead</h1>
   <p><strong>Read, annotate and cite sources beside a Codex or Antigravity conversation.</strong></p>
   <p>Collect passages from papers, books and design documents on one card. Fold intervening text to compare sources and arrange cards into an outline.</p>
 
@@ -55,6 +55,14 @@ Both plugins can read the same books. Each keeps its own progress and cards by d
 <sub>All preview screenshots use synthetic sample books and metadata.</sub>
 
 ## Quick install
+
+### Prebuilt packages
+
+[Download a package](https://github.com/semantic-craft/AGY-SideRead/releases/latest) for macOS or Linux on arm64 or x86_64. Unpack the AGY ZIP and run `agy plugin install /path/to/agy`. For Codex, unpack its marketplace ZIP and run `codex plugin marketplace add /path/to/unpacked-marketplace` followed by `codex plugin add sideread@sideread-local`. Choose this or the source install below.
+
+Ask your agent to open a local PDF or Markdown file. Search, notes and progress work without Zotero, an API key or the other plugin. You can [connect your own passage provider](./internal/discovery/README.md) outside the package. Other stdio clients can use the absolute path to the unpacked plugin's `scripts/reader` as their MCP command. The pane needs MCP Apps support. Run `scripts/reader schema --json` for the standalone CLI. See [privacy and support](./PRIVACY.md).
+
+### Build from source
 
 Build from the repository root with Go 1.27.4 or later. The repository includes the embedded UI. Rebuilding it or running the full check also requires Node.js and npm.
 
@@ -137,7 +145,7 @@ flowchart LR
   UI["Embedded pane.html"] <-->|app tools| MCP
   MCP --> Books["Zotero snapshot · EPUB / PDF · local PDF / Markdown"]
   MCP <--> DB["Per-host SQLite · progress / cards / search"]
-  MCP -->|Codex PDF search| Query["plugins/codex/query → zfulltext passages"]
+  MCP -->|PDF| Query["SIDEREAD_PASSAGES · optional provider"]
   Query -->|hybrid question| Embed["Embedding provider"]
 ```
 
@@ -146,7 +154,7 @@ flowchart LR
 | Change | Where to work | Boundary |
 | --- | --- | --- |
 | Antigravity packaging | [Manifest](./plugins/agy/plugin.json) · [MCP launch](./plugins/agy/mcp_config.json) · [Recommendation skill](./plugins/agy/skills/sideread-recommend/SKILL.md) | The [AGY package](./plugins/agy/README.md) owns its entry points and recommendation skill. |
-| Codex packaging | [Host adapter](./plugins/codex/README.md) · [Citation skill](./plugins/codex/skills/sideread/SKILL.md) | The launcher sets the host, data location and optional search command. |
+| Codex packaging | [Host adapter](./plugins/codex/README.md) · [Citation skill](./plugins/codex/skills/sideread/SKILL.md) | The launcher sets the host and data location. |
 | Installation and upgrades | [Scripts](./scripts/README.md) | Separate destinations, manifests and registration checks. |
 | Process entry | [Commands](./cmd/README.md) | Host selection, configuration, CLI and stdio lifecycle. |
 | Reading and storage | [Go packages](./internal/README.md) | Document parsers, Zotero, SQLite and [MCP tools](./internal/mcpapp/README.md). |
@@ -163,7 +171,7 @@ flowchart LR
 
 - Each installation writes progress, cards and search data to its selected `sideread.sqlite` and reads Zotero through a private snapshot. A non-empty `AGY_SIDEREAD_DATA_DIR` overrides even an explicit data flag. [internal/store/store.go:Open] [internal/zotero/snapshot.go:refresh] [cmd/agy-sideread/main.go:envOrFlag]
 - The reader can launch local reflow and OCR tools. The installed pane calls MCP tools. The separate development harness listens on loopback. [internal/pdf/darkline.go:exportFlow] [internal/pdf/ocr.go:ExtractOCRRuns] [ui/harness/host-server.mjs:main]
-- Book and page text search works locally. For a submitted hybrid question, the default Codex adapter can request an external embedding. AGY literature discovery can separately use host search. [internal/mcpapp/reading.go:searchBook] [plugins/codex/query:--mode] [plugins/agy/skills/sideread-recommend/SKILL.md:sideread_list_library]
+- PDF search is local by default. Submitting a hybrid question sends it and edition identifiers to your [optional adapter](./internal/discovery/README.md). External literature search uses your agent with your permission. See the [privacy notice](./PRIVACY.md).
 
 ### Content and size limits
 
@@ -172,12 +180,12 @@ flowchart LR
 
 ## MCP tools
 
-The common set contains six model-visible tools and fifteen app-only tools. Codex adds one model-visible tool and three app-only tools. Each host supplies its own `open_sideread` entry point. [internal/mcpapp/server.go:registerTools] [internal/mcpapp/codex.go:registerCodex]
+The plugins share six model tools and seventeen pane tools. Only Codex adds local link creation and resolution.
 
-| Codex extension | Caller | Purpose |
+| Feature | Caller | Purpose |
 | --- | --- | --- |
-| `sideread_reference` | Model | Issue a local link for a verified block. |
-| `sideread_app_resolve_link` | Pane | Validate the local record and locate the block. |
+| Codex · `sideread_reference` | Model | Issue a local link for a verified block. |
+| Codex · `sideread_app_resolve_link` | Pane | Validate the local record and locate the block. |
 | `sideread_app_passages` | Pane | Search the selected PDF edition and page through ranked results. |
 | `sideread_app_citation` | Pane | Check quotes against the current page before attaching attribution. |
 

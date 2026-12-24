@@ -1,5 +1,7 @@
 # SideRead for Antigravity
 
+Read local PDFs and Markdown, search passages, and save notes without an account. In Antigravity, open Plugins → SideRead. [Optional search provider](../../internal/discovery/README.md) · [Privacy](../../PRIVACY.md)
+
 ## Overview
 
 在 Antigravity 侧栏浏览 Zotero 书库、本地 PDF 和 Markdown，标注原文、整理摘录卡。需要在 Codex 写作对话中点击引文时，请看 [Codex 插件](../codex/README.md)。

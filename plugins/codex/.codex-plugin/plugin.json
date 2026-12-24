@@ -1,16 +1,26 @@
 {
   "name": "sideread",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "Read and annotate local books beside a Codex conversation. Search one PDF edition and cite verifiable passages.",
   "license": "MIT",
   "skills": "./skills/",
   "mcpServers": "./.mcp.json",
   "interface": {
     "displayName": "SideRead",
-    "shortDescription": "在对话旁查原文、标注和复制引文",
+    "shortDescription": "Read, search and annotate local books beside your chat",
     "category": "Productivity",
     "brandColor": "#B45309",
     "logo": "./logo.svg",
-    "defaultPrompt": ["打开 SideRead 书架", "在 SideRead 中打开我刚才引用的段落"]
-  }
+    "defaultPrompt": [
+      "Open my SideRead shelf",
+      "Find a passage in the current SideRead book"
+    ],
+    "privacyPolicyURL": "https://github.com/semantic-craft/AGY-SideRead/blob/main/PRIVACY.md"
+  },
+  "author": {
+    "name": "semantic-craft",
+    "url": "https://github.com/semantic-craft"
+  },
+  "repository": "https://github.com/semantic-craft/AGY-SideRead",
+  "homepage": "https://github.com/semantic-craft/AGY-SideRead"
 }

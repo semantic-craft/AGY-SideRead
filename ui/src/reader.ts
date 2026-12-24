@@ -88,7 +88,7 @@ export function mountReader(
   readerState.groups = orderCardGroups(readerState.groups ?? [])
   if (typeof readerState.contextWindow !== 'number') readerState.contextWindow = 2
 
-  const search = state.boot?.passages === true && book.kind === 'pdf' ? passageSession(book.docId) : undefined
+  const search = state.boot?.passages === true && book.kind === 'pdf' ? passageSession(book.docId, Boolean(state.boot.passageProvider && book.attachmentKey && book.parentItemKey)) : undefined
   const passage = createPassageFocus()
   const jumpHistory: JumpOrigin[] = []
   const previewCache = new Map<string, { root: HTMLElement; title: string }>()

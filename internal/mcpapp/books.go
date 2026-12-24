@@ -56,6 +56,8 @@ type ListBooksOutput struct {
 }
 
 type BootstrapOutput struct {
+	DeepLinks       bool                     `json:"deepLinks,omitempty"`
+	PassageProvider bool                     `json:"passageProvider,omitempty"`
 	Passages        bool                     `json:"passages,omitempty"`
 	Prefs           store.ReaderPrefs        `json:"prefs"`
 	Collections     []zotero.CollectionNode  `json:"collections"`
@@ -271,7 +273,7 @@ func firstAvailable(recent []zotero.BookItem) zotero.BookItem {
 }
 
 func (a *App) bootstrap(ctx context.Context, _ struct{}) (BootstrapOutput, error) {
-	out := BootstrapOutput{Passages: a.links != "", Collections: []zotero.CollectionNode{}}
+	out := BootstrapOutput{Passages: true, DeepLinks: a.links != "", PassageProvider: a.discovery.Provider != nil, Collections: []zotero.CollectionNode{}}
 	var err error
 	out.Prefs, err = a.store.Prefs(ctx)
 	if err != nil {
