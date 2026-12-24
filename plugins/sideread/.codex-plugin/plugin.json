@@ -1,6 +1,6 @@
 {
   "name": "sideread",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "description": "Read and annotate local books beside a Codex conversation. Search one PDF edition and cite verifiable passages.",
   "license": "MIT",
   "skills": "./skills/",
