@@ -88,6 +88,20 @@ def exercise(page, url, book):
             page.mouse.up()
         expect(bench.locator(".is-dragging, .is-drop-before")).to_have_count(0)
 
+    def drag_group(name, before, cancel=False):
+        start = group(name).locator("[data-group-count]").bounding_box()
+        end = group(before).locator(".wb-group-head").bounding_box()
+        page.mouse.move(start["x"] + start["width"] / 2, start["y"] + start["height"] / 2)
+        page.mouse.down()
+        try:
+            page.mouse.move(end["x"] + 20, end["y"] + 4, steps=14)
+            expect(group(before)).to_have_class(re.compile(r"\bis-drop-target\b"))
+            if cancel:
+                page.keyboard.press("Escape")
+        finally:
+            page.mouse.up()
+        expect(bench.locator(".is-drop-target")).to_have_count(0)
+
     verify("前后", "甲乙", "丙")
     initial = read_store(page, doc_id)
     count = writes(page)
@@ -120,19 +134,6 @@ def exercise(page, url, book):
     expect(group("后").locator('[data-group-move="1"]')).to_be_focused()
     group("后").locator('[data-group-move="1"]').click()
     verify("前后", "甲乙", "丙")
-    def drag_group(name, before, cancel=False):
-        start = group(name).locator("[data-group-count]").bounding_box()
-        end = group(before).locator(".wb-group-head").bounding_box()
-        page.mouse.move(start["x"] + start["width"] / 2, start["y"] + start["height"] / 2)
-        page.mouse.down()
-        try:
-            page.mouse.move(end["x"] + 20, end["y"] + 4, steps=14)
-            expect(group(before)).to_have_class(re.compile(r"\bis-drop-target\b"))
-            if cancel:
-                page.keyboard.press("Escape")
-        finally:
-            page.mouse.up()
-        expect(bench.locator(".is-drop-target")).to_have_count(0)
 
     count = writes(page)
     drag_group("后", "前", cancel=True)
@@ -140,6 +141,20 @@ def exercise(page, url, book):
     assert writes(page) == count
     drag_group("后", "前")
     verify("后前", "甲乙", "丙")
+    count = writes(page)
+    group_handle = group("后").locator("[data-group-count]")
+    group_handle.focus()
+    for key in ("Escape", "Space"):
+        page.keyboard.press("Space")
+        page.keyboard.press("ArrowDown")
+        expect(group("前")).to_have_class(re.compile(r"\bis-drop-target\b"))
+        page.keyboard.press(key)
+        expect(bench.locator(".is-drop-target")).to_have_count(0)
+        verify("后前" if key == "Escape" else "前后", "甲乙", "丙")
+        expect(group_handle).to_be_focused()
+        if key == "Escape":
+            assert writes(page) == count
+
     group("前").locator("[data-group-dissolve]").click()
     verify("后", "", "丙", "甲乙")
 

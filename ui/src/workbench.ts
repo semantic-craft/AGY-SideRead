@@ -477,7 +477,13 @@ export function mountWorkbench(
     for (const el of bodyEl.querySelectorAll('.is-dragging, .is-drop-target, .is-drop-before, .is-drop-after')) {
       el.classList.remove('is-dragging', 'is-drop-target', 'is-drop-before', 'is-drop-after')
     }
-    const { cardDraft } = board.get()
+    const { cardDraft, groupDraft, groups: groupIds } = board.get()
+    if (groupDraft?.keys.length) {
+      const slot = groupDraft.order.indexOf(groupDraft.key)
+      const target = groupIds[slot]
+      if (target !== groupDraft.key) groupEls.get(target)?.classList.add('is-drop-target')
+      return
+    }
     if (!cardDraft?.keys.length) return
     const { key, lists } = cardDraft
     cardEls.get(key)?.classList.add('is-dragging')
@@ -498,6 +504,7 @@ export function mountWorkbench(
     if (!isWorkbenchRoleFilter(role) || (color !== 'all' && !isColor(color))) throw new Error('无效的卡片筛选条件')
     if (role !== roleFilter || color !== colorFilter) {
       transfer.cancel()
+      reorder.cancel()
       roleFilter = role
       colorFilter = color
       sync()
@@ -915,7 +922,9 @@ export function mountWorkbench(
       titleInput.value = group.title
     }
 
-    sec.querySelector<HTMLElement>('[data-group-count]')!.textContent = String(cardsInGroup.length)
+    const count = sec.querySelector<HTMLElement>('[data-group-count]')!
+    count.textContent = String(cardsInGroup.length)
+    count.setAttribute('aria-label', `移动分组，${groupOptionLabel(group, groupIndex)}，共 ${cardsInGroup.length} 张，空格拿起或放下，上下排序，Esc 取消`)
 
     const swatchesEl = sec.querySelector<HTMLElement>('[data-group-swatches]')!
     swatchesEl.innerHTML = colors.map(c =>
@@ -951,7 +960,7 @@ export function mountWorkbench(
     sec.innerHTML = `<header class="wb-group-head">
         <button type="button" class="chev-fold" data-group-collapse aria-label="折叠或展开分组"></button>
         <input type="text" class="wb-group-title" placeholder="可选组标题…" aria-label="可选组标题">
-        <span class="wb-group-count" data-group-count>0</span>
+        <span class="wb-group-count" data-group-count role="button" tabindex="0" title="拖拽移动分组">0</span>
         <div class="wb-group-swatches" data-group-swatches></div>
         <button type="button" class="icon-btn wb-mini-btn" data-group-move="-1" title="上移分组" aria-label="上移分组">${icon('up', 12)}</button>
         <button type="button" class="icon-btn wb-mini-btn" data-group-move="1" title="下移分组" aria-label="下移分组">${icon('down', 12)}</button>
@@ -968,7 +977,19 @@ export function mountWorkbench(
 
     sec.tabIndex = -1
     const unbindList = transfer.bindList(sec, listKey(group.id))
-    const unbindGroup = reorder.bind(sec, { key: group.id, props: {} })
+    // Measure and preview just the header, even for a long or collapsed group.
+    const head = sec.querySelector<HTMLElement>('.wb-group-head')!
+    const handle = head.querySelector<HTMLElement>('[data-group-count]')!
+    handle.style.cursor = 'grab'
+    handle.style.touchAction = 'none'
+    handle.style.userSelect = 'none'
+    handle.onkeydown = event => { reorder.keydown(event, group.id) }
+    head.onpointerdown = event => {
+      if (event.target instanceof Element && !event.target.closest('input, button')) {
+        reorder.pointerdown(event, group.id)
+      }
+    }
+    const unbindGroup = reorder.bind(head, { key: group.id, props: {} })
     unbind.set(sec, () => {
       unbindList()
       unbindGroup()

@@ -40,7 +40,7 @@ export function workbenchOrder(actions: OrderActions) {
         },
       })
       const groups = createReorder<BoardOrder>(context, {
-        slot: 'group', key: 'groups', draft: 'groupDraft',
+        slot: 'group', key: 'groups', draft: 'groupDraft', preview: true,
         label: actions.groupLabel,
         message: ({ type, label, position, total }) => `${verbs[type]}${label}，第 ${position} 组，共 ${total} 组`,
         set(ids) {
