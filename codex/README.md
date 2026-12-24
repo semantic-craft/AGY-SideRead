@@ -1,12 +1,18 @@
 # SideRead for Codex
 
-在仓库根目录执行 `./scripts/check`，再执行 `./scripts/install-codex`。安装器需要 Go、Python 3 与 Codex CLI。它会生成一个本地插件市场，编译嵌入阅读界面的 Go 程序，并向 Codex 注册 `sideread@sideread-local`。安装后可用 `codex mcp get sideread` 查看。已有对话可能需要新建会话或重启桌面端才能加载。卸载用 `codex plugin remove sideread@sideread-local`。本地笔记保留在 `$XDG_DATA_HOME/codex-sideread`，默认是 `~/.local/share/codex-sideread`，与 Antigravity 分开。
+在仓库根目录执行 `./scripts/check`，再执行 `./scripts/install-codex`。安装器需要 Go、Python 3 与 Codex CLI。它会生成一个本地插件市场，编译嵌入阅读界面的 Go 程序，并向 Codex 注册 `sideread@sideread-local`。安装器用 `codex mcp get sideread` 核对启动路径、启用状态和插件版本。卸载用 `codex plugin remove sideread@sideread-local`。本地笔记保留在 `$XDG_DATA_HOME/codex-sideread`，默认是 `~/.local/share/codex-sideread`，与 Antigravity 分开。
+
+## 已有对话中启用或升级
+
+桌面端可能保留当前对话的旧服务连接或旧面板。若点击引文打开普通网页、出现 “Couldn’t display SideRead” 或仍显示旧界面，请先保存笔记，关闭旧的 SideRead 标签和失败的引文网页。在 Settings → Plugins 中关闭再启用 SideRead，等插件列表刷新后回到原对话，重新点击原来的引文。无需复制对话或重建索引。若主机仍未加载插件，可按 [OpenAI 本地插件说明](https://developers.openai.com/plugins/build/plugins) 重启桌面端。
+
+可通过原版页按钮的提示“按 PDF 字符坐标选文”确认当前页已加载字符坐标。安装器只能检查 CLI 注册，无法替运行中的桌面端重载插件或授权链接。
 
 ## 查原文
 
 1. 在对话的面板菜单选择 SideRead，或让 Codex “打开 SideRead 书架”。在书架搜索书名，选择对应 PDF。没有 Zotero 时仍可用本地 PDF 或 Markdown。
 2. 选择放大镜，输入问题，按“查原文”。混合检索只在提交时请求语义服务。手动切到“全书查词”或“本页”可离线逐字搜索。混合检索只返回原文候选，相关性和署名需要对照原书判断。
-3. 点原文跳转，短暂高亮不会创建笔记。可切到流式重排选文、写感想、保存标注或复制。点击书架返回按钮可另开一本书，点击书名标签切回。侧栏在当前实例记住近期搜索，卡片与阅读进度保存在本机。
+3. 点原文跳转，短暂高亮不会创建笔记。原版页可以直接选文，点击“笔记”保存摘录和感想，点“复制”即可粘回对话。缺少可信行坐标的段落会停用原版划选，此时可切到流式重排选文。点击书架返回按钮可另开一本书，点击书名标签切回。侧栏在当前实例记住近期搜索，卡片与阅读进度保存在本机。
 4. 在对话中通过 `sideread_reference` 为已核对的段落生成本机链接。已授权的桌面端可经 [OpenAI 深度链接及标签复用协议](https://github.com/openai/mcp-extensions/blob/main/docs/spec.md#deep-link-entrypoint) 将同书的后续链接交给已有标签。若未接管链接，可将链接粘贴进书架搜索框。链接使用保留域名，不提供公网网页。换设备或换版本需重新核对。插件不发送聊天消息或代写感想。
 
 ## 模块边界

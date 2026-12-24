@@ -11,7 +11,10 @@ cp assets/logo.svg "$plugin/"
 python3 - "$plugin" <<'PYTHON'
 import json, pathlib, sys
 root = pathlib.Path(sys.argv[1]).resolve()
-(root / ".mcp.json").write_text(json.dumps({"mcpServers": {"sideread": {"command": str(root / "launch")}}}))
+# Give Codex a changed server spec on upgrade even though launch stays put.
+version = json.loads((root / ".codex-plugin/plugin.json").read_text())["version"]
+server = {"command": str(root / "launch"), "env": {"SIDEREAD_PLUGIN_VERSION": version}}
+(root / ".mcp.json").write_text(json.dumps({"mcpServers": {"sideread": server}}))
 PYTHON
 CGO_ENABLED=0 go build -trimpath -o "$plugin/reader" ./cmd/agy-sideread
 cat > "$market/.agents/plugins/marketplace.json" <<'JSON'
@@ -23,3 +26,14 @@ cat > "$market/.agents/plugins/marketplace.json" <<'JSON'
 JSON
 codex plugin marketplace add "$market" --json
 codex plugin add sideread@sideread-local --json
+# A successful marketplace write does not prove that Codex resolved this server.
+codex mcp get sideread --json | python3 -c '
+import json, pathlib, sys
+expected = json.loads(pathlib.Path(sys.argv[1]).read_text())["mcpServers"]["sideread"]
+actual = json.load(sys.stdin)
+transport = actual.get("transport") or {}
+version = expected["env"]["SIDEREAD_PLUGIN_VERSION"]
+if not actual.get("enabled") or transport.get("command") != expected["command"] or (transport.get("env") or {}).get("SIDEREAD_PLUGIN_VERSION") != version:
+    sys.exit("Codex has not loaded the installed SideRead server configuration.")
+print(f"SideRead {version} registered. For existing chats, save notes and close old SideRead tabs. In Settings > Plugins, switch SideRead off and on, wait for refresh, then click the original citation.")
+' "$plugin/.mcp.json"

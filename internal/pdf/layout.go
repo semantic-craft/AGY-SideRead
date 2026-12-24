@@ -73,6 +73,10 @@ type glyph struct {
 // Keep glyph gaps until a whole line is available. Rect text alone loses
 // both TeX word boundaries and the distinction between tracking and spaces.
 func collectRuns(s *responses.GetPageTextStructured) []pdfRun {
+	return collectRows(s, nil)
+}
+
+func collectRows(s *responses.GetPageTextStructured, visit func([]glyph)) []pdfRun {
 	if s == nil {
 		return nil
 	}
@@ -83,6 +87,9 @@ func collectRuns(s *responses.GetPageTextStructured) []pdfRun {
 	explicitSpace := false
 	flush := func() {
 		if len(row) > 0 {
+			if visit != nil {
+				visit(row)
+			}
 			box.text = readGlyphs(row, box)
 			if box.text != "" {
 				runs = append(runs, box)

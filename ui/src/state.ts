@@ -59,7 +59,7 @@ export type HighlightInput = {
 export type SavedHighlight = HighlightInput & { id: string; createdAt: number; updatedAt: number }
 
 export type PDFRect = [number, number, number, number]
-export type PDFTextLine = { text: string; rect: PDFRect }
+export type PDFTextLine = { text: string; rect: PDFRect; ends?: number[] }
 export type PDFTextBlock = {
   blockId: string
   text: string

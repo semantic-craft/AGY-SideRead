@@ -535,7 +535,7 @@ export function mountReader(
 
     const pdfModeSegment = pdfHasLayout
       ? `<div class="seg-group pdf-mode-group" data-testid="${TEST_IDS.readerPdfMode}" role="group" aria-label="PDF 视图模式">
-           <button type="button" class="seg-btn${pageMode ? ' is-active' : ''}" data-pdf-mode="page" aria-pressed="${pageMode}">原版页</button>
+           <button type="button" class="seg-btn${pageMode ? ' is-active' : ''}" data-pdf-mode="page" title="${chapter.pdfPage?.blocks.some(b => b.lines?.some(line => line.ends?.length)) ? '原版页 · 按 PDF 字符坐标选文' : '原版页'}" aria-pressed="${pageMode}">原版页</button>
            <button type="button" class="seg-btn${!pageMode ? ' is-active' : ''}" data-pdf-mode="flow" aria-pressed="${!pageMode}">流式重排</button>
          </div>`
       : ''

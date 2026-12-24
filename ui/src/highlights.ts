@@ -654,6 +654,7 @@ export function mountHighlights(
     const lastIdx = candidateBlocks.findIndex(el => el.dataset.blockId === lastHit.blockId)
     if (firstIdx < 0 || lastIdx < 0) return
     const spannedEls = candidateBlocks.slice(firstIdx, lastIdx + 1)
+    if (spannedEls.some(el => el.classList.contains('is-unmapped'))) return
     const spannedSlices: BlockSlice[] = spannedEls.map(el => ({
       blockId: el.dataset.blockId!,
       text: blockText(el).text,

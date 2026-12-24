@@ -20,6 +20,10 @@ import (
 // titles, local paths, or selected text to any website.
 const linkRoot = "https://sideread.invalid/read/"
 
+// Codex can keep the pane independently of the stdio process. A new UI must
+// not reuse a cached renderer with an older PDF geometry contract.
+var codexPaneURI = "ui://sideread/pane-" + token(embeddedPane) + ".html"
+
 var linkID = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
 type codexOpenInput struct {
@@ -44,7 +48,7 @@ func token(s string) string        { return fmt.Sprintf("%x", sha256.Sum256([]by
 func bookPattern(id string) string { return linkRoot + token(id) + "/*" }
 
 func (a *App) registerCodex() {
-	meta := mcp.Meta{"ui": map[string]any{"resourceUri": PaneURI, "visibility": []string{"model", "app"}},
+	meta := mcp.Meta{"ui": map[string]any{"resourceUri": codexPaneURI, "visibility": []string{"model", "app"}},
 		"openai/ui": map[string]any{"entrypoints": []map[string]any{{"type": "thread"}, {"type": "deepLink", "patterns": []string{linkRoot + "*"}}}}}
 	addTool(a, "open_sideread", "Open the SideRead library or an existing book and passage.", meta, toolAnnotations(false, false, true), (16<<10)-128, a.openCodex)
 	addTool(a, "sideread_reference", "Create a local SideRead link to an exact block from sideread_query. Use the returned URL in the citation.", nil, toolAnnotations(false, false, true), 4096, a.makeReference)

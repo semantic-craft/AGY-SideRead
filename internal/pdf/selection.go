@@ -1,0 +1,93 @@
+package pdf
+
+import (
+	"math"
+	"unicode"
+
+	"agy-sideread/internal/epub"
+	"github.com/klippa-app/go-pdfium/responses"
+)
+
+// Match by physical location and then by text. A repeated sentence in a
+// different paragraph must never lend this paragraph its coordinates.
+func attachFlowGeometry(flow string, layout *epub.PDFPageLayout, chars *responses.GetPageTextStructured, meta PageMeta) {
+	var rows [][]glyph
+	collectRows(chars, func(row []glyph) { rows = append(rows, append([]glyph(nil), row...)) })
+	remaining := maxPageHTMLBytes - jsonSize(flow) - jsonSize(layout.Blocks)
+	for i := range layout.Blocks {
+		b := &layout.Blocks[i]
+		if b.Text == "" || remaining < len(b.Text) {
+			continue
+		}
+		lines := matchFlowRows(*b, rows, meta)
+		if len(lines) == 0 {
+			continue
+		}
+		if cost := len(`,"lines":`) + jsonSize(lines); cost <= remaining {
+			b.Lines = lines
+			remaining -= cost
+		}
+	}
+}
+
+func matchFlowRows(b epub.PDFTextBlock, rows [][]glyph, meta PageMeta) []epub.PDFTextLine {
+	text := []rune(b.Text)
+	n := 0
+	var lines []epub.PDFTextLine
+	for _, row := range rows {
+		start := n
+		var box pdfRun
+		var ends []float64
+		for _, g := range row {
+			x, y := (g.left+g.right)/2/meta.WidthPt, 1-g.midY()/meta.HeightPt
+			if x < b.Rect[0] || x > b.Rect[2] || y < b.Rect[1] || y > b.Rect[3] {
+				continue
+			}
+			if len(ends) == 0 {
+				box = g.pdfRun
+			} else {
+				if g.left < box.left || g.right <= box.right {
+					return nil
+				}
+				box.include(g.pdfRun)
+			}
+			for n < len(text) && unicode.IsSpace(text[n]) {
+				ends = append(ends, g.left)
+				n++
+			}
+			if n == len(text) || string(text[n]) != g.text {
+				return nil
+			}
+			ends = append(ends, g.right)
+			n++
+		}
+		if n == start {
+			continue
+		}
+		for n < len(text) && unicode.IsSpace(text[n]) {
+			ends = append(ends, box.right)
+			n++
+		}
+		r := box.rect(meta)
+		for k := range 2 {
+			r[k] = max(r[k], b.Rect[k])
+			r[k+2] = min(r[k+2], b.Rect[k+2])
+			if r[k] >= r[k+2] {
+				return nil
+			}
+		}
+		line := epub.PDFTextLine{Text: string(text[start:n]), Rect: r}
+		for _, x := range ends {
+			edge := uint16(math.Round(10000 * clamp01((x/meta.WidthPt-r[0])/(r[2]-r[0]))))
+			if j := len(line.Ends); j > 0 {
+				edge = max(edge, line.Ends[j-1])
+			}
+			line.Ends = append(line.Ends, edge)
+		}
+		lines = append(lines, line)
+	}
+	if n != len(text) {
+		return nil
+	}
+	return lines
+}
