@@ -2,6 +2,8 @@
 
 import json
 import os
+import re
+import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
@@ -86,6 +88,37 @@ def exercise(page, url, book, other):
     expect(pane.locator("[data-result]").first).to_be_visible()
     command(page, target, "drawer", tab="closed")
     command(page, target, "navigate", href=initial["href"])
+    pair_button = pane.locator("[data-workspace-pair]")
+    pair_button.click()
+    expect(pair_button).to_have_text("已配对")
+    text = page.evaluate("""() => window.__sidereadHarness.events.filter(e =>
+        e.type === 'ui/update-model-context').at(-1).params.content.at(-1).text""")
+    pairing = json.loads(re.search(r"\{.*?\}", text).group())
+    assert pairing["docId"] == doc_id
+    params = {**pairing, "action": "workspace", "commandId": str(uuid4())}
+
+    def send(args):
+        result = page.evaluate("p => window.__sidereadHarness.callTool('sideread_act', p)", args)
+        assert not result.get("isError"), result
+        return result["structuredContent"]
+
+    request = {**params, "command": json.dumps({"action": "workbench", "open": True, "role": "excerpt"})}
+    assert send(request)["status"] == "pending"
+    for _ in range(35):
+        receipt = send(params)
+        if receipt["status"] != "pending":
+            break
+        time.sleep(0.1)
+    assert receipt["status"] == "completed" and send(request) == receipt, receipt
+    assert json.loads(receipt["result"])["workbench"]["role"] == "excerpt"
+    pair_button.click()
+    expect(pair_button).to_have_text("配对")
+    command(page, target, "group", title="后组")
+    command(page, target, "group", title="前组", position=1)
+    assert [g["title"] for g in read_store(page, doc_id)[1]] == ["前组", "后组"]
+    command(page, target, "undo")
+    command(page, target, "undo")
+    assert read_store(page, doc_id) == ([], [])
     first_id = str(uuid4())
     for _ in range(2):
         command(page, target, "create", command_id=first_id, title="甲")
@@ -146,6 +179,8 @@ def exercise(page, url, book, other):
     returned, same = snapshot(page, doc_id)
     assert same == target and returned["undoDepth"] == undone["undoDepth"]
     command(page, same, "move", cardIds=ids, newGroup="可撤销的分组")
+    assert open_book(page, other) == other_id
+    assert open_book(page, book) == doc_id
     bench.locator(f'[data-card-id="{first}"] .wb-title-input').fill("人工修订")
     command(page, same, "undo")
     restored, groups = read_store(page, doc_id)
@@ -163,7 +198,7 @@ def exercise(page, url, book, other):
 
 
 def main():
-    with TemporaryDirectory() as folder, host() as url, sync_playwright() as pw:
+    with TemporaryDirectory() as folder, host("--workspace-test") as url, sync_playwright() as pw:
         book, other = (Path(folder) / name for name in ("证据整理.md", "另一份材料.md"))
         for path in (book, other):
             path.write_text(f"# {path.stem}\n\n{path.stem}的正文。\n", encoding="utf8")

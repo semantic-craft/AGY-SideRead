@@ -10,10 +10,10 @@ from playwright.sync_api import expect, sync_playwright
 
 
 @contextmanager
-def host():
+def host(*args):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("AGY_SIDEREAD_", "SIDEREAD_"))}
     proc = subprocess.Popen(
-        ["node", "ui/harness/host-server.mjs"], stdout=subprocess.PIPE, text=True, env=env
+        ["node", "ui/harness/host-server.mjs", *args], stdout=subprocess.PIPE, text=True, env=env
     )
     try:
         url = proc.stdout.readline().strip().removeprefix("HARNESS_URL=")

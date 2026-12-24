@@ -27,7 +27,7 @@ import type {
   BookOpening, CardGroup, Chapter, CollapseRange, Color, ContextInput, DocReaderState, FlowCardAnchorInput,
   Jump, JumpOrigin, OpenTarget, PDFRectCardAnchorInput, Prefs, Progress, ReadingCard, UpsertCardInput,
 } from './state.ts'
-import { mountWorkbench, orderCardGroups } from './workbench.ts'
+import { mountWorkbench, orderCardGroups, orderWorkbenchCards } from './workbench.ts'
 
 const ratio = (value: number) => Math.max(0, Math.min(1, value))
 const navButton = (action: string, label: string, glyph: IconName, testId?: string) =>
@@ -1975,7 +1975,7 @@ export function mountReader(
     }
   }
 
-  function readWorkspace() {
+  function readWorkspace(offset = 0) {
     const { cards, groups } = currentBoard()
     return {
       href: chapter.chapterHref, drawer: view.querySelector<HTMLElementTagNameMap['ui-tabs']>('ui-tabs.drawer-sheet')?.value ?? 'closed',
@@ -1983,9 +1983,10 @@ export function mountReader(
       pdf: hasPDFPage() ? { mode: effectivePDFMode(readerState.pdfMode), zoom: isPdfPageMode() ? pdfZoom : undefined } : undefined,
       workbench: { ...workbench.readFilter(), open: isWorkbenchOpen(),
         size: isWorkbenchOpen() ? Number(workbenchSplitter.getAttribute('aria-valuenow')) : undefined },
-      cards: cards.slice(0, 60).map(({ id, title, groupId, role, color, sortOrder, sourceOrigin, pin }) =>
+      cards: orderWorkbenchCards(cards).slice(offset, offset + 24).map(({ id, title, groupId, role, color, sortOrder, sourceOrigin, pin }) =>
         ({ id, title: title?.slice(0, 80), groupId, role, color, sortOrder, sourceOrigin, pinned: pin.pinned })),
-      groups: groups.slice(0, 60), truncated: cards.length > 60 || groups.length > 60,
+      groups: groups.slice(offset, offset + 24).map(group => ({ ...group, title: group.title.slice(0, 80) })),
+      nextOffset: Math.max(cards.length, groups.length) > offset + 24 ? offset + 24 : undefined,
     }
   }
 
@@ -2000,7 +2001,7 @@ export function mountReader(
   async function execute(cmd: WorkspaceCommand, history: History) {
     await loadingCards
     ensureReader()
-    if (cmd.action === 'snapshot') return readWorkspace()
+    if (cmd.action === 'snapshot') return readWorkspace(cmd.offset)
     if (cmd.action === 'drawer' || cmd.action === 'search') {
       const tab = cmd.action === 'search' ? 'search' : cmd.tab
       if (tab === 'closed') closeDrawer?.()
@@ -2050,8 +2051,16 @@ export function mountReader(
         const saved = await mutate(async () => {
           ensureReader()
           return history.execute(currentBoard(), cmd, async batch => {
+            if (cmd.action === 'dissolve') {
+              await confirmRemoval(readerState.groups.find(group => group.id === cmd.groupId)!.title, lifetime, true)
+            }
             for (const change of batch.changes) {
-              if (!change.after) await confirmRemoval(change.before?.title || change.before?.bodyMarkdown?.slice(0, 100) || '', lifetime)
+              if (change.after || !change.before) continue
+              const { title, bodyMarkdown, anchors, id } = change.before
+              const anchor = anchors[0]
+              const where = anchor?.pageLabel ? '第 ' + anchor.pageLabel + ' 页' : anchor?.chapterHref
+              const label = title || bodyMarkdown || anchor?.quote.exact || '未命名卡片'
+              await confirmRemoval([label.slice(0, 120), where, '#' + id.slice(-8)].filter(Boolean).join(' · '), lifetime)
             }
             ensureReader()
             const result = await call('workspace_batch', batch)

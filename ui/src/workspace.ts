@@ -8,7 +8,7 @@ import { pdfZoomLevels } from './pdf-view.ts'
 
 const key = z.string().min(1).max(512)
 const command = z.union([
-  z.strictObject({ action: z.literal('snapshot') }),
+  z.strictObject({ action: z.literal('snapshot'), offset: z.number().int().nonnegative().optional() }),
   z.strictObject({ action: z.literal('workbench'), open: z.boolean(), size: z.number().int().positive().optional(),
     role: z.enum(workbenchRoleFilters).optional(), color: z.enum(['all', ...colors]).optional() }),
   z.strictObject({ action: z.literal('drawer'), tab: z.enum(['toc', 'search', 'highlights', 'closed']) }),
@@ -30,21 +30,26 @@ const agent = createAgent()
 export async function selectControl(label: string, value: string) {
   await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
   const controls = agent.snapshot().filter(c => c.label === label)
-  if (controls.length !== 1) throw new Error("当前面板没有唯一匹配的控件")
+  if (controls.length !== 1) throw new Error('当前面板没有唯一匹配的控件')
   const result = await agent.act({ steps: [{ ref: controls[0].ref, action: 'setValue', args: [value] }] })
   if (!result.ok) throw new Error('控件未接受操作')
   await Promise.resolve()
 }
 
-export function confirmRemoval(title: string, lifetime: AbortSignal) {
+export function confirmRemoval(title: string, lifetime: AbortSignal, group = false) {
   lifetime.throwIfAborted()
   return new Promise<void>((resolve, reject) => {
     const prompt = document.createElement('dialog')
     prompt.className = 'workspace-confirm'
     prompt.setAttribute('aria-label', '确认删除卡片')
     prompt.innerHTML = '<strong>删除这张卡片？</strong><p></p><small>关闭阅读面板后将无法撤销。</small><footer><button type="button" autofocus>取消</button><button type="button">确认删除</button></footer>'
+    if (group) {
+      prompt.setAttribute('aria-label', '确认解散分组')
+      prompt.querySelector('strong')!.textContent = '解散分组并保留所有卡片？'
+    }
     prompt.querySelector('p')!.textContent = title || '未命名卡片'
     const [cancel, accept] = prompt.querySelectorAll('button')
+    if (group) accept.textContent = '确认解散'
     const abort = () => prompt.close()
     lifetime.addEventListener('abort', abort, { once: true })
     cancel.onclick = abort
@@ -60,7 +65,7 @@ export function confirmRemoval(title: string, lifetime: AbortSignal) {
   })
 }
 
-export function installWorkspace(target: () => Target | undefined) {
+export function installWorkspace(target: () => Target | undefined, close: () => void) {
   const panelId = crypto.randomUUID()
   const history = workspaceHistory()
   const receipts = new Map<string, { input: string; result: Promise<string> }>()
@@ -78,8 +83,9 @@ export function installWorkspace(target: () => Target | undefined) {
         (docId && current.docId !== docId) || (command.action !== 'snapshot' && (!docId || !requested))) {
       return failure('无法确认当前面板与书籍')
     }
-    const input = JSON.stringify([current.docId, command])
-    const prior = receipts.get(commandId)
+    const input = JSON.stringify([id, current.docId, command])
+    const receiptKey = JSON.stringify([id, current.docId, commandId])
+    const prior = receipts.get(receiptKey)
     if (prior) return prior.input === input ? prior.result : failure('指令编号已被占用')
     if (busy || receipts.size >= 512) return failure(busy ? '上一操作尚未结束' : '请重新打开面板')
     busy = true
@@ -87,9 +93,10 @@ export function installWorkspace(target: () => Target | undefined) {
       if (ended || target() !== current) return failure('面板已切换，未确认操作结果')
       const meta = { ok: true, panelId: id, docId: current.docId, commandId, undoDepth: history.depth(current.docId) }
       const text = JSON.stringify({ ...meta, ...data })
-      return new TextEncoder().encode(text).length <= 60000 ? text : JSON.stringify({ ...meta, truncated: true })
+      return new TextEncoder().encode(text).length <= 60000 ? text : JSON.stringify({ ...meta, changed: 'changed' in data ? data.changed : undefined,
+        deleted: 'deleted' in data ? data.deleted : undefined, truncated: true })
     }).catch(error => failure(error instanceof Error ? error.message : '未确认操作结果')).finally(() => { busy = false })
-    receipts.set(commandId, { input, result })
+    receipts.set(receiptKey, { input, result })
     return result
   }
 
@@ -98,7 +105,9 @@ export function installWorkspace(target: () => Target | undefined) {
     inputSchema,
   }, async input => ({ content: [{ type: 'text', text: await run(input) }] }))
   function teardown() {
+    if (ended) return
     ended = true
+    close()
     receipts.clear()
     history.clear()
   }

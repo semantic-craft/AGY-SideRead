@@ -15,7 +15,7 @@ let screen = new AbortController()
 let request: AbortController | undefined
 let reader: ReturnType<typeof mountReader> | undefined
 
-const executePaired = installWorkspace(() => view.getAttribute('aria-busy') === 'true' ? undefined : reader)
+const executePaired = installWorkspace(() => view.getAttribute('aria-busy') === 'true' ? undefined : reader, () => screen.abort())
 
 function followLink(url: string) {
   void run(async signal => {
