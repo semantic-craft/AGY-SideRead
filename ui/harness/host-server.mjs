@@ -11,19 +11,40 @@ const HOST_HTML_PATH = path.join(HARNESS_DIR, 'host.html')
 const PANE_URI = 'ui://sideread/pane.html'
 const MAX_RPC_BODY_BYTES = 2 * 1024 * 1024
 
+// Start only SideRead. Launching a desktop host with a temporary HOME can
+// trigger unrelated account sync and macOS keychain creation prompts.
+function agyReader(root) {
+  if (!root) throw new Error('--agy-plugin requires a plugin directory')
+  const config = JSON.parse(readFileSync(path.join(root, 'mcp_config.json'), 'utf8'))
+  const server = config.mcpServers?.sideread
+  const readers = ['bin/agy-sideread', 'scripts/reader']
+  const reader = readers.find(file => server?.args?.[0] === '${PLUGIN_ROOT}/' + file)
+  if (!reader || server.command !== '/usr/bin/env' || server.args.length !== 2 ||
+      server.args[1] !== '--data-dir=${PLUGIN_DATA}') {
+    throw new Error('unsupported SideRead AGY launch configuration')
+  }
+  return path.resolve(root, reader)
+}
+
 function parseCli(argv) {
   const { values } = parseArgs({
     args: argv,
     options: {
-      binary: { type: 'string', default: './bin/agy-sideread' },
+      binary: { type: 'string' },
+      'agy-plugin': { type: 'string' },
       'data-dir': { type: 'string' },
       'zotero-dir': { type: 'string' },
       port: { type: 'string', default: '0' },
-      html: { type: 'string', default: 'internal/mcpapp/assets/pane.html' },
+      html: { type: 'string' },
     },
     strict: true,
     allowPositionals: false,
   })
+  const installed = values['agy-plugin'] !== undefined
+  if (installed && ['binary', 'html', 'data-dir', 'zotero-dir'].some(key => values[key] !== undefined)) {
+    throw new Error('--agy-plugin uses its own reader, embedded pane and temporary data directories')
+  }
+  values.binary ??= installed ? agyReader(values['agy-plugin']) : './bin/agy-sideread'
   const port = Number(values.port)
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
     throw new Error(`invalid --port: ${values.port}`)
@@ -33,18 +54,19 @@ function parseCli(argv) {
     dataDir: values['data-dir'] ? path.resolve(values['data-dir']) : undefined,
     zoteroDir: values['zotero-dir'] ? path.resolve(values['zotero-dir']) : undefined,
     port,
-    html: path.resolve(values.html),
-    htmlExplicit: argv.some(arg => arg === '--html' || arg.startsWith('--html=')),
+    html: installed ? undefined : path.resolve(values.html ?? 'internal/mcpapp/assets/pane.html'),
+    htmlExplicit: values.html !== undefined,
+    installed,
   }
 }
 
 class StdioMcpClient {
-  constructor(binary, args) {
+  constructor(binary, args, env) {
     this.nextId = 1
     this.pending = new Map()
     this.buffer = ''
     this.closed = false
-    this.child = spawn(binary, args, { stdio: ['pipe', 'pipe', 'pipe'] })
+    this.child = spawn(binary, args, { env, stdio: ['pipe', 'pipe', 'pipe'] })
     this.child.stdout.setEncoding('utf8')
     this.child.stdout.on('data', chunk => this.onStdout(chunk))
     this.child.stderr.on('data', chunk => process.stderr.write(chunk))
@@ -176,7 +198,7 @@ async function main() {
   }
 
   const childArgs = ['--data-dir', dataDir, '--zotero-dir', zoteroDir]
-  if (opts.htmlExplicit || existsSync(opts.html)) {
+  if (opts.html && (opts.htmlExplicit || existsSync(opts.html))) {
     childArgs.push('--html-path', opts.html)
   }
 
@@ -186,7 +208,10 @@ async function main() {
     }
   }
 
-  const mcp = new StdioMcpClient(opts.binary, childArgs)
+  const env = opts.installed
+    ? { PATH: '/usr/bin:/bin', HOME: dataDir, SIDEREAD_PASSAGES: '' }
+    : process.env
+  const mcp = new StdioMcpClient(opts.binary, childArgs, env)
   let server
   try {
     await mcp.request('initialize', {
@@ -201,14 +226,14 @@ async function main() {
       const resource = await mcp.request('resources/read', { uri: PANE_URI })
       const entry = resource?.contents?.find(item => typeof item?.text === 'string')
       paneHtml = entry?.text
-    } catch {
-      paneHtml = undefined
+    } catch (err) {
+      if (opts.installed) throw err
     }
-    if (!paneHtml && existsSync(opts.html)) {
+    if (!paneHtml && opts.html && existsSync(opts.html)) {
       paneHtml = readFileSync(opts.html, 'utf8')
     }
     if (!paneHtml) {
-      throw new Error(`unable to load pane HTML from ${PANE_URI} or ${opts.html}`)
+      throw new Error(`unable to load pane HTML from ${PANE_URI}`)
     }
 
     const hostHtml = readFileSync(HOST_HTML_PATH, 'utf8')

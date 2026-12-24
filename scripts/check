@@ -26,9 +26,11 @@ else
   printf '%s\n' '==> UI build skipped (ui/package.json is absent)'
 fi
 
-printf '%s\n' '==> go build ./bin/agy-sideread'
-mkdir -p bin
-CGO_ENABLED=0 go build -trimpath -o ./bin/agy-sideread ./cmd/agy-sideread
+printf '%s\n' '==> build and test the AGY plugin without desktop sign-in'
+stage="$(mktemp -d)"
+trap 'rm -rf "$stage"' EXIT
+AGY_PLUGIN_DIR="$stage/agy-sideread" ./scripts/install >/dev/null
+node ui/harness/check-agy.mjs "$stage/agy-sideread"
 
 printf '%s\n' '==> MCP stdio smoke'
 AGY_SIDEREAD_TEST_BINARY="$PWD/bin/agy-sideread" go test -count=1 -v -run '^TestStdioBinarySmoke$' ./internal/mcpapp

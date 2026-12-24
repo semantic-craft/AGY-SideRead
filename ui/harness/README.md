@@ -4,10 +4,23 @@
 
 在本地浏览器中用 iframe 加载阅读面板。宿主页模拟桌面端消息，Node 服务把工具调用转给真实的 Go 子进程，便于单独排查 UI 与 MCP 服务的交互。
 
+## 验收 AGY 插件
+
+运行 `./scripts/check` 会临时安装插件，通过本地宿主启动阅读器，并逐字节核对返回的面板与本次构建。要交互检查已有安装或发布包，可任选一条命令，在浏览器打开输出的 `HARNESS_URL`，完成后按 Ctrl+C。
+
+```sh
+node ui/harness/host-server.mjs --agy-plugin "$HOME/.gemini/config/plugins/agy-sideread"
+node ui/harness/host-server.mjs --agy-plugin dist/release/plugins/agy
+```
+
+仅使用可信的插件目录。`--agy-plugin` 根据 `mcp_config.json` 选择安装版的 `bin/agy-sideread` 或发布包的 `scripts/reader`。阅读器使用临时数据目录和空书库，不继承用户的路径覆盖或检索程序。面板只能来自插件。此模式不能与 `--binary`、`--html`、`--data-dir`、`--zotero-dir` 合用。
+
+自动验收不启动 Antigravity。用临时 `HOME`、`CFFIXED_USER_HOME` 或全新桌面配置启动它，可能在同步其他插件登录信息时弹出钥匙串对话框。桌面专属交互需在已有登录会话中另行验证。
+
 ## Interface
 
 - 从仓库根目录启动 `node ui/harness/host-server.mjs`。默认使用 `./bin/agy-sideread` 和系统分配的端口，可传 `--binary`、`--port`、`--html`、`--data-dir`、`--zotero-dir`。启动后读取标准输出的 `HARNESS_URL`。[host-server.mjs:parseCli] [host-server.mjs:main]
-- `GET /` 加载宿主页，`GET /pane.html` 返回面板，`GET /health` 检查 HTTP 服务。面板内容在启动时从 `ui://sideread/pane.html` 读取，取不到时尝试读取磁盘 HTML。[host-server.mjs:main] [host-server.mjs:PANE_URI]
+- `GET /` 加载宿主页，`GET /pane.html` 返回面板，`GET /health` 检查 HTTP 服务。普通开发模式下，面板内容在启动时从 `ui://sideread/pane.html` 读取，取不到时尝试读取磁盘 HTML。[host-server.mjs:main] [host-server.mjs:PANE_URI]
 - 在宿主页等待 `await window.__sidereadHarness.ready` 后，可用 `setTheme` 切换主题、`openTarget` 打开书架或文档、`callTool` 调用工具，并从 `events` 查看交互记录。就绪信号来自面板的初始化通知，书籍可能仍在加载。[host.html:__sidereadHarness] [host.html:resolveReady]
 
 ## Invariants
@@ -17,7 +30,7 @@
 
 ## Side Effects
 
-- `tools/call` 经 stdio 调用子进程，可实际写入阅读数据。默认传入临时数据目录和不存在的 Zotero 路径。子进程继承环境，非空的 `AGY_SIDEREAD_DATA_DIR`、`AGY_SIDEREAD_ZOTERO_DIR`、`AGY_SIDEREAD_HTML_PATH` 会覆盖对应参数。[host-server.mjs:StdioMcpClient] [host-server.mjs:main] [cmd/agy-sideread/main.go:resolveConfig]
+- `tools/call` 经 stdio 调用子进程，可实际写入阅读数据。默认传入临时数据目录和不存在的 Zotero 路径。普通开发模式下子进程继承环境，非空的 `AGY_SIDEREAD_DATA_DIR`、`AGY_SIDEREAD_ZOTERO_DIR`、`AGY_SIDEREAD_HTML_PATH` 会覆盖对应参数。[host-server.mjs:StdioMcpClient] [host-server.mjs:main] [cmd/agy-sideread/main.go:resolveConfig]
 - 收到 `SIGINT` 或 `SIGTERM` 时关闭 HTTP 服务和子进程，仅清理宿主自行创建的临时目录。[host-server.mjs:shutdown] [host-server.mjs:cleanupTemp]
 
 ## Verification

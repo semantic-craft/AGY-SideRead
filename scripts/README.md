@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | Antigravity（AGY） | `./scripts/install` | [AGY 插件目录](../plugins/agy/README.md)内的清单、MCP 配置、技能，共享图标和 `bin/agy-sideread` [install:PLUGIN_DIR] |
 | Codex | `./scripts/install-codex` | [Codex 插件目录](../plugins/codex/README.md)、图标、`reader`，以及在安装目录生成的 `.mcp.json` [install-codex:plugin] |
-| 本地校验 | `./scripts/check` | Go 静态检查与竞态测试、前端类型检查与测试、打包、二进制构建及 MCP stdio 冒烟测试 [check:TestStdioBinarySmoke] |
+| 本地校验 | `./scripts/check` | Go 静态检查与竞态测试、前端类型检查与测试、打包、临时安装 AGY 插件、核对内嵌面板及 MCP stdio 冒烟测试 [check:TestStdioBinarySmoke] |
 
 ## Invariants
 
@@ -22,7 +22,7 @@
 
 - **AGY** 默认写入 `~/.gemini/config/plugins/agy-sideread`，更新时替换其中的 `skills/`。`--link-cli` 可在 `~/.local/bin` 创建或替换同名链接。卸载会删除整个目标插件目录，仅在链接指向该安装时移除链接。自定义 `AGY_PLUGIN_DIR` 时先用 `./scripts/install --dry-run --uninstall` 核对目标。[install:--uninstall] [install:cli_link_matches]
 - **Codex** 在 `${XDG_DATA_HOME:-$HOME/.local/share}/sideread-marketplace` 写入市场清单和插件文件，调用 Codex CLI 添加市场与插件。[install-codex:market]
-- **检查** 可能安装前端依赖，并更新嵌入页面及本地二进制。[check:npm] [check:CGO_ENABLED]
+- **检查** 可能安装前端依赖，并更新嵌入页面及本地二进制。检查脚本为 AGY 安装器指定临时插件目录，退出时清理。面板验证走[本地测试宿主](../ui/harness/README.md)，不启动桌面端。[check:npm] [check:AGY_PLUGIN_DIR]
 
 ## Verification
 
