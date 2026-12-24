@@ -125,6 +125,7 @@ Both plugins use the same embedded reader. See the [UI modules](./ui/src/README.
 - **EPUB and Markdown** use Readium and Goldmark respectively. They share HTML cleanup and block numbering. The shelf and reader use one embedded page.
 - **Zotero** highlights, comments and area selections appear as read-only cards. Clone a card to edit your own copy.
 - **PDF** supports original pages and reflow. The original page uses line and character positions for selection. Switch to reflow if line positions are missing. Built-in PDFium renders pages. Optional `darkline` adds cross-page reflow and offline OCR, with Vision available on macOS. See the [PDF module](./internal/pdf/README.md).
+- **Inline note drafts** stay in the current pane for reflowed PDFs, EPUBs and Markdown. You can leave several drafts on one page. Return to reopen the most recent one, or click a draft marker beside another passage. Closing a book tab keeps drafts. Closing or reloading the whole pane clears them. Save or pin a note to keep it on this device. If an excerpt no longer matches, copy or discard the unlocated draft.
 
 <details>
 <summary>Selections, floating cards, bookmarks and the workbench</summary>

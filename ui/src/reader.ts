@@ -3,7 +3,7 @@ import { openDrawer } from './drawer.ts'
 import type { DrawerTab } from './drawer.ts'
 import { anchorAt, extractPreview } from './footnotes.ts'
 import { anchorJump, blockAt, blockText, mountHighlights, rangeInBlock, resolveQuoteJump } from './highlights.ts'
-import type { SelectedAnchorDraft } from './highlights.ts'
+import type { SelectedAnchorDraft } from './inline-notes.ts'
 import { icon } from './icons.ts'
 import type { IconName } from './icons.ts'
 import { effectivePDFMode, mountPDFPageStage } from './pdf-view.ts'
@@ -1233,29 +1233,25 @@ export function mountReader(
       chapterHref: chapter.chapterHref,
       pageIndex: currentPageIndex,
       pageLabel: currentPageLabel,
-      drafts: search?.drafts,
       surfaceMode: pageMode ? 'pdf-page' : 'flow',
       canAttach: canAttach(),
       canMessage: canMessage(),
       getActiveLinkTarget: () => pinLayer.activeEditableCard(),
       getPendingFoldStart: () => pendingFoldStart?.chapterHref === chapter.chapterHref ? pendingFoldStart.blockId : undefined,
-      saveHighlightCard: (draft: SelectedAnchorDraft, color: Color, note?: string) => {
-        if (draft.matchedCard) {
-          return saveCardMutation(cardToUpsertInput(draft.matchedCard, {
-            color,
-            ...(note !== undefined ? { bodyMarkdown: note } : {}),
-          }))
-        }
-        return saveCardMutation({
-          docId: book.docId,
-          role: 'highlight',
+      saveHighlightCard: async (draft: SelectedAnchorDraft, color: Color, note?: string, pin = false) => {
+        const changes = {
           color,
-          bodyMarkdown: note,
-          anchors: [draft.anchor],
-        })
+          ...(note !== undefined ? { bodyMarkdown: note } : {}),
+          ...(pin ? { pin: draft.matchedCard?.pin.pinned
+            ? { ...draft.matchedCard.pin, minimized: false }
+            : pinLayer.nextPinGeometry() } : {}),
+        }
+        const saved = await saveCardMutation(draft.matchedCard
+          ? cardToUpsertInput(draft.matchedCard, changes)
+          : { docId: book.docId, role: 'highlight', anchors: [draft.anchor], ...changes })
+        if (pin && !signal.aborted) pinLayer.upsertExternal(saved, { focusEditor: true, pulse: true })
+        return saved
       },
-      updateCardColorOrNote: (card: ReadingCard, color: Color, note: string) =>
-        saveCardMutation(cardToUpsertInput(card, { color, bodyMarkdown: note })),
       pinExcerpt: async (draft: SelectedAnchorDraft) => {
         const pin = pinLayer.nextPinGeometry({
           pinned: true,
@@ -1311,6 +1307,10 @@ export function mountReader(
         signal.throwIfAborted()
         await sendQuestion(`请帮我解读这段引文。\n\n${markdownText}`)
       },
+      copyUnlocated: (anchor, note) => copyText([
+        '原文（未定位）', anchor.quote.exact, '《' + title + '》 · ' + anchor.chapterHref,
+        '我的感想', note,
+      ].join('\n\n')),
       copySelection: async (anchor, note) => {
         if (search) {
           const text = await discussionText(book, [anchor], note, citation)
@@ -1321,7 +1321,9 @@ export function mountReader(
         const span = anchor.endBlockId && anchor.endBlockId !== anchor.startBlockId
           ? `${anchor.startBlockId}-${anchor.endBlockId}`
           : anchor.startBlockId
-        return copyText(`${anchor.quote.exact}\n\n-- ${caption} · ${span}`)
+        const excerpt = [anchor.quote.exact, '-- ' + caption + ' · ' + span]
+        if (note?.trim()) excerpt.push('我的感想\n' + note)
+        return copyText(excerpt.join('\n\n'))
       },
       onError: reportError,
     }, signal)

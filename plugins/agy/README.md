@@ -6,6 +6,10 @@ Read local PDFs and Markdown, search passages, and save notes without an account
 
 在 Antigravity 侧栏浏览 Zotero 书库、本地 PDF 和 Markdown，标注原文、整理摘录卡。需要在 Codex 写作对话中点击引文时，请看 [Codex 插件](../codex/README.md)。
 
+## 边注草稿
+
+在 PDF 流式重排、EPUB 或 Markdown 中选文，点「笔记」写下感想。点 × 收起，点段旁的「草稿」继续写。切换或关闭单本书的标签会保留草稿，关闭或重载整个面板会清空。要长期保留，请先保存或钉住。可用「放弃草稿」清除当前修改。原文已变化时，展开「未定位草稿」仍可复制原文和感想。
+
 ## 安装与卸载
 
 在仓库根目录运行 `./scripts/install`。重启 Antigravity 或刷新 MCP 服务，选择 **Plugins → SideRead**，也可以请助手打开书架。更新前端后先运行 `./scripts/check` 再安装。

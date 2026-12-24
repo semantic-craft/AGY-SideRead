@@ -1,3 +1,11 @@
+import { colors } from './state.ts'
+import type { Color } from './state.ts'
+
+const colorLabels: Record<Color, string> = { amber: '琥珀', sage: '浅绿', sky: '天蓝', rose: '玫瑰' }
+export const swatches = (current?: Color) => colors.map(color =>
+  `<button type="button" class="swatch-dot${color === current ? ' is-selected' : ''}" data-color="${color}" aria-label="${colorLabels[color]}" aria-pressed="${color === current}" style="background:var(--sr-dot-${color})"></button>`,
+).join('')
+
 const paths = {
   book: '<path d="M12 7v14m0-14C9 4 6 3 2 3v16c4 0 7 1 10 3 3-2 6-3 10-3V3c-4 0-7 1-10 4Z"/>',
   file: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Zm-1 0v6h6M8 13h8m-8 4h8"/>',

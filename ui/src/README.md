@@ -24,7 +24,8 @@
 
 - 偏好、进度和文档状态各自按顺序保存。卡片加载完成后，阅读器按顺序处理卡片变更。恢复位置期间、视口高度为零或阅读器已取消时跳过进度写入。`finish` 取消导航，等待进度、文档状态、浮卡、工作台、卡片和上下文操作完成。[api.ts:savePrefs] [reader.ts:mutate] [reader.ts:flushReaderState] [reader.ts:flush] [state.ts:shouldFlushProgress] [reader.ts:finish]
 - 面板按宿主能力附加上下文、发送提问或请求打开外链。讨论文本分列原文、出处和个人感想，缺失的出处标为待核。[api.ts:updateContext] [api.ts:sendQuestion] [api.ts:openLink] [passages.ts:discussionText]
-- 面板在内存中保留最近 12 份文档的原文检索会话。提交混合检索时，服务端可能向嵌入服务发送问题，缺少可用的同版索引时可退回当前 PDF 的关键词检索。[passages.ts:passageSession] [internal/mcpapp/codex.go:registerCodex] [internal/mcpapp/passages.go:passages]
+- PDF 流式重排、EPUB 和 Markdown 的边注草稿只保留在当前面板，按书、章节和选段区分。关闭单本书的标签会保留草稿，销毁面板时清空。复制、换色和收起不保存正文。原文或卡片失配时保留可复制的未定位草稿。[note-drafts.ts:NoteDrafts] [inline-notes.ts:mountInlineNotes]
+- 原文检索只保留最近 12 本 PDF 的会话。用户启用外部检索后，检索命令可接收问题和版本标识，缺少同版索引时可退回当前 PDF 的关键词检索。[passages.ts:passageSession] [internal/mcpapp/passages.go:registerPassages] [internal/mcpapp/passages.go:passages]
 
 ## Verification
 

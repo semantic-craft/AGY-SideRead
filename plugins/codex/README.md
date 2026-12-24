@@ -6,6 +6,10 @@ Open SideRead from the panel menu or ask Codex to open a local PDF or Markdown f
 
 在写作对话中点引文，右侧打开原书并短暂高亮。你也可以从书架选书、查原文，选中一段写下感想，再把摘录卡复制到对话框。两端共用阅读代码，插件的启动配置、技能和默认笔记目录各自独立。需要 Antigravity 时请看 [AGY 指南](../agy/README.md)。
 
+## 边注草稿
+
+在 PDF 流式重排、EPUB 或 Markdown 中选文，点「笔记」写下感想。点 × 收起，点段旁的「草稿」继续写。切换或关闭单本书的标签会保留草稿，关闭或重载整个面板会清空。要长期保留，请先保存或钉住。可用「放弃草稿」清除当前修改。原文已变化时，展开「未定位草稿」仍可复制原文和感想。
+
 ## 安装与卸载
 
 在仓库根目录执行。安装需要 Go、Python 3 与 Codex CLI，运行完整检查还需要 Node.js 和 npm。

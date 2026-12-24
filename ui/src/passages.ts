@@ -1,11 +1,9 @@
 import { blockText, rangeInBlock } from './highlights.ts'
-import type { NoteDraft } from './highlights.ts'
 import { bookTitle } from './state.ts'
 import type { Book, Citation, Jump, PassageMatch, PassageResult, SearchScope, TextQuote } from './state.ts'
 
 export type PassageSession = {
   external?: boolean
-  drafts?: Map<string, NoteDraft>
   scope: SearchScope | 'passages'
   query: string
   result?: PassageResult
@@ -17,7 +15,7 @@ export type PassageSession = {
 const sessions = new Map<string, PassageSession>()
 
 export function passageSession(docId: string, external = false): PassageSession {
-  const session: PassageSession = sessions.get(docId) ?? { scope: 'passages', query: '', scrollTop: 0, drafts: new Map() }
+  const session: PassageSession = sessions.get(docId) ?? { scope: 'passages', query: '', scrollTop: 0 }
   session.external = external
   sessions.delete(docId)
   sessions.set(docId, session)
