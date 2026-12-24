@@ -10,6 +10,7 @@ import { effectivePDFMode, mountPDFPageStage } from './pdf-view.ts'
 import type { PDFZoom } from './pdf-view.ts'
 import { createPassageFocus, discussionText, passageSession } from './passages.ts'
 import { mountPinLayer } from './pin-layer.ts'
+import { ReadingProgress } from './reading-progress.ts'
 import { TEST_IDS } from './selectors.ts'
 import {
   blocksBetween, bookTitle, cardToUpsertInput, computeVisibleBlocks, defaultPinGeometry, defaultReaderState,
@@ -113,8 +114,7 @@ export function mountReader(
   let progressTimer: number
   let readerStateTimer: number
   let readerStateDirty = false
-  let lastSavedKey = ''
-  let progressWrites = Promise.resolve()
+  const readingProgress = new ReadingProgress(opening.progress, position => call('save_progress', position), reportError)
   let readerStateWrites = Promise.resolve()
   let mutations = Promise.resolve()
   let loadingCards = Promise.resolve()
@@ -881,19 +881,11 @@ export function mountReader(
   function flush() {
     clearTimeout(progressTimer)
     if (!shouldFlushProgress({ aborted: lifetime.aborted, restoring: restoringProgrammatically, viewportHeight: viewport.clientHeight })) {
-      return progressWrites
+      return readingProgress.settled()
     }
     const progress = snapshot()
     paintProgress(progress)
-    const key = JSON.stringify(progress)
-    if (key !== lastSavedKey) {
-      lastSavedKey = key
-      progressWrites = progressWrites.then(() => call('save_progress', progress)).then(() => {}, error => {
-        if (lastSavedKey === key) lastSavedKey = ''
-        reportError(error)
-      })
-    }
-    return progressWrites
+    return readingProgress.save(progress)
   }
 
   function clearPassage() {
@@ -952,7 +944,10 @@ export function mountReader(
 
   function scheduleRestore(target: Jump, fallbackScrollTop?: number) {
     restore(target, fallbackScrollTop)
-    paintProgress(snapshot())
+    const position = snapshot()
+    paintProgress(position)
+    // The chapter has rendered. Do not wait for a scroll event or the debounce timer.
+    if (!lifetime.aborted && viewport.clientHeight > 0) readingProgress.present(position)
     if (!target.blockId && !target.fragment) return
     requestAnimationFrame(() => {
       if (lifetime.aborted || !pendingRestore) return

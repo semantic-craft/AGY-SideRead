@@ -15,6 +15,7 @@
 
 ## Invariants
 
+- 续读时，等旧阅读器写完进度，再取 `open_book` 的最新页码、段落和偏移。引文或显式指定的位置优先。[main.ts:activate] [reading-progress.ts:openingJump]
 - 新的打开请求或章节跳转会取消前一次同类操作。`ToolQueue` 最多并发两个调用，等待中的前台请求优先于 `get_asset`。[main.ts:run] [reader.ts:go] [state.ts:ToolQueue] [api.ts:call]
 - 混合检索只在明确提交后发起，问题上限为 512 个 Unicode 码点。续页沿用上次的 `ranking`。若排序标识、模式或候选总数变化，或偏移量未前进，界面拒绝拼接结果。[search-panel.ts:search] [search-panel.ts:render]
 - 正文选区跨过未映射块时不创建锚点。原文定位忽略空白，保留 DOM 的 UTF-16 偏移，借助块 ID 仍无法消歧时不标亮。临时命中可展开折叠块，不改动保存的折叠范围。[highlights.ts:showSelection] [passages.ts:passageSpans] [passages.ts:createPassageFocus] [reader.ts:applyFolds]
@@ -22,7 +23,7 @@
 
 ## Side Effects
 
-- 偏好、进度和文档状态各自按顺序保存。卡片加载完成后，阅读器按顺序处理卡片变更。恢复位置期间、视口高度为零或阅读器已取消时跳过进度写入。`finish` 取消导航，等待进度、文档状态、浮卡、工作台、卡片和上下文操作完成。[api.ts:savePrefs] [reader.ts:mutate] [reader.ts:flushReaderState] [reader.ts:flush] [state.ts:shouldFlushProgress] [reader.ts:finish]
+- 偏好、进度和文档状态各自按顺序保存。卡片加载完成后，阅读器按顺序处理卡片变更。翻到新页或新章节后，界面一显示就按顺序保存位置。滚动时仍延迟保存，恢复滚动位置期间跳过滚动写入。视口高度为零或阅读器已取消时跳过写入。`finish` 取消导航，等待进度、文档状态、浮卡、工作台、卡片和上下文操作完成。[api.ts:savePrefs] [reader.ts:mutate] [reader.ts:flushReaderState] [reader.ts:flush] [reading-progress.ts:ReadingProgress] [state.ts:shouldFlushProgress] [reader.ts:finish]
 - 面板按宿主能力附加上下文、发送提问或请求打开外链。讨论文本分列原文、出处和个人感想，缺失的出处标为待核。[api.ts:updateContext] [api.ts:sendQuestion] [api.ts:openLink] [passages.ts:discussionText]
 - PDF 流式重排、EPUB 和 Markdown 的边注草稿只保留在当前面板，按书、章节和选段区分。关闭单本书的标签会保留草稿，销毁面板时清空。复制、换色和收起不保存正文。原文或卡片失配时保留可复制的未定位草稿。[note-drafts.ts:NoteDrafts] [inline-notes.ts:mountInlineNotes]
 - 原文检索只保留最近 12 本 PDF 的会话。用户启用外部检索后，检索命令可接收问题和版本标识，缺少同版索引时可退回当前 PDF 的关键词检索。[passages.ts:passageSession] [internal/mcpapp/passages.go:registerPassages] [internal/mcpapp/passages.go:passages]

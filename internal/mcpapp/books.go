@@ -30,6 +30,7 @@ type OpenSideReadInput struct {
 
 type OpenSideReadOutput struct {
 	Reference         bool   `json:"reference,omitempty"`
+	Resume            bool   `json:"resume,omitempty"`
 	InitialView       string `json:"initialView"`
 	TargetDocID       string `json:"targetDocId,omitempty"`
 	TargetChapterHref string `json:"targetChapterHref,omitempty"`
@@ -207,19 +208,20 @@ func (a *App) openSideRead(ctx context.Context, in OpenSideReadInput) (OpenSideR
 	if id == "" {
 		return out, nil
 	}
+	out.InitialView = "reader"
+	out.TargetDocID = id
+	if in.ChapterHref != "" || in.BlockID != "" {
+		out.TargetChapterHref, out.TargetBlockID = in.ChapterHref, in.BlockID
+		return out, nil
+	}
+	// Keep the last known position for clients that display it. The pane can
+	// still be saving a page turn, so this is a hint, not an explicit jump.
 	progress, err := a.store.Progress(ctx, id)
 	if err != nil {
 		return out, err
 	}
-	out.InitialView = "reader"
-	out.TargetDocID = id
-	out.TargetChapterHref, out.TargetBlockID = in.ChapterHref, in.BlockID
-	if out.TargetChapterHref == "" {
-		out.TargetChapterHref = progress.ChapterHref
-	}
-	if out.TargetBlockID == "" && out.TargetChapterHref == progress.ChapterHref {
-		out.TargetBlockID = progress.BlockID
-	}
+	out.Resume = true
+	out.TargetChapterHref, out.TargetBlockID = progress.ChapterHref, progress.BlockID
 	return out, nil
 }
 

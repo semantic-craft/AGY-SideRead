@@ -1,9 +1,10 @@
 import { bookTabs } from './books.ts'
 import { advertiseBooks, applyPrefs, call, clearError, connect, prefsSaved, reportError } from './api.ts'
 import { mountReader } from './reader.ts'
+import { openingJump } from './reading-progress.ts'
 import { mountShelf } from './shelf.ts'
 import { state } from './state.ts'
-import type { BookInput, Bootstrap, Jump, OpenTarget } from './state.ts'
+import type { BookInput, Bootstrap, OpenTarget } from './state.ts'
 import './styles.css'
 
 const view = document.querySelector<HTMLElement>('.view')!
@@ -48,24 +49,10 @@ function shelf(boot: Bootstrap, query = '') {
 async function open(input: BookInput, signal: AbortSignal, target?: OpenTarget) {
   const opening = await call('open_book', input, signal)
   const { book, progress, initialChapter } = opening
-  const [href, fragment] = target?.targetChapterHref?.split(/#(.*)/s, 2) ?? []
-  let chapter = initialChapter
-  if (href && href !== initialChapter.chapterHref) {
-    chapter = await call('get_chapter', { docId: book.docId, chapterHref: href }, signal)
-  }
-  const savedChapter = progress.chapterHref === chapter.chapterHref
-  const blockId = target?.targetBlockId || (savedChapter ? progress.blockId : undefined)
-  const savedBlock = savedChapter && blockId === progress.blockId && !fragment
-  let decoded = fragment
-  if (fragment) {
-    try { decoded = decodeURIComponent(fragment) } catch { decoded = fragment }
-  }
-  const jump: Jump = { blockId, fragment: decoded, offsetRatio: savedBlock ? progress.offsetRatio : undefined }
-  if (target && 'reference' in target && target.reference && blockId) {
-    jump.pulse = true
-    jump.passage = true
-    jump.offsetRatio = undefined
-  }
+  const jump = openingJump(progress, target)
+  const chapter = jump.href && jump.href !== initialChapter.chapterHref
+    ? await call('get_chapter', { docId: book.docId, chapterHref: jump.href }, signal)
+    : initialChapter
   signal.throwIfAborted()
   const boot = state.boot!
   const recent = boot.recent ?? []
