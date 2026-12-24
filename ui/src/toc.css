@@ -1,0 +1,8 @@
+.drawer ui-tree-item { outline: none; }
+.drawer ui-tree-item:focus-visible > .toc-item {
+  outline: 1px solid var(--sr-accent);
+  outline-offset: -1px;
+}
+.drawer ui-tree-item[aria-expanded="true"] > .toc-item .chev-fold svg { transform: rotate(90deg); }
+.drawer ui-tree-item + ui-tree-item, .drawer ui-tree-group { margin-top: 2px; }
+.drawer .toc-item { cursor: pointer; }

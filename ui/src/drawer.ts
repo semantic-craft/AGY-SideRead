@@ -4,6 +4,7 @@ import { anchorJump, formatCardsMarkdown } from './highlights.ts'
 import { icon } from './icons.ts'
 import { mountSearch } from './search-panel.ts'
 import type { PassageSession } from './passages.ts'
+import { renderTree } from './tree.ts'
 import { TEST_IDS } from './selectors.ts'
 import {
   bookTitle, chapterLabel, colors, flattenTOC, isCardRole, isColor, mergeChapterCards, safeColor, safeRoleLabel,
@@ -112,44 +113,17 @@ export function openDrawer(view: HTMLElement, options: DrawerOptions, initial: D
     const input = panel.querySelector('input')!
     const list = panel.querySelector<HTMLElement>('.drawer-list')!
     input.value = tocFilter
-    const render = () => {
-      const term = tocFilter.trim().toLowerCase()
-      function items(tree: TOCNode[], depth: number, showAll = false): string {
-        return tree.map(node => {
-          const matched = showAll || node.title.toLowerCase().includes(term)
-          const children = items(node.children ?? [], depth + 1, showAll || Boolean(term && matched))
-          if (term && !matched && !children) return ''
-          const open = expanded.has(node.id) || Boolean(term && children)
-          return `<div class="toc-item lvl-${Math.min(3, depth + 1)}${current === node ? ' is-current' : ''}" style="--toc-depth:${Math.min(5, depth)}">
-            ${node.children?.length ? `<button type="button" class="chev-fold" data-fold="${html(node.id)}" aria-expanded="${open}" aria-label="${open ? '折叠' : '展开'} ${html(node.title)}">${icon(open ? 'down' : 'right', 12)}</button>` : depth === 0 ? `<span class="chev-fold">${icon('right', 12)}</span>` : ''}
-            <button type="button" class="toc-label" data-node="${html(node.id)}" title="${html(node.title)}"${current === node ? ' aria-current="location"' : ''}>${html(node.title)}</button>
-            <span class="toc-anchor">${html(node.fragment ? '#' + node.fragment : chapterLabel(node.href))}</span>
-          </div>${open ? children : ''}`
-        }).join('')
-      }
-      list.innerHTML = items(options.toc, 0) || '<div class="empty-state">没有符合条件的目录项</div>'
-    }
+    const render = () => renderTree(list, options.toc, activeBranch, tocFilter, expanded,
+      node => jump({ href: node.href, fragment: node.fragment }))
     input.oninput = () => { tocFilter = input.value; render() }
     function locate() {
       tocFilter = ''
       input.value = ''
-      activeBranch.forEach(node => expanded.add(node.id))
-      render()
-      list.querySelector<HTMLElement>('.is-current')?.scrollIntoView({ block: 'nearest' })
+      for (const node of activeBranch) if (node.children?.length) expanded.add(node.id)
+      const tree = render()
+      if (current) tree?.api.reveal(current.id)
     }
     panel.querySelector<HTMLButtonElement>('.drawer-foot-action')!.onclick = locate
-    list.onclick = event => {
-      const action = event.target instanceof Element ? event.target.closest('button') : null
-      const id = action?.dataset.fold ?? action?.dataset.node
-      const node = nodes.find(item => item.id === id)
-      if (!action || !node) return
-      if (action.hasAttribute('data-fold')) {
-        if (expanded.has(node.id)) expanded.delete(node.id)
-        else expanded.add(node.id)
-        render()
-        list.querySelector<HTMLButtonElement>(`[data-fold="${CSS.escape(node.id)}"]`)?.focus({ preventScroll: true })
-      } else jump({ href: node.href, fragment: node.fragment })
-    }
     render()
     if (!tocFilter) list.querySelector('.is-current')?.scrollIntoView({ block: 'nearest' })
     input.focus({ preventScroll: true })
@@ -191,6 +165,8 @@ export function openDrawer(view: HTMLElement, options: DrawerOptions, initial: D
     )
 
     function renderFilters() {
+      const focus = document.activeElement
+      const focusedGroup = roleChipsEl.contains(focus) ? roleChipsEl : colorFilterEl.contains(focus) ? colorFilterEl : undefined
       const roleOptions: { key: 'all' | CardRole; label: string }[] = [
         { key: 'all', label: '全部' },
         { key: 'highlight', label: '高亮' },
@@ -208,6 +184,7 @@ export function openDrawer(view: HTMLElement, options: DrawerOptions, initial: D
           const active = colorFilter === color
           return `<button type="button" class="swatch-dot${active ? ' is-selected' : ''}" data-color-chip="${color}" aria-label="筛选颜色 ${color}" aria-pressed="${active}" style="background:var(--sr-dot-${color})"></button>`
         }).join('')
+      focusedGroup?.querySelector<HTMLButtonElement>('[aria-pressed="true"]')?.focus({ preventScroll: true })
     }
 
     function formatCardLocation(card: ReadingCard): string {
