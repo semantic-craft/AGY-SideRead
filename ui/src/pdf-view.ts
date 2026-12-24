@@ -135,14 +135,16 @@ export function buildPDFCropAnchor(params: {
   }
 }
 
-function estimateBlockFontCqw(block: PDFTextBlock, widthPt: number, heightPt: number): string {
-  const [x0, y0, x1, y1] = block.rect
-  const bwPt = Math.max(8, (x1 - x0) * widthPt)
-  const bhPt = Math.max(8, (y1 - y0) * heightPt)
-  const runeCount = Math.max(1, Array.from(block.text).length)
-  const areaEstimate = Math.sqrt((bwPt * bhPt) / (runeCount * 0.74))
-  const clampedPt = Math.max(6.5, Math.min(22, bhPt * 0.86, areaEstimate))
-  return ((clampedPt / widthPt) * 100).toFixed(3)
+// Keep offsets identical to the flow text, including spaces inserted by the
+// reading engine. Percentages follow the page through zoom and pane resizing.
+function lineMarkup(text: string, ends?: number[]): string {
+  const escape = (s: string) => html(s).replaceAll('\r', '&#13;')
+  const chars = Array.from(text)
+  if (!ends || ends.length !== chars.length || ends.at(-1) !== 10000 ||
+      ends.some((edge, i) => !Number.isInteger(edge) || edge < (ends[i - 1] ?? 0))) return escape(text)
+  return chars.map((char, i) =>
+    `<span class="pdf-glyph" style="width:${(ends[i] - (ends[i - 1] ?? 0)) / 100}%">${escape(char)}</span>`,
+  ).join('')
 }
 
 function boxStyle(left: number, top: number, width: number, height: number): string {
@@ -159,18 +161,18 @@ function renderTextBlock(block: PDFTextBlock, widthPt: number, heightPt: number)
     return `<div class="pdf-text-block is-anchor-only" data-block-id="${id}" style="${box};pointer-events:none"></div>`
   }
   if (!block.lines?.length) {
-    const fontCqw = estimateBlockFontCqw(block, widthPt, heightPt)
-    return `<div class="pdf-text-block" data-block-id="${id}" style="${box};font-size:${fontCqw}cqw">${html(block.text)}</div>`
+    // Guessing the font and wrapping the paragraph can silently quote a different line.
+    return `<div class="pdf-text-block is-unmapped" data-block-id="${id}" style="${box}">${html(block.text)}</div>`
   }
 
   // Only the outer block is a scroll anchor. Even whitespace between spans shifts highlight offsets.
-  const lines = block.lines.map(({ rect: [lx0, ly0, lx1, ly1], text }) => {
+  const lines = block.lines.map(({ rect: [lx0, ly0, lx1, ly1], text, ends }) => {
     const left = clamp01((lx0 - x0) / width)
     const top = clamp01((ly0 - y0) / height)
     const w = Math.max(0, clamp01((lx1 - x0) / width) - left)
     const h = Math.max(0, clamp01((ly1 - y0) / height) - top)
     const fontCqw = (h * height * heightPt / widthPt * 100).toFixed(3)
-    return `<span class="pdf-text-line" style="position:absolute;${boxStyle(left, top, w, h)};font-size:${fontCqw}cqw;line-height:1;white-space:pre;color:transparent;pointer-events:auto">${html(text).replaceAll('\r', '&#13;')}</span>`
+    return `<span class="pdf-text-line" style="position:absolute;${boxStyle(left, top, w, h)};font-size:${fontCqw}cqw;line-height:1;white-space:pre;color:transparent;pointer-events:auto">${lineMarkup(text, ends)}</span>`
   }).join('')
   return `<div class="pdf-text-block" data-block-id="${id}" data-has-lines="1" style="${box};pointer-events:none">${lines}</div>`
 }
@@ -235,6 +237,7 @@ export function mountPDFPageStage(options: PDFStageOptions) {
         <span>·</span>
         <span class="chapter-source${isLocalSource ? ' is-markdown' : ''}" title="${html(options.sourceLabel)}">${html(options.sourceLabel)}</span>
       </div>
+      ${pdfPage.blocks.some(b => b.text && !b.lines?.length) ? '<span class="pdf-selection-hint">部分段落缺少行坐标，请切到流式重排选文</span>' : ''}
       <div class="seg-group pdf-zoom-group" role="group" aria-label="PDF 页面缩放">
         ${pdfZoomLevels.map(level => `<button type="button" class="seg-btn${level === currentZoom ? ' is-active' : ''}" data-pdf-zoom="${level}" aria-pressed="${level === currentZoom}">${zoomLabels[level]}</button>`).join('')}
       </div>

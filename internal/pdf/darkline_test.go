@@ -423,3 +423,34 @@ func TestRealDarklineBinaryIntegration(t *testing.T) {
 		t.Fatalf("real darkline --force small-image OCR failed: blocks=%+v html=%s err=%v", smallBlocks, smallCh.HTML, err)
 	}
 }
+
+func TestFlowSelectionPreservesIndexAndPhysicalRows(t *testing.T) {
+	path := darklinePDF(t)
+	fakeDarkline(t, `echo '{"schema":"reader.flow/1","first_page":1,"page_count":2,"blocks":[
+ {"kind":"page","page":1},{"kind":"para","spans":[{"text":"Liquid workspace anchors quotes to coordinates.  Second line of the opening paragraph."}],"source":[{"page":1,"rects":[[65,91,380,136]]}]},
+ {"kind":"page","page":2},{"kind":"para","spans":[{"text":"Different wording"}],"source":[{"page":2,"rects":[[65,60,380,142]]}]}]}'`)
+	c := NewCache(1)
+	defer c.Close()
+	ch, blocks, err := c.Chapter(t.Context(), path, DocID(path), "page:1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	indexed, err := c.IndexPage(t.Context(), path, 0)
+	if err != nil || !slices.Equal(indexed.Blocks, blocks) || len(blocks) != 1 || ch.PDFPage.Blocks[0].Text != blocks[0].Text {
+		t.Fatalf("index changed: %v %v", indexed, err)
+	}
+	checkLines(t, ch.PDFPage, true)
+	lines := ch.PDFPage.Blocks[0].Lines
+	if len(lines) != 2 || strings.TrimSpace(lines[1].Text) != "Second line of the opening paragraph." || lines[0].Rect[3] >= lines[1].Rect[1] {
+		t.Fatalf("expected two physical rows: %+v", lines)
+	}
+	for _, line := range lines {
+		if len(line.Ends) != len([]rune(line.Text)) || !slices.IsSorted(line.Ends) || line.Ends[len(line.Ends)-1] != 10000 {
+			t.Fatalf("invalid glyph positions: %+v", line)
+		}
+	}
+	other, _, err := c.Chapter(t.Context(), path, DocID(path), "page:2", nil)
+	if err != nil || len(other.PDFPage.Blocks[0].Lines) != 0 {
+		t.Fatalf("unexpected match: %v %v", other.PDFPage, err)
+	}
+}

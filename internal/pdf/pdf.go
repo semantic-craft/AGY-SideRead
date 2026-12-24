@@ -665,6 +665,15 @@ func (d *document) extractPageContent(ctx context.Context, c *Cache, inst pdfium
 	flowPage := d.darklinePage(ctx, meta.Index)
 	if flowPage != nil && !flowPage.fixed && (!needLayout || !flowPage.straddled) {
 		flow, layout, blocks := flowPage.content(meta, d.info.PageCount)
+		// Flow owns the text and stable IDs. Only the reader needs physical glyphs.
+		if needLayout {
+			chars, err := inst.GetPageTextStructured(&requests.GetPageTextStructured{
+				Page: d.page(meta.Index), Mode: requests.GetPageTextStructuredModeChars, CollectFontInformation: true,
+			})
+			if err == nil {
+				attachFlowGeometry(flow, layout, chars, meta)
+			}
+		}
 		return flow, layout, blocks, nil
 	}
 	if err := ctx.Err(); err != nil {

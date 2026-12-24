@@ -135,9 +135,13 @@ func NewWithOptions(opts Options) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
+	version := "0.2.0"
+	if opts.Codex && os.Getenv("SIDEREAD_PLUGIN_VERSION") != "" {
+		version = os.Getenv("SIDEREAD_PLUGIN_VERSION")
+	}
 	a := &App{
 		inputs:  make(map[string]*jsonschema.Schema),
-		server:  mcp.NewServer(&mcp.Implementation{Name: "agy-sideread", Version: "0.2.0"}, nil),
+		server:  mcp.NewServer(&mcp.Implementation{Name: "agy-sideread", Version: version}, nil),
 		store:   db,
 		library: zotero.New(opts.ZoteroDir, opts.DataDir),
 		epubs:   epub.NewCache(4),
@@ -151,18 +155,25 @@ func NewWithOptions(opts Options) (*App, error) {
 		a.configureCodex(opts)
 		meta["ui"].(map[string]any)["permissions"] = map[string]any{"clipboardWrite": map[string]any{}}
 	}
-	a.server.AddResource(&mcp.Resource{URI: PaneURI, Name: "SideRead", MIMEType: paneMIME, Meta: meta},
-		func(_ context.Context, _ *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
-			page := embeddedPane
-			if opts.HTMLPath != "" {
-				data, err := os.ReadFile(opts.HTMLPath)
-				if err != nil {
-					return nil, fmt.Errorf("read pane HTML override: %w", err)
+	// Keep the original URL readable for previously opened desktop tabs.
+	uris := []string{PaneURI}
+	if opts.Codex {
+		uris = append(uris, codexPaneURI)
+	}
+	for _, uri := range uris {
+		a.server.AddResource(&mcp.Resource{URI: uri, Name: "SideRead", MIMEType: paneMIME, Meta: meta},
+			func(_ context.Context, _ *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
+				page := embeddedPane
+				if opts.HTMLPath != "" {
+					data, err := os.ReadFile(opts.HTMLPath)
+					if err != nil {
+						return nil, fmt.Errorf("read pane HTML override: %w", err)
+					}
+					page = string(data)
 				}
-				page = string(data)
-			}
-			return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{{URI: PaneURI, MIMEType: paneMIME, Meta: meta, Text: page}}}, nil
-		})
+				return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{{URI: uri, MIMEType: paneMIME, Meta: meta, Text: page}}}, nil
+			})
+	}
 	a.registerTools()
 	a.server.AddReceivingMiddleware(a.normalizeToolArguments)
 	return a, nil

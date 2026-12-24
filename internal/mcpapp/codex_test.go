@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 func TestCodexReferenceRoundTrip(t *testing.T) {
@@ -55,5 +57,46 @@ func TestCodexReferenceRoundTrip(t *testing.T) {
 	}
 	if _, err := app.resolveLink(ctx, linkInput{link.URL}); err == nil {
 		t.Fatal("accepted stale reference")
+	}
+}
+
+func TestCodexPaneRefresh(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	app, err := NewWithOptions(Options{DataDir: dir, ZoteroDir: filepath.Join(dir, "none"), Codex: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+	clientTransport, serverTransport := mcp.NewInMemoryTransports()
+	server, err := app.Connect(ctx, serverTransport)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	client := mcp.NewClient(&mcp.Implementation{Name: "refresh-test", Version: "1"}, nil)
+	session, err := client.Connect(ctx, clientTransport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	tools, err := session.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var uri string
+	for _, tool := range tools.Tools {
+		if tool.Name == "open_sideread" {
+			uri, _ = tool.Meta["ui"].(map[string]any)["resourceUri"].(string)
+		}
+	}
+	if uri == PaneURI || !strings.Contains(uri, token(embeddedPane)) {
+		t.Fatalf("unversioned pane: %s", uri)
+	}
+	for _, u := range []string{uri, PaneURI} {
+		result, err := session.ReadResource(ctx, &mcp.ReadResourceParams{URI: u})
+		if err != nil || len(result.Contents) != 1 || result.Contents[0].URI != u || result.Contents[0].Text != embeddedPane {
+			t.Fatalf("read %s: %v", u, err)
+		}
 	}
 }

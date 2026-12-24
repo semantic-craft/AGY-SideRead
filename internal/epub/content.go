@@ -12,6 +12,8 @@ type TOCNode struct {
 }
 
 type PDFTextLine struct {
+	// Ends gives each Unicode scalar's right edge in ten-thousandths of the line width.
+	Ends []uint16   `json:"ends,omitempty"`
 	Text string     `json:"text"`
 	Rect [4]float64 `json:"rect"`
 }

@@ -2055,6 +2055,20 @@ button:focus-visible, select:focus-visible, textarea:focus-visible, .prose a:foc
   user-select: text;
   cursor: text;
 }
+.pdf-text-block.is-unmapped {
+  user-select: none;
+  pointer-events: none;
+}
+.pdf-selection-hint {
+  font-size: 12px;
+  color: var(--sr-text-muted);
+}
+.pdf-glyph {
+  display: inline-block;
+  vertical-align: top;
+  text-align: center;
+  overflow: clip;
+}
 .pdf-text-line {
   position: absolute;
   white-space: pre;
@@ -2065,17 +2079,17 @@ button:focus-visible, select:focus-visible, textarea:focus-visible, .prose a:foc
   user-select: text;
   cursor: text;
 }
-.pdf-text-block::selection, .pdf-text-line::selection {
+.pdf-glyph::selection, .pdf-text-block::selection, .pdf-text-line::selection {
   background: var(--sr-hl-selection);
   color: transparent;
 }
 .pdf-text-block::highlight(sr-search-hit),
-.pdf-text-line::highlight(sr-search-hit) {
+.pdf-glyph::highlight(sr-search-hit), .pdf-text-line::highlight(sr-search-hit) {
   background-color: rgba(234, 179, 8, 0.40);
   color: transparent;
 }
 .pdf-text-block::highlight(sr-search-active),
-.pdf-text-line::highlight(sr-search-active) {
+.pdf-glyph::highlight(sr-search-active), .pdf-text-line::highlight(sr-search-active) {
   background-color: rgba(180, 83, 9, 0.46);
   color: transparent;
 }
@@ -2629,4 +2643,4 @@ button[data-submit-passages]:hover:not(:disabled) { background: var(--sr-accent-
 [data-more-passages] { flex-shrink: 0; }
 ::highlight(sr-passage) { background-color: rgba(234, 179, 8, 0.44); }
 .pdf-text-block::highlight(sr-passage),
-.pdf-text-line::highlight(sr-passage) { color: transparent; }
+.pdf-glyph::highlight(sr-passage), .pdf-text-line::highlight(sr-passage) { color: transparent; }

@@ -150,6 +150,7 @@ test('one positioned block per anchor, block-relative lines and exact cross-line
   assert.match(lines[1][1], /left:0\.000%;top:75\.000%;width:50\.000%;height:25\.000%/)
   assert.match(lines[0][1], /font-size:[\d.]+cqw.*white-space:pre.*pointer-events:auto/)
   assert.match(figure, /class="pdf-text-block is-anchor-only".*width:70\.000%;height:30\.000%.*pointer-events:none"?>$/)
+  assert.match(legacy, /is-unmapped/)
   assert.match(legacy, />old &amp; text$/)
 
   // Keep every text run, including any accidental whitespace between tags.
@@ -278,4 +279,15 @@ test('lazy page and viewport tiles track theme, cancel pending requests and disc
   assert.equal(view.requests.at(-1).signal.aborted, true)
   assert.equal(next.targets.size, 0)
   assert.equal(view.tiles().length, 0)
+})
+
+test('physical glyph positions keep exact text offsets at any zoom', t => {
+  const rect = [0.1, 0.2, 0.8, 0.3]
+  const text = '挑🙂<&'
+  const { stage } = mount(t, { zoom: '160', blocks: [
+    { blockId: 'b1', rect, text, lines: [{ text, rect, ends: [3000, 5700, 7000, 10000] }] },
+  ] })
+  const markup = stage.textLayer.innerHTML
+  assert.deepEqual([...markup.matchAll(/class="pdf-glyph" style="width:([\d.]+)%"/g)].map(m => Number(m[1])), [30, 27, 13, 30])
+  assert.equal(markup.replace(/<[^>]+>/g, ''), '挑🙂&lt;&amp;')
 })
