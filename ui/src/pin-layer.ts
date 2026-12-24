@@ -1,7 +1,9 @@
 import { call, escapeHTML as html } from './api.ts'
 import { icon, swatches } from './icons.ts'
+import { bindPinGeometry } from './pin-geometry.ts'
+import { pinWrites } from './pin-writes.ts'
 import { TEST_IDS } from './selectors.ts'
-import { cardToUpsertInput, defaultPinGeometry, isColor, safeColor, safeRoleLabel, toAnchorInput } from './state.ts'
+import { defaultPinGeometry, isColor, safeColor, safeRoleLabel, toAnchorInput } from './state.ts'
 import type { Book, CardAnchor, Jump, PinGeometry, ReadingCard, UpsertCardInput } from './state.ts'
 
 const roleNames: Record<ReadingCard['role'], string> = {
@@ -87,7 +89,13 @@ export function mountPinLayer(host: HTMLElement, initialCards: readonly ReadingC
   const cardEls = new Map<string, HTMLElement>()
   const cropCache = new Map<string, string>()
   const cropPending = new Set<string>()
-  const pendingDraftTimers = new Map<string, { timer: number; flushNow: () => Promise<void> }>()
+  const bindings = new Map<string, () => void>()
+  const writes = pinWrites(cardsById, options.saveCard, () => {
+    if (!signal.aborted) {
+      sync()
+      options.onPinStateChange?.()
+    }
+  }, error => { if (!signal.aborted) options.onError(error) })
   let activeCardId: string | undefined
   let interactingCardId: string | undefined
 
@@ -148,34 +156,6 @@ export function mountPinLayer(host: HTMLElement, initialCards: readonly ReadingC
     }
   }
 
-  function clearPendingDraft(id: string) {
-    const entry = pendingDraftTimers.get(id)
-    if (entry) {
-      window.clearTimeout(entry.timer)
-      pendingDraftTimers.delete(id)
-    }
-  }
-
-  function scheduleCardDraftSave(id: string, getFields: () => { title: string; bodyMarkdown: string }) {
-    clearPendingDraft(id)
-    const flushNow = async () => {
-      pendingDraftTimers.delete(id)
-      const current = cardsById.get(id)
-      if (!current || current.sourceOrigin === 'zotero-readonly') return
-      const { title, bodyMarkdown } = getFields()
-      if ((current.title ?? '') === title && (current.bodyMarkdown ?? '') === bodyMarkdown) return
-      try {
-        const saved = await options.saveCard(cardToUpsertInput(current, { title, bodyMarkdown }))
-        cardsById.set(saved.id, saved)
-        if (!signal.aborted) sync()
-      } catch (error) {
-        if (!signal.aborted) options.onError(error)
-      }
-    }
-    const timer = window.setTimeout(() => { void flushNow() }, 450)
-    pendingDraftTimers.set(id, { timer, flushNow })
-  }
-
   function loadCropAsset(docId: string, assetHref: string) {
     const cacheKey = `${docId}::${assetHref}`
     if (cropCache.has(cacheKey) || cropPending.has(cacheKey)) return
@@ -214,19 +194,9 @@ export function mountPinLayer(host: HTMLElement, initialCards: readonly ReadingC
       options.onPinStateChange?.()
       return
     }
-    const updated: ReadingCard = { ...card, pin: nextPin }
-    cardsById.set(card.id, updated)
+    writes.update(card, { pin: nextPin })
     sync()
     options.onPinStateChange?.()
-    void options.saveCard(cardToUpsertInput(updated, { pin: nextPin })).then(saved => {
-      cardsById.set(saved.id, saved)
-      if (!signal.aborted) {
-        sync()
-        options.onPinStateChange?.()
-      }
-    }, error => {
-      if (!signal.aborted) options.onError(error)
-    })
   }
 
   function toggleMinimized(card: ReadingCard, focusTarget = true) {
@@ -242,102 +212,10 @@ export function mountPinLayer(host: HTMLElement, initialCards: readonly ReadingC
       } else {
         setActive(card.id)
         const el = cardEls.get(card.id)
-        const focusEl = el?.querySelector<HTMLElement>('.pin-body-input, .pin-title-input, button')
+        const focusEl = el?.querySelector<HTMLElement>('.pin-body-input') ?? el?.querySelector<HTMLElement>('.pin-card-head')
         focusEl?.focus({ preventScroll: true })
       }
     })
-  }
-
-  function bindDragAndResize(el: HTMLElement, cardId: string) {
-    const head = el.querySelector<HTMLElement>('.pin-card-head')!
-    const resizeHandle = el.querySelector<HTMLElement>('.pin-resize-handle')!
-
-    head.onpointerdown = event => {
-      if (event.button !== 0) return
-      const target = event.target instanceof Element ? event.target : null
-      if (target?.closest('button, input, textarea')) return
-      const card = cardsById.get(cardId)
-      if (!card) return
-      setActive(cardId)
-      event.preventDefault()
-      head.setPointerCapture(event.pointerId)
-      interactingCardId = cardId
-      const bounds = layer.getBoundingClientRect()
-      const rect = el.getBoundingClientRect()
-      const startX = event.clientX
-      const startY = event.clientY
-      const origLeft = rect.left - bounds.left
-      const origTop = rect.top - bounds.top
-      let nextXRatio = effectivePin(card).xRatio
-      let nextYRatio = effectivePin(card).yRatio
-
-      const onMove = (moveEvent: PointerEvent) => {
-        const layerW = Math.max(1, bounds.width)
-        const layerH = Math.max(1, bounds.height)
-        const maxLeft = Math.max(6, layerW - rect.width - 6)
-        const maxTop = Math.max(6, layerH - rect.height - 6)
-        const left = clamp(origLeft + (moveEvent.clientX - startX), 6, maxLeft)
-        const top = clamp(origTop + (moveEvent.clientY - startY), 6, maxTop)
-        el.style.left = `${Math.round(left)}px`
-        el.style.top = `${Math.round(top)}px`
-        nextXRatio = clamp(Number((left / layerW).toFixed(4)), 0.02, 0.92)
-        nextYRatio = clamp(Number((top / layerH).toFixed(4)), 0.02, 0.92)
-      }
-      const onEnd = () => {
-        head.removeEventListener('pointermove', onMove)
-        head.removeEventListener('pointerup', onEnd)
-        head.removeEventListener('pointercancel', onEnd)
-        interactingCardId = undefined
-        const latest = cardsById.get(cardId)
-        if (!latest) return
-        const pin = effectivePin(latest)
-        if (pin.xRatio === nextXRatio && pin.yRatio === nextYRatio) return
-        persistPinGeometry(latest, { ...pin, xRatio: nextXRatio, yRatio: nextYRatio })
-      }
-      head.addEventListener('pointermove', onMove)
-      head.addEventListener('pointerup', onEnd)
-      head.addEventListener('pointercancel', onEnd)
-    }
-
-    resizeHandle.onpointerdown = event => {
-      if (event.button !== 0) return
-      const card = cardsById.get(cardId)
-      if (!card) return
-      setActive(cardId)
-      event.preventDefault()
-      event.stopPropagation()
-      resizeHandle.setPointerCapture(event.pointerId)
-      interactingCardId = cardId
-      const bounds = layer.getBoundingClientRect()
-      const rect = el.getBoundingClientRect()
-      const startX = event.clientX
-      const startY = event.clientY
-      let nextWidth = Math.round(rect.width)
-      let nextHeight = Math.round(rect.height)
-
-      const onMove = (moveEvent: PointerEvent) => {
-        const maxW = Math.max(220, bounds.width - (rect.left - bounds.left) - 6)
-        const maxH = Math.max(150, bounds.height - (rect.top - bounds.top) - 6)
-        nextWidth = Math.round(clamp(rect.width + (moveEvent.clientX - startX), 220, Math.min(540, maxW)))
-        nextHeight = Math.round(clamp(rect.height + (moveEvent.clientY - startY), 150, Math.min(500, maxH)))
-        el.style.width = `${nextWidth}px`
-        el.style.height = `${nextHeight}px`
-      }
-      const onEnd = () => {
-        resizeHandle.removeEventListener('pointermove', onMove)
-        resizeHandle.removeEventListener('pointerup', onEnd)
-        resizeHandle.removeEventListener('pointercancel', onEnd)
-        interactingCardId = undefined
-        const latest = cardsById.get(cardId)
-        if (!latest) return
-        const pin = effectivePin(latest)
-        if (pin.width === nextWidth && pin.height === nextHeight) return
-        persistPinGeometry(latest, { ...pin, width: nextWidth, height: nextHeight })
-      }
-      resizeHandle.addEventListener('pointermove', onMove)
-      resizeHandle.addEventListener('pointerup', onEnd)
-      resizeHandle.addEventListener('pointercancel', onEnd)
-    }
   }
 
   function updateCardDynamicContent(el: HTMLElement, card: ReadingCard) {
@@ -425,10 +303,10 @@ export function mountPinLayer(host: HTMLElement, initialCards: readonly ReadingC
     } else {
       const titleInput = el.querySelector<HTMLInputElement>('.pin-title-input')
       const bodyInput = el.querySelector<HTMLTextAreaElement>('.pin-body-input')
-      if (titleInput && document.activeElement !== titleInput && !pendingDraftTimers.has(card.id)) {
+      if (titleInput && document.activeElement !== titleInput) {
         titleInput.value = card.title ?? ''
       }
-      if (bodyInput && document.activeElement !== bodyInput && !pendingDraftTimers.has(card.id)) {
+      if (bodyInput && document.activeElement !== bodyInput) {
         bodyInput.value = card.bodyMarkdown ?? ''
       }
       const swatchContainer = el.querySelector<HTMLElement>('[data-pin-swatches]')
@@ -444,7 +322,7 @@ export function mountPinLayer(host: HTMLElement, initialCards: readonly ReadingC
     el.dataset.cardId = card.id
     el.setAttribute('aria-label', safeRoleLabel(card.role, roleNames))
 
-    el.innerHTML = `<header class="pin-card-head">
+    el.innerHTML = `<header class="pin-card-head" tabindex="0" role="group" aria-label="方向键移动卡片，按住 Shift 大步移动">
         <div class="pin-head-left" data-pin-badges></div>
         <div class="pin-head-actions">
           ${!readOnly ? `<button type="button" class="icon-btn pin-ctl" data-global-pin title="跨书钉住：切换文献时继续保留在顶层">${icon('globe', 12)}跨书钉住</button>` : ''}
@@ -474,7 +352,7 @@ export function mountPinLayer(host: HTMLElement, initialCards: readonly ReadingC
           ${options.canMessage ? `<button type="button" class="tb-btn" data-ask-card title="就此卡片向 AI 提问">${icon('chat', 11)}提问</button>` : ''}
         </div>
       </footer>
-      <div class="pin-resize-handle" aria-hidden="true"></div>`
+      <div class="pin-resize-handle" tabindex="0" role="group" aria-label="方向键调整卡片尺寸，按住 Shift 大步调整"></div>`
 
     el.addEventListener('focusin', () => {
       if (card.sourceOrigin === 'local') setActive(card.id)
@@ -491,7 +369,7 @@ export function mountPinLayer(host: HTMLElement, initialCards: readonly ReadingC
       const onInput = () => {
         const latest = cardsById.get(card.id)
         if (!latest) return
-        scheduleCardDraftSave(card.id, () => ({ title: titleInput.value, bodyMarkdown: bodyInput.value }))
+        writes.update(latest, { title: titleInput.value, bodyMarkdown: bodyInput.value }, true)
       }
       titleInput.addEventListener('input', onInput)
       bodyInput.addEventListener('input', onInput)
@@ -524,23 +402,12 @@ export function mountPinLayer(host: HTMLElement, initialCards: readonly ReadingC
       if (isColor(button.dataset.color) && current.sourceOrigin === 'local') {
         const nextColor = button.dataset.color
         if (nextColor === current.color) return
-        const titleInput = el.querySelector<HTMLInputElement>('.pin-title-input')
-        const bodyInput = el.querySelector<HTMLTextAreaElement>('.pin-body-input')
-        clearPendingDraft(current.id)
-        void options.saveCard(cardToUpsertInput(current, {
-          color: nextColor,
-          title: titleInput?.value ?? current.title,
-          bodyMarkdown: bodyInput?.value ?? current.bodyMarkdown,
-        })).then(saved => {
-          cardsById.set(saved.id, saved)
-          if (!signal.aborted) sync()
-        }, options.onError)
+        writes.update(current, { color: nextColor })
         return
       }
       if (button.hasAttribute('data-delete-card') && current.sourceOrigin === 'local') {
         button.disabled = true
-        clearPendingDraft(current.id)
-        void options.deleteCard(current.id).catch(error => {
+        void writes.flushOne(current.id).then(() => options.deleteCard(current.id)).catch(error => {
           button.disabled = false
           if (!signal.aborted) options.onError(error)
         })
@@ -581,11 +448,7 @@ export function mountPinLayer(host: HTMLElement, initialCards: readonly ReadingC
       }
       if (button.dataset.removeAnchor !== undefined && current.sourceOrigin === 'local' && current.anchors.length > 1) {
         const removeIdx = Number(button.dataset.removeAnchor)
-        const remaining = current.anchors.filter((_, idx) => idx !== removeIdx).map(anchor => toAnchorInput(anchor))
-        void options.saveCard(cardToUpsertInput(current, { anchors: remaining })).then(saved => {
-          cardsById.set(saved.id, saved)
-          if (!signal.aborted) sync()
-        }, options.onError)
+        writes.update(current, { anchors: current.anchors.filter((_, idx) => idx !== removeIdx) })
         return
       }
       if (button.hasAttribute('data-parallel-view')) {
@@ -595,8 +458,7 @@ export function mountPinLayer(host: HTMLElement, initialCards: readonly ReadingC
       }
       if (button.hasAttribute('data-attach-card')) {
         button.disabled = true
-        const pending = pendingDraftTimers.get(current.id)
-        void Promise.resolve(pending?.flushNow())
+        void writes.flushOne(current.id)
           .then(() => options.attachCard(cardsById.get(current.id) ?? current))
           .catch(options.onError)
           .finally(() => { button.disabled = false })
@@ -604,15 +466,17 @@ export function mountPinLayer(host: HTMLElement, initialCards: readonly ReadingC
       }
       if (button.hasAttribute('data-ask-card')) {
         button.disabled = true
-        const pending = pendingDraftTimers.get(current.id)
-        void Promise.resolve(pending?.flushNow())
+        void writes.flushOne(current.id)
           .then(() => options.askCard(cardsById.get(current.id) ?? current))
           .catch(options.onError)
           .finally(() => { button.disabled = false })
       }
     }
 
-    bindDragAndResize(el, card.id)
+    bindings.set(card.id, bindPinGeometry(el, layer, patch => {
+      const latest = cardsById.get(card.id)
+      if (latest) persistPinGeometry(latest, { ...effectivePin(latest), ...patch })
+    }, active => { interactingCardId = active ? card.id : undefined }))
     updateCardDynamicContent(el, card)
     return el
   }
@@ -631,6 +495,7 @@ export function mountPinLayer(host: HTMLElement, initialCards: readonly ReadingC
       activeCardId = expanded.find(card => card.sourceOrigin === 'local')?.id
     }
 
+    const focusedPill = document.activeElement instanceof HTMLElement ? document.activeElement.dataset.dockCard : undefined
     dockEl.hidden = docked.length === 0
     dockEl.innerHTML = docked.map(card => {
       const color = safeColor(card.color)
@@ -646,9 +511,12 @@ export function mountPinLayer(host: HTMLElement, initialCards: readonly ReadingC
       </button>`
     }).join('')
 
+    if (focusedPill) dockEl.querySelector<HTMLButtonElement>(`[data-dock-card="${CSS.escape(focusedPill)}"]`)?.focus({ preventScroll: true })
     const expandedIds = new Set(expanded.map(card => card.id))
     for (const [id, el] of cardEls) {
       if (!expandedIds.has(id)) {
+        bindings.get(id)?.()
+        bindings.delete(id)
         el.remove()
         cardEls.delete(id)
       }
@@ -674,7 +542,7 @@ export function mountPinLayer(host: HTMLElement, initialCards: readonly ReadingC
   }
 
   layer.addEventListener('keydown', event => {
-    if (event.altKey && event.code === 'Space') {
+    if (event.altKey && event.code === 'Space' && !event.isComposing) {
       const target = event.target instanceof Element ? event.target : null
       const cardSec = target?.closest<HTMLElement>('.pin-card')
       const dockPill = target?.closest<HTMLElement>('[data-dock-card]')
@@ -682,7 +550,7 @@ export function mountPinLayer(host: HTMLElement, initialCards: readonly ReadingC
       const card = id ? cardsById.get(id) : undefined
       if (card) {
         event.preventDefault()
-        toggleMinimized(card, true)
+        if (!event.repeat) toggleMinimized(card, true)
       }
     }
   }, { signal })
@@ -708,19 +576,13 @@ export function mountPinLayer(host: HTMLElement, initialCards: readonly ReadingC
       options.onPinStateChange?.()
       return
     }
-    const pending = pendingDraftTimers.get(card.id)
-    void Promise.resolve(pending?.flushNow()).then(() => {
-      const refreshed = cardsById.get(card.id) ?? card
-      persistPinGeometry(refreshed, { ...effectivePin(refreshed), pinned: false, minimized: false, globalPin: false })
-      if (activeCardId === card.id) {
-        activeCardId = pinnedCards().find(item => item.id !== card.id && item.sourceOrigin === 'local')?.id
-        sync()
-      }
-    })
+    persistPinGeometry(card, { ...effectivePin(card), pinned: false, minimized: false, globalPin: false })
   }
 
   signal.addEventListener('abort', () => {
-    for (const id of Array.from(pendingDraftTimers.keys())) clearPendingDraft(id)
+    writes.dispose()
+    for (const dispose of bindings.values()) dispose()
+    bindings.clear()
     layer.remove()
   }, { once: true })
 
@@ -737,8 +599,8 @@ export function mountPinLayer(host: HTMLElement, initialCards: readonly ReadingC
       return nextCascadedPin(base)
     },
     upsertExternal(card: ReadingCard, opts?: { focusEditor?: boolean; pulse?: boolean }) {
-      cardsById.set(card.id, card)
-      if (effectivePin(card).pinned && card.sourceOrigin === 'local') {
+      const updated = writes.receive(card)
+      if (effectivePin(updated).pinned && card.sourceOrigin === 'local') {
         activeCardId = card.id
       }
       sync()
@@ -756,14 +618,14 @@ export function mountPinLayer(host: HTMLElement, initialCards: readonly ReadingC
       }
     },
     removeExternal(id: string) {
-      clearPendingDraft(id)
+      writes.discard(id)
       cardsById.delete(id)
       sessionGeometry.delete(id)
       if (activeCardId === id) activeCardId = undefined
       sync()
     },
-    promoteOrFocus(card: ReadingCard) {
-      cardsById.set(card.id, card)
+    promoteOrFocus(incoming: ReadingCard) {
+      const card = writes.receive(incoming)
       const currentPin = effectivePin(card)
       if (card.sourceOrigin === 'zotero-readonly') {
         sessionGeometry.set(card.id, currentPin.pinned && !currentPin.minimized ? currentPin : nextCascadedPin())
@@ -787,36 +649,24 @@ export function mountPinLayer(host: HTMLElement, initialCards: readonly ReadingC
       }
       const nextPin: PinGeometry = currentPin.pinned
         ? { ...currentPin, minimized: false }
-        : nextCascadedPin(card.pin.width > 0 ? card.pin : undefined)
+        : nextCascadedPin(card.pin.width > 0 ? { ...card.pin, pinned: true, minimized: false } : undefined)
       setActive(card.id)
-      void options.saveCard(cardToUpsertInput(card, { pin: nextPin })).then(saved => {
-        cardsById.set(saved.id, saved)
-        setActive(saved.id)
-        if (!signal.aborted) {
-          sync()
-          cardEls.get(saved.id)?.querySelector<HTMLElement>('.pin-body-input')?.focus({ preventScroll: true })
-        }
-      }, options.onError)
+      persistPinGeometry(card, nextPin)
+      cardEls.get(card.id)?.querySelector<HTMLElement>('.pin-body-input')?.focus({ preventScroll: true })
     },
-    async flush() {
-      const tasks = Array.from(pendingDraftTimers.values()).map(item => {
-        window.clearTimeout(item.timer)
-        return item.flushNow()
-      })
-      pendingDraftTimers.clear()
-      await Promise.all(tasks)
-    },
+    flushStrict: () => writes.flush(),
+    flush: () => writes.flush(false),
     replaceCards(cards: readonly ReadingCard[]) {
       cardsById.clear()
-      for (const card of cards) cardsById.set(card.id, card)
+      for (const card of cards) writes.receive(card)
       sync()
     },
     isCardPinned(id: string): boolean {
       const card = cardsById.get(id)
       return card ? effectivePin(card).pinned : false
     },
-    toggleCardPin(card: ReadingCard) {
-      cardsById.set(card.id, card)
+    toggleCardPin(incoming: ReadingCard) {
+      const card = writes.receive(incoming)
       if (!effectivePin(card).pinned) {
         this.promoteOrFocus(card)
         return
