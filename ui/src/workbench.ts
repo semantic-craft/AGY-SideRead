@@ -1,6 +1,6 @@
 import { call, escapeHTML as html } from './api.ts'
-import { anchorJump, swatches } from './highlights.ts'
-import { icon } from './icons.ts'
+import { anchorJump } from './highlights.ts'
+import { icon, swatches } from './icons.ts'
 import { anchorChipLabel, findParallelAnchorGroup } from './pin-layer.ts'
 import { TEST_IDS } from './selectors.ts'
 import { bookTitle, cardToUpsertInput, colors, flattenTOC, isColor, safeColor, safeRoleLabel, toAnchorInput } from './state.ts'

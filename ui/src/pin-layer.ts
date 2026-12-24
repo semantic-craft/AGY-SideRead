@@ -1,6 +1,5 @@
 import { call, escapeHTML as html } from './api.ts'
-import { swatches } from './highlights.ts'
-import { icon } from './icons.ts'
+import { icon, swatches } from './icons.ts'
 import { TEST_IDS } from './selectors.ts'
 import { cardToUpsertInput, defaultPinGeometry, isColor, safeColor, safeRoleLabel, toAnchorInput } from './state.ts'
 import type { Book, CardAnchor, Jump, PinGeometry, ReadingCard, UpsertCardInput } from './state.ts'

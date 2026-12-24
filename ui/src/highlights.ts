@@ -1,8 +1,11 @@
 import { bookTitle, colors, escapeHTML as html, flattenTOC, isColor, safeColor, safeRoleLabel } from './state.ts'
 import type {
-  Book, CardAnchor, Color, FlowCardAnchorInput, Jump, ReadingCard, SavedHighlight, TextQuote, TOCNode,
+  Book, CardAnchor, FlowCardAnchorInput, Jump, ReadingCard, SavedHighlight, TextQuote, TOCNode,
 } from './state.ts'
-import { icon } from './icons.ts'
+import { icon, swatches } from './icons.ts'
+import { mountInlineNotes } from './inline-notes.ts'
+import type { InlineNoteActions, SelectedAnchorDraft } from './inline-notes.ts'
+import { matchingNoteCard } from './note-drafts.ts'
 
 export type BlockSlice = { blockId: string; text: string }
 export type BlockCharSpan = { blockId: string; start: number; end: number }
@@ -309,41 +312,16 @@ export function blockAt(prose: HTMLElement, id: string) {
   return prose.querySelector<HTMLElement>(`[data-block-id="${CSS.escape(id)}"]`)
 }
 
-const colorLabels: Record<Color, string> = { amber: '琥珀', sage: '浅绿', sky: '天蓝', rose: '玫瑰' }
-export const swatches = (current?: Color) => colors.map(color =>
-  `<button type="button" class="swatch-dot${color === current ? ' is-selected' : ''}" data-color="${color}" aria-label="${colorLabels[color]}" aria-pressed="${color === current}" style="background:var(--sr-dot-${color})"></button>`,
-).join('')
-
-export type SelectedAnchorDraft = {
-  anchor: FlowCardAnchorInput
-  spannedBlockIds: string[]
-  matchedCard?: ReadingCard
-}
-
-export type NoteDraft = { anchor: FlowCardAnchorInput; text: string; color: Color; cardId?: string }
-
-export type HighlightSurfaceActions = {
-  drafts?: Map<string, NoteDraft>
-  docId: string
-  chapterHref: string
+export type HighlightSurfaceActions = InlineNoteActions & {
   pageIndex: number
   pageLabel?: string
   surfaceMode?: 'flow' | 'pdf-page'
-  canAttach: boolean
-  canMessage: boolean
   getActiveLinkTarget: () => ReadingCard | undefined
   getPendingFoldStart: () => string | undefined
-  saveHighlightCard: (draft: SelectedAnchorDraft, color: Color, note?: string) => Promise<ReadingCard>
-  updateCardColorOrNote: (card: ReadingCard, color: Color, note: string) => Promise<ReadingCard>
   pinExcerpt: (draft: SelectedAnchorDraft) => Promise<ReadingCard>
   linkToActiveCard: (anchor: FlowCardAnchorInput) => Promise<ReadingCard>
   foldSelection: (spannedBlockIds: string[]) => void
-  removeCard: (id: string) => Promise<void>
   focusOrPromoteCard: (card: ReadingCard) => void
-  attachSelection: (anchor: FlowCardAnchorInput, note?: string) => Promise<void>
-  askSelection: (anchor: FlowCardAnchorInput, note?: string) => Promise<void>
-  copySelection: (anchor: FlowCardAnchorInput, note?: string) => Promise<void>
-  onError: (error: unknown) => void
 }
 
 function shouldShowBeacon(card: ReadingCard): boolean {
@@ -366,19 +344,12 @@ export function mountHighlights(
   let currentCards = initialCards
   let paintedRanges: { card: ReadingCard; anchor: CardAnchor; range: Range }[] = []
   let toolbar: HTMLElement | undefined
-  let noteEl: HTMLElement | undefined
-  let noteCardId: string | undefined
+  const notes = actions.surfaceMode === 'pdf-page' ? undefined : mountInlineNotes(prose, viewport, actions, signal)
   let selectionTimer: number
 
   function clearToolbar() {
     toolbar?.remove()
     toolbar = undefined
-  }
-
-  function clearNote() {
-    noteEl?.remove()
-    noteEl = undefined
-    noteCardId = undefined
   }
 
   function matchesSurface(card: ReadingCard, anchor: CardAnchor): boolean {
@@ -416,7 +387,6 @@ export function mountHighlights(
   function draw(cards: ReadingCard[]) {
     locations.clear()
     currentCards = cards
-    if (noteCardId && !currentCards.some(card => card.id === noteCardId)) clearNote()
     paintedRanges = []
 
     const blockEls = Array.from(prose.querySelectorAll<HTMLElement>('[data-block-id]'))
@@ -477,6 +447,7 @@ export function mountHighlights(
 
     if (actions.surfaceMode !== 'pdf-page') {
       renderBeacons(beaconMap)
+      notes?.sync(slices, elById, cards)
     }
 
     if (typeof CSS !== 'undefined' && 'highlights' in CSS && typeof Highlight !== 'undefined') {
@@ -487,142 +458,6 @@ export function mountHighlights(
         }
         CSS.highlights.set(`sr-hl-${color}`, set)
       }
-    }
-  }
-
-  function showInlineNote(target: { card?: ReadingCard; draft?: SelectedAnchorDraft }, resumed?: NoteDraft) {
-    clearToolbar()
-    getSelection()?.removeAllRanges()
-    const existingCard = target.card
-    const saved = existingCard?.anchors.find(a => matchesSurface(existingCard, a))
-    const primaryAnchor = saved ? locations.get(saved) ?? saved : target.draft?.anchor
-    const blockId = primaryAnchor?.startBlockId
-    if (!blockId) return
-    const block = blockAt(prose, blockId)
-    if (!block) return
-    clearNote()
-
-    let color: Color = resumed?.color ?? safeColor(existingCard?.color)
-    const cardEl = document.createElement('div')
-    cardEl.className = 'note-card'
-    const endId = primaryAnchor?.endBlockId
-    const spanLabel = endId && endId !== blockId ? `${blockId}-${endId}` : blockId
-    cardEl.innerHTML = `<div class="note-card-head"><span>边注 · ${icon('note', 12)} <span data-note-block></span></span>
-      <div class="swatches">${swatches(color)}
-        <button type="button" class="tb-btn" data-promote-pin title="钉到顶层悬浮卡片">${icon('pin', 12)}钉住</button>
-        <button type="button" class="tb-btn" data-close aria-label="关闭笔记">${icon('close', 13)}</button>
-      </div></div>
-      <textarea rows="2" class="note-body" aria-label="笔记内容" placeholder="写下笔记…"></textarea>
-      <div class="note-actions"><div class="note-action-group">
-        ${existingCard ? `<button type="button" class="tb-btn" data-remove>${icon('trash', 12)}删除</button>` : ''}
-        ${actions.canMessage ? `<button type="button" class="tb-btn" data-ask>${icon('chat', 12)}直接提问</button>` : ''}
-      </div><div class="note-action-group">
-        ${actions.canAttach ? `<button type="button" class="tb-btn is-active" data-attach>${icon('clip', 12)}附到对话</button>` : ''}
-        ${actions.drafts ? '<button type="button" class="tb-btn" data-copy-note title="复制原文、出处和感想">复制</button>' : ''}
-        <button type="button" class="tb-btn is-primary" data-save>保存笔记</button>
-      </div></div>`
-    const text = cardEl.querySelector('textarea')!
-    text.value = resumed?.text ?? existingCard?.bodyMarkdown ?? ''
-    cardEl.querySelector('[data-note-block]')!.textContent = spanLabel
-    const container = block.closest('.sr-table-wrap, pre') ?? block
-    if (container.tagName === 'LI') container.append(cardEl)
-    else container.after(cardEl)
-    noteEl = cardEl
-    noteCardId = existingCard?.id
-
-    const buttons = [...cardEl.querySelectorAll('button')]
-    let savedCard = existingCard
-
-    async function run(task: () => Promise<unknown>, close = false) {
-      for (const button of buttons) button.disabled = true
-      try {
-        await task()
-        if (close && noteEl === cardEl) {
-          actions.drafts?.delete(actions.chapterHref)
-          clearNote()
-        }
-      } catch (error) {
-        if (!signal.aborted) actions.onError(error)
-      } finally {
-        for (const button of buttons) button.disabled = false
-      }
-    }
-
-    const persistCurrent = async () => {
-      if (savedCard) {
-        savedCard = await actions.updateCardColorOrNote(savedCard, color, text.value)
-        noteCardId = savedCard.id
-        return savedCard
-      }
-      if (!target.draft) throw new Error('缺少选区锚点')
-      savedCard = await actions.saveHighlightCard(target.draft, color, text.value)
-      noteCardId = savedCard.id
-      return savedCard
-    }
-
-    const asFlowAnchor = (): FlowCardAnchorInput => {
-      if (target.draft) return target.draft.anchor
-      return {
-        docId: actions.docId,
-        chapterHref: actions.chapterHref,
-        kind: 'flow',
-        startBlockId: blockId,
-        endBlockId: endId ?? blockId,
-        quote: primaryAnchor?.quote ?? { exact: '' },
-        pageIndex: actions.pageIndex,
-        pageLabel: actions.pageLabel,
-      }
-    }
-
-    if (actions.drafts) text.oninput = () => {
-      actions.drafts!.set(actions.chapterHref, {
-        anchor: asFlowAnchor(), text: text.value, color, cardId: savedCard?.id,
-      })
-    }
-    cardEl.onclick = event => {
-      const button = event.target instanceof Element ? event.target.closest('button') : null
-      if (!button) return
-      if (button.hasAttribute('data-close')) {
-        actions.drafts?.delete(actions.chapterHref)
-        clearNote()
-      }
-      if (button.hasAttribute('data-copy-note')) {
-        void run(async () => {
-          await actions.copySelection(asFlowAnchor(), text.value)
-          button.textContent = '已复制'
-          window.setTimeout(() => { button.textContent = '复制' }, 900)
-        })
-      }
-      if (button.hasAttribute('data-save')) void run(persistCurrent, true)
-      if (button.hasAttribute('data-promote-pin')) {
-        void run(async () => {
-          const card = await persistCurrent()
-          actions.focusOrPromoteCard(card)
-        }, true)
-      }
-      if (button.hasAttribute('data-remove') && savedCard) {
-        const id = savedCard.id
-        void run(() => actions.removeCard(id), true)
-      }
-      if (button.hasAttribute('data-attach')) {
-        void run(() => actions.attachSelection(asFlowAnchor(), text.value))
-      }
-      if (button.hasAttribute('data-ask')) {
-        void run(() => actions.askSelection(asFlowAnchor(), text.value))
-      }
-      if (isColor(button.dataset.color)) {
-        const nextColor = button.dataset.color
-        color = nextColor
-        for (const swatch of cardEl.querySelectorAll('button[data-color]')) {
-          swatch.classList.toggle('is-selected', swatch === button)
-          swatch.setAttribute('aria-pressed', String(swatch === button))
-        }
-        if (savedCard) void run(() => persistCurrent())
-      }
-    }
-    text.focus({ preventScroll: true })
-    if (cardEl.getBoundingClientRect().bottom > viewport.getBoundingClientRect().bottom) {
-      cardEl.scrollIntoView({ block: 'nearest' })
     }
   }
 
@@ -676,7 +511,8 @@ export function mountHighlights(
       pageLabel: actions.pageLabel,
     }
 
-    const matchedCard = currentCards.find(card =>
+    const isPdfPage = actions.surfaceMode === 'pdf-page'
+    const matchedCard = isPdfPage ? currentCards.find(card =>
       card.sourceOrigin === 'local' &&
       card.anchors.length === 1 &&
       card.anchors[0].kind === 'flow' &&
@@ -684,9 +520,9 @@ export function mountHighlights(
       card.anchors[0].startBlockId === startBlockId &&
       (card.anchors[0].endBlockId ?? card.anchors[0].startBlockId) === endBlockId &&
       card.anchors[0].quote.exact === quote.exact,
-    )
+    ) : matchingNoteCard({ anchor, startOffset: firstHit.start }, currentCards, spannedSlices)
 
-    const draft: SelectedAnchorDraft = { anchor, spannedBlockIds, matchedCard }
+    const draft: SelectedAnchorDraft = { anchor, spannedBlockIds, matchedCard, startOffset: firstHit.start }
     const activeTarget = actions.getActiveLinkTarget()
     const pendingFold = actions.getPendingFoldStart()
     const foldLabel = spannedBlockIds.length >= 3
@@ -698,7 +534,6 @@ export function mountHighlights(
       ? `将选区追加关联到卡片：${activeTarget.title?.trim() || safeRoleLabel(activeTarget.role, roleLabels)}`
       : '先在顶层钉住或选中一张可编辑卡片以追加关联'
 
-    const isPdfPage = actions.surfaceMode === 'pdf-page'
     const menu = document.createElement('div')
     menu.className = 'sel-toolbar'
     menu.setAttribute('role', 'toolbar')
@@ -716,7 +551,8 @@ export function mountHighlights(
       const button = event.target instanceof Element ? event.target.closest('button') : null
       if (!button || button.disabled) return
       if (button.hasAttribute('data-note') && !isPdfPage) {
-        showInlineNote({ card: matchedCard, draft })
+        clearToolbar()
+        notes?.open(draft)
         return
       }
       if (button.hasAttribute('data-fold-sel')) {
@@ -726,10 +562,12 @@ export function mountHighlights(
         return
       }
       const color = button.dataset.color
+      const mark = (persist: (current: SelectedAnchorDraft) => Promise<ReadingCard>) =>
+        notes ? notes.mark(draft, persist) : persist(draft)
       const task = isColor(color)
-        ? () => actions.saveHighlightCard(draft, color)
+        ? () => mark(current => actions.saveHighlightCard(current, color))
         : button.hasAttribute('data-pin-excerpt') || (button.hasAttribute('data-note') && isPdfPage)
-          ? () => actions.pinExcerpt(draft)
+          ? () => mark(current => actions.pinExcerpt(current))
           : button.hasAttribute('data-link-card')
             ? () => actions.linkToActiveCard(anchor)
             : button.hasAttribute('data-attach')
@@ -791,30 +629,19 @@ export function mountHighlights(
     ) {
       actions.focusOrPromoteCard(hit.card)
     } else {
-      showInlineNote({ card: hit.card })
+      const anchor = locations.get(hit.anchor) ?? hit.anchor
+      if (anchor.kind === 'flow') notes?.open({ anchor, matchedCard: hit.card, spannedBlockIds: [anchor.startBlockId] })
+      else actions.focusOrPromoteCard(hit.card)
     }
   }, { signal })
   viewport.addEventListener('scroll', clearToolbar, { passive: true, signal })
   signal.addEventListener('abort', () => {
     clearTimeout(selectionTimer)
     clearToolbar()
-    clearNote()
     if (typeof CSS !== 'undefined' && 'highlights' in CSS) {
       for (const color of colors) CSS.highlights.delete(`sr-hl-${color}`)
     }
   }, { once: true })
   draw(initialCards)
-  const resumed = actions.drafts?.get(actions.chapterHref)
-  if (resumed && actions.surfaceMode !== 'pdf-page') {
-    const { anchor, cardId } = resumed
-    const card = currentCards.find(item => item.id === cardId)
-    const blocks = Array.from(prose.querySelectorAll<HTMLElement>('[data-block-id]'), el => ({
-      blockId: el.dataset.blockId!, text: blockText(el).text,
-    }))
-    const spans = resolveFlowQuoteSpan(blocks, anchor.startBlockId, anchor.endBlockId, anchor.quote)
-    if ((!cardId || card) && spans?.[0].blockId === anchor.startBlockId) {
-      showInlineNote({ card, draft: { anchor, spannedBlockIds: spans.map(span => span.blockId), matchedCard: card } }, resumed)
-    }
-  }
   return { draw, locations, dismissSelection: clearToolbar }
 }

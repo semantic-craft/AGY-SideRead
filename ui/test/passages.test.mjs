@@ -31,17 +31,19 @@ test('temporary passage disclosure preserves manual folds and highlight-only sta
   assert.deepEqual(visible(), [])
 })
 
-test('question, candidates, scroll position and drafts remain scoped to one book in the current pane', () => {
+test('question, candidates and scroll position are scoped to the 12 most recent books', () => {
   const one = passageSession('doc:one')
   one.query = '选择是否属于创造？'
   one.result = { matches: [], total: 22, nextOffset: 20 }
   one.scrollTop = 300
-  one.drafts.set('page:3', { text: '我的意见' })
   const two = passageSession('doc:two')
   assert.equal(two.query, '')
   assert.equal(two.result, undefined)
-  assert.equal(two.drafts.size, 0)
   assert.equal(passageSession('doc:one'), one)
+  for (let i = 3; i <= 12; i++) passageSession('doc:' + i)
+  passageSession('doc:13')
+  assert.equal(passageSession('doc:one'), one)
+  assert.notEqual(passageSession('doc:two'), two)
 })
 
 test('copy preserves verbatim excerpts, paired attribution and author list, separating the note', async () => {
