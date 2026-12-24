@@ -77,8 +77,9 @@ func matchFlowRows(b epub.PDFTextBlock, rows [][]glyph, meta PageMeta) []epub.PD
 			}
 		}
 		line := epub.PDFTextLine{Text: string(text[start:n]), Rect: r}
+		// Normalize in PDF points before the page rectangle is rounded.
 		for _, x := range ends {
-			edge := uint16(math.Round(10000 * clamp01((x/meta.WidthPt-r[0])/(r[2]-r[0]))))
+			edge := uint16(math.Round(10000 * clamp01((x-box.left)/(box.right-box.left))))
 			if j := len(line.Ends); j > 0 {
 				edge = max(edge, line.Ends[j-1])
 			}

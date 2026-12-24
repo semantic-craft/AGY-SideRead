@@ -674,3 +674,16 @@ func TestTrackedHeadingRealSpace(t *testing.T) {
 		t.Fatalf("space lost: %v", runs)
 	}
 }
+
+func TestFlowGlyphEndsBeforePageRounding(t *testing.T) {
+	// The physical right edge rounds up in page coordinates. The text layer
+	// still has to fill 100% of the rounded rectangle, including on short lines.
+	row := []glyph{
+		{pdfRun: pdfRun{text: "挑", left: 10, right: 15, top: 90, bottom: 80}},
+		{pdfRun: pdfRun{text: "选", left: 15, right: 20.006, top: 90, bottom: 80}},
+	}
+	lines := matchFlowRows(epub.PDFTextBlock{Text: "挑选", Rect: [4]float64{0, 0, 1, 1}}, [][]glyph{row}, PageMeta{WidthPt: 100, HeightPt: 100})
+	if len(lines) != 1 || len(lines[0].Ends) != 2 || lines[0].Ends[1] != 10000 {
+		t.Fatalf("incomplete line after rounding: %+v", lines)
+	}
+}
