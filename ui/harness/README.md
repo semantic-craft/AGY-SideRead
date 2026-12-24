@@ -40,3 +40,15 @@ node ui/harness/host-server.mjs --agy-plugin dist/release/plugins/agy
 ## 键盘与工作区回归
 
 先构建阅读器和内嵌页面。在安装了 Python Playwright 和 Chromium 的环境中，从仓库根目录执行 `python3 ui/harness/check_workspace.py`。使用其他 Chromium 可设置 `CHROMIUM_PATH`。该测试使用合成 Markdown、临时数据目录和真实 Go 进程，退出时关闭浏览器和开发宿主。它不读取个人书库，也不代替桌面端验证。
+
+测试脚本均从仓库根目录运行。除延迟回包测试外，先用 `./scripts/check` 构建 Go 阅读器和页面。
+
+| 命令 | 验证范围 |
+| --- | --- |
+| `python3 -B ui/harness/check_workspace.py` | 抽屉、搜索、字体、分隔条、选区和浮卡焦点 |
+| `python3 -B ui/harness/check_workbench_order.py` | 延迟回包期间的编排台编辑，使用模拟保存回调 |
+| `python3 -B ui/harness/check_order_readback.py` | 键盘和拖放排序、取消、移组、解散和重载 |
+| `python3 -B ui/harness/check_panel.py` | 原面板调用、显式配对、去重、双面板隔离、删除确认和撤销 |
+| `python3 -B ui/harness/check_pdf_controls.py` | 合成 PDF 的模式、缩放、原版与重排选文、高亮恢复 |
+
+`requestPanel(method, params)` 向面板发送宿主请求。仅在显式传入 `--workspace-test` 时允许额外转发 `sideread_act` 的 `workspace` 指令。请仅对隔离测试库启用这个选项。

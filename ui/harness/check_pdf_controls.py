@@ -126,6 +126,14 @@ def exercise(page, path):
     assert prose.evaluate("""() =>
         Array.from(CSS.highlights.get('sr-hl-sky'), range => range.toString()).includes('Evidence')
     """)
+    command(page, target, "delete", cardId=cards[0]["id"], confirm=True)
+    assert not read_store(page, doc_id)[0]
+    assert prose.evaluate("() => !CSS.highlights.get('sr-hl-sky')?.size")
+    command(page, target, "undo")
+    assert read_store(page, doc_id)[0][0]["anchors"][0] == anchor
+    assert prose.evaluate("""() =>
+        Array.from(CSS.highlights.get('sr-hl-sky'), range => range.toString()).includes('Evidence')
+    """)
     point = prose.evaluate("""element => {
       const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT)
       while (walker.nextNode()) {

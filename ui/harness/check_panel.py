@@ -54,7 +54,7 @@ def command(page, target, action, *, command_id=None, ok=True, confirm=None, **f
         button = pane.get_by_role("button", name="确认删除" if confirm else "取消", exact=True)
         expect(button).to_be_visible()
         cards, _ = read_store(page, target["docId"])
-        assert fields["cardId"] in {card["id"] for card in cards}, "deleted before confirmation"
+        assert cards and (action == "undo" or fields["cardId"] in {card["id"] for card in cards}), "deleted before confirmation"
         button.click()
         expect(button).to_be_hidden()
     result = page.evaluate("() => window.panelReply")
@@ -79,6 +79,15 @@ def exercise(page, url, book, other):
     pane = page.frame_locator("#sideread-frame")
     initial, target = snapshot(page, doc_id)
     assert initial["undoDepth"] == 0 and not initial["cards"] and not initial["groups"]
+    second = page.context.new_page()
+    second.goto(url)
+    other_id = open_book(second, other)
+    _, second_target = snapshot(second, other_id)
+    command(second, second_target, "create", title="乙书卡片")
+    command(page, second_target, "undo", ok=False)
+    assert len(read_store(second, other_id)[0]) == 1
+    command(second, second_target, "undo", confirm=True)
+    second.close()
     wrong = {**target, "panelId": str(uuid4())}
     command(page, wrong, "create", title="错面板", ok=False)
     assert read_store(page, doc_id) == ([], [])
@@ -204,7 +213,7 @@ def main():
             path.write_text(f"# {path.stem}\n\n{path.stem}的正文。\n", encoding="utf8")
         browser = pw.chromium.launch(executable_path=os.environ.get("CHROMIUM_PATH"))
         try:
-            page = browser.new_page(viewport={"width": 1050, "height": 780})
+            page = browser.new_context(viewport={"width": 1050, "height": 780}).new_page()
             errors = []
             page.on("pageerror", lambda error: errors.append(str(error)))
             exercise(page, url, book, other)

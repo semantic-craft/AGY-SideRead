@@ -181,7 +181,7 @@ flowchart LR
 
 ## MCP 工具接口
 
-两端共用 6 个模型工具和 17 个侧栏工具。Codex 另有引文链接的生成和解析。
+两端共用 6 个模型工具和 19 个侧栏工具。Codex 另有引文链接的生成和解析。
 
 | 功能 | 调用方 | 用途 |
 | --- | --- | --- |
@@ -204,12 +204,14 @@ flowchart LR
 | `sideread_get_reading_context` | 读取当前在读书目的元数据、阅读进度、周边正文摘录以及可选标注内容。 |
 | `sideread_set_recommendations` | 在 SideRead 书架顶置项目相关的 Zotero 与外部阅读推荐，或清空推荐。 |
 | `sideread_query` | 深度领域只读查询：支持 `snapshot`（<= 64 KiB 摘要，PDF 额外返回 `pdfEngine` `"darkline"` 或 `"builtin"`）、`toc`、`chapter` 纯文本块分页、`search`、按条件过滤 `cards` 以及转义围栏的 Markdown `outline`。 |
-| `sideread_act` | 深度领域状态写入：支持 `upsert_card`、两步 `confirmToken` 门禁 `delete_card`、`save_progress` 与定向局部合并 `update_reader_state`。 |
+| `sideread_act` | 使用 `workspace` 控制已配对面板，也支持 `upsert_card`、两步 `confirmToken` 门禁 `delete_card`、`save_progress` 与定向局部合并 `update_reader_state`。 |
 
 ### App 内部工具 `visibility: ["app"]`
 
 | 工具名 | 作用 |
 | :--- | :--- |
+| `sideread_app_workspace_channel` | 配对当前面板，在内存中收取指令和确认回执。 |
+| `sideread_app_workspace_batch` | 校验卡片版本，在同一事务中保存卡片、锚点、高亮和分组。 |
 | `sideread_app_bootstrap` | 加载排版与主题偏好、Zotero 集合树、推荐清单与最近阅读记录。 |
 | `sideread_app_clear_recommendations` | 清空书架上顶置的项目阅读推荐。 |
 | `sideread_app_list_books` | 按关键词、集合以及 EPUB、PDF、Markdown 文档类型分页查询书架并附带缓存封面。 |
