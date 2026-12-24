@@ -860,7 +860,7 @@ input[type="search"]::-webkit-search-cancel-button {
   align-items: center;
   gap: 5px;
 }
-.tab-btn.is-active {
+.tab-btn.is-active, .tab-btn[data-selected] {
   background: var(--sr-bg-elevated);
   color: var(--sr-text);
   box-shadow: var(--sr-shadow-card);

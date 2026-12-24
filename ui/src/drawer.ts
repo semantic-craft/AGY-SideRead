@@ -1,3 +1,4 @@
+import '@ui-sdk/web/tabs'
 import { call, escapeHTML as html, reportError } from './api.ts'
 import { anchorJump, formatCardsMarkdown } from './highlights.ts'
 import { icon } from './icons.ts'
@@ -52,7 +53,6 @@ export function openDrawer(view: HTMLElement, options: DrawerOptions, initial: D
   const current = activeBranch.at(-1)
   const expanded = new Set(activeBranch.filter(node => node.children?.length).map(node => node.id))
 
-  let tab = initial
   const search: PassageSession = options.search ?? { scope: 'book', query: '', scrollTop: 0 }
   if (initialQuery) {
     search.query = initialQuery
@@ -67,13 +67,16 @@ export function openDrawer(view: HTMLElement, options: DrawerOptions, initial: D
   let request: AbortController | undefined
   let cardsCount = options.cardsCount
 
-  dialog.innerHTML = `<div class="drawer-sheet"><header class="drawer-head"><div class="tab-bar" role="tablist" aria-label="阅读导航">
-    <button class="tab-btn" type="button" role="tab" data-tab="toc" data-testid="${TEST_IDS.drawerTabToc}">目录 <span class="tab-badge">${nodes.length}</span></button>
-    <button class="tab-btn" type="button" role="tab" data-tab="search" data-testid="${TEST_IDS.drawerTabSearch}">搜索</button>
-    <button class="tab-btn" type="button" role="tab" data-tab="highlights" data-testid="${TEST_IDS.drawerTabHighlights}">标注与卡片 <span class="tab-badge" data-highlight-count>${cardsCount}</span></button>
-  </div><button type="button" class="icon-btn" data-close aria-label="关闭抽屉">${icon('close', 15)}</button></header>
-  <div class="drawer-panel" data-testid="${TEST_IDS.drawerPanel}" role="tabpanel"></div></div>`
-  const panel = dialog.querySelector<HTMLElement>('.drawer-panel')!
+  dialog.innerHTML = `<ui-tabs class="drawer-sheet" default-value="${initial}" activation="manual"><header class="drawer-head"><ui-tabs-list class="tab-bar" aria-label="阅读导航">
+    <ui-tabs-tab value="toc"><button class="tab-btn" type="button" data-tab="toc" data-testid="${TEST_IDS.drawerTabToc}">目录 <span class="tab-badge">${nodes.length}</span></button></ui-tabs-tab>
+    <ui-tabs-tab value="search"><button class="tab-btn" type="button" data-tab="search" data-testid="${TEST_IDS.drawerTabSearch}">搜索</button></ui-tabs-tab>
+    <ui-tabs-tab value="highlights"><button class="tab-btn" type="button" data-tab="highlights" data-testid="${TEST_IDS.drawerTabHighlights}">标注与卡片 <span class="tab-badge" data-highlight-count>${cardsCount}</span></button></ui-tabs-tab>
+  </ui-tabs-list><button type="button" class="icon-btn" data-close aria-label="关闭抽屉">${icon('close', 15)}</button></header>
+  <ui-tabs-panel keep-mounted class="drawer-panel" value="toc"></ui-tabs-panel>
+  <ui-tabs-panel keep-mounted class="drawer-panel" value="search"></ui-tabs-panel>
+  <ui-tabs-panel keep-mounted class="drawer-panel" value="highlights"></ui-tabs-panel></ui-tabs>`
+  const tabs = dialog.querySelector('ui-tabs')!
+  let panel: HTMLElement
   const countBadge = dialog.querySelector<HTMLElement>('[data-highlight-count]')!
   view.append(dialog)
   dialog.showModal()
@@ -366,15 +369,14 @@ export function openDrawer(view: HTMLElement, options: DrawerOptions, initial: D
     }
   }
 
-  function select(next: DrawerTab) {
+  function select(tab: DrawerTab) {
     cancelRequest()
-    tab = next
-    for (const button of dialog.querySelectorAll<HTMLButtonElement>('[data-tab]')) {
-      const selected = button.dataset.tab === tab
-      button.classList.toggle('is-active', selected)
-      button.setAttribute('aria-selected', String(selected))
-      button.tabIndex = selected ? 0 : -1
+    if (panel) {
+      panel.replaceChildren()
+      delete panel.dataset.testid
     }
+    panel = tabs.querySelector<HTMLElement>(`ui-tabs-panel[value="${tab}"]`)!
+    panel.dataset.testid = TEST_IDS.drawerPanel
     if (tab === 'toc') renderTOC()
     if (tab === 'search') renderSearch()
     if (tab === 'highlights') {
@@ -386,19 +388,15 @@ export function openDrawer(view: HTMLElement, options: DrawerOptions, initial: D
   dialog.addEventListener('cancel', event => { event.preventDefault(); close() })
   dialog.onclick = event => {
     if (event.target === dialog || (event.target instanceof Element && event.target.closest('[data-close]'))) close()
-    const button = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('[data-tab]') : null
-    if (button && (button.dataset.tab === 'toc' || button.dataset.tab === 'search' || button.dataset.tab === 'highlights') && button.dataset.tab !== tab) {
-      select(button.dataset.tab)
-    }
   }
-  dialog.querySelector('.tab-bar')!.addEventListener('keydown', event => {
-    if (!(event instanceof KeyboardEvent)) return
-    const key = event.key
-    if (key !== 'ArrowLeft' && key !== 'ArrowRight') return
-    const tabs: DrawerTab[] = ['toc', 'search', 'highlights']
-    event.preventDefault()
-    select(tabs[(tabs.indexOf(tab) + (key === 'ArrowRight' ? 1 : 2)) % tabs.length])
+  tabs.addEventListener('valuechange', event => {
+    const { value } = event.detail
+    if (value === 'toc' || value === 'search' || value === 'highlights') {
+      queueMicrotask(() => {
+        if (!lifetime.signal.aborted && tabs.value === value) select(value)
+      })
+    }
   })
-  select(tab)
+  select(initial)
   return close
 }
