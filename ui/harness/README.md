@@ -36,3 +36,7 @@ node ui/harness/host-server.mjs --agy-plugin dist/release/plugins/agy
 ## Verification
 
 在仓库根目录运行 `npm --prefix ui test`。联调前用 `./scripts/check` 构建面板与二进制，再启动开发宿主，打开输出的地址并检查 `events` 中的初始化和工具调用。完成后按 Ctrl+C 退出。
+
+## 键盘与工作区回归
+
+先构建阅读器和内嵌页面。在安装了 Python Playwright 和 Chromium 的环境中，从仓库根目录执行 `python3 ui/harness/check_workspace.py`。使用其他 Chromium 可设置 `CHROMIUM_PATH`。该测试使用合成 Markdown、临时数据目录和真实 Go 进程，退出时关闭浏览器和开发宿主。它不读取个人书库，也不代替桌面端验证。

@@ -1172,6 +1172,7 @@ input[type="search"]::-webkit-search-cancel-button {
 .view { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
 button { cursor: pointer; }
 button:disabled { cursor: default; opacity: .48; }
+.wb-drag-handle:focus-visible, .pin-card-head:focus-visible, .pin-resize-handle:focus-visible, .workbench-splitter:focus-visible,
 button:focus-visible, select:focus-visible, textarea:focus-visible, .prose a:focus-visible {
   outline: 1px solid var(--sr-accent);
   outline-offset: -1px;

@@ -258,9 +258,13 @@ export function mountReader(
       })),
       groups: readerState.groups.map(group => ({ ...group })),
     }
-    readerStateWrites = readerStateWrites
-      .then(() => call('save_reader_state', snapshotState))
-      .then(() => {}, reportError)
+    readerStateWrites = readerStateWrites.catch(() => {}).then(async () => {
+      await call('save_reader_state', snapshotState)
+    })
+    void readerStateWrites.catch(error => {
+      readerStateDirty = true
+      if (!lifetime.aborted) reportError(error)
+    })
     return readerStateWrites
   }
 
@@ -461,6 +465,7 @@ export function mountReader(
       onTogglePin: card => pinLayer.toggleCardPin(card),
       onSaveCard: saveCardMutation,
       onSaveCardsBatch: saveCardsBatchMutation,
+      onBeforeReorder: () => pinLayer.flushStrict(),
       onDeleteCard: deleteCardMutation,
       onUpdateGroups: (nextGroups: CardGroup[]) => {
         readerState.groups = orderCardGroups(nextGroups)
@@ -480,6 +485,7 @@ export function mountReader(
         workbenchPref = 'closed'
         syncWorkspaceLayout()
         renderReadingBar()
+        readingBar.querySelector<HTMLButtonElement>('[data-workbench-toggle]')?.focus({ preventScroll: true })
       },
       onError: reportError,
     },
@@ -523,6 +529,9 @@ export function mountReader(
   })
 
   function renderReadingBar() {
+    const active = readingBar.querySelector<HTMLButtonElement>('button:focus')
+    const focusKey = active && ['workbench-toggle', 'squeeze-toggle', 'crop-toggle', 'find-toggle'].find(key =>
+      active.hasAttribute('data-' + key))
     const pdfHasLayout = hasPDFPage()
     const pageMode = isPdfPageMode()
     const manualChapterFolds = readerState.folds.filter(fold => fold.chapterHref === chapter.chapterHref)
@@ -556,6 +565,7 @@ export function mountReader(
         <button type="button" class="icon-btn${wbOpen ? ' is-active' : ''}" data-workbench-toggle data-testid="${TEST_IDS.readerWorkbenchToggle}" aria-expanded="${wbOpen}" title="展开或收起卡片编排台">${icon('layout', 13)}<span>编排台 (${cardsCount})</span></button>
         <button type="button" class="icon-btn${findOpen ? ' is-active' : ''}" data-find-toggle aria-pressed="${findOpen}" title="页内查找 (Cmd/Ctrl+F)" aria-label="页内查找">${icon('search', 13)}</button>
       </div>`)
+    if (focusKey) readingBar.querySelector<HTMLButtonElement>(`[data-${focusKey}]`)?.focus({ preventScroll: true })
   }
 
   function clampContextWin(val: number): 0 | 1 | 2 {
