@@ -1,4 +1,5 @@
-import { applyPrefs, call, clearError, connect, prefsSaved, reportError } from './api.ts'
+import { bookTabs } from './books.ts'
+import { advertiseBooks, applyPrefs, call, clearError, connect, prefsSaved, reportError } from './api.ts'
 import { mountReader } from './reader.ts'
 import { mountShelf } from './shelf.ts'
 import { state } from './state.ts'
@@ -9,6 +10,17 @@ const view = document.querySelector<HTMLElement>('.view')!
 let screen = new AbortController()
 let request: AbortController | undefined
 let reader: ReturnType<typeof mountReader> | undefined
+
+function followLink(url: string) {
+  void run(async signal => {
+    const target = await call('resolve_link', { url }, signal)
+    await activate(target, signal)
+  })
+}
+
+const tabs = bookTabs(view, targetDocId => {
+  void run(signal => activate({ initialView: 'reader', targetDocId }, signal))
+}, followLink, advertiseBooks)
 
 function switchScreen() {
   screen.abort()
@@ -30,6 +42,7 @@ function rememberProgress() {
 function shelf(boot: Bootstrap, query = '') {
   reader = undefined
   mountShelf(view, boot, input => run(signal => open(input, signal)), switchScreen(), query)
+  if (boot.passages) tabs.shelf()
 }
 
 async function open(input: BookInput, signal: AbortSignal, target?: OpenTarget) {
@@ -48,6 +61,11 @@ async function open(input: BookInput, signal: AbortSignal, target?: OpenTarget) 
     try { decoded = decodeURIComponent(fragment) } catch { decoded = fragment }
   }
   const jump: Jump = { blockId, fragment: decoded, offsetRatio: savedBlock ? progress.offsetRatio : undefined }
+  if (target && 'reference' in target && target.reference && blockId) {
+    jump.pulse = true
+    jump.passage = true
+    jump.offsetRatio = undefined
+  }
   signal.throwIfAborted()
   const boot = state.boot!
   const recent = boot.recent ?? []
@@ -80,6 +98,7 @@ async function open(input: BookInput, signal: AbortSignal, target?: OpenTarget) 
       await open({ docId: nextTarget.targetDocId! }, signal, nextTarget)
     })
   })
+  tabs.open(book, opening.reusePattern)
   if (target?.targetQuery?.trim()) reader.drawer('search', target.targetQuery)
 }
 
@@ -144,7 +163,7 @@ function notice(message: string, retry?: () => void) {
 
 applyPrefs()
 if (window.parent === window) {
-  notice('SideRead 需在 Antigravity 中打开。')
+  notice('请在 Codex 或 Antigravity 中打开 SideRead。')
 } else {
   const launch = (target?: OpenTarget) => { void run(signal => activate(target, signal)) }
   const cancelled = () => {
@@ -152,8 +171,8 @@ if (window.parent === window) {
     if (reader) reader.resume()
     else if (!state.boot) launch()
   }
-  void connect(launch, cancelled).catch(error => {
+  void connect(launch, cancelled, followLink).catch(error => {
     reportError(error)
-    notice('SideRead 无法连接 Antigravity')
+    notice('SideRead 无法连接宿主')
   })
 }

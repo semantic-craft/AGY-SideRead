@@ -277,11 +277,13 @@ func openApp(g globalFlags, readOnly bool) (*mcpapp.App, error) {
 		return nil, err
 	}
 	return mcpapp.NewWithOptions(mcpapp.Options{
-		ZoteroDir:    zoteroDir,
-		DataDir:      dataDir,
-		HTMLPath:     htmlPath,
-		AllowedRoots: resolveAllowedRoots(g.allowedRoots),
-		ReadOnly:     readOnly,
+		Codex:          os.Getenv("SIDEREAD_HOST") == "codex",
+		PassageCommand: os.Getenv("SIDEREAD_PASSAGES"),
+		ZoteroDir:      zoteroDir,
+		DataDir:        dataDir,
+		HTMLPath:       htmlPath,
+		AllowedRoots:   resolveAllowedRoots(g.allowedRoots),
+		ReadOnly:       readOnly,
 	})
 }
 

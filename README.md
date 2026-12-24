@@ -16,6 +16,8 @@
   </p>
 </div>
 
+**Codex desktop** · [Install SideRead and configure optional hybrid PDF search](codex/README.md). Only explicit hybrid queries use the external embedding service. The offline guarantees below cover the Antigravity package.
+
 > [!NOTE]
 > AGY-SideRead is an independent open-source community plugin. It is not affiliated with or endorsed by Google, Antigravity, or Zotero.
 

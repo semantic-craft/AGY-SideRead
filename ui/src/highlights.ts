@@ -320,7 +320,10 @@ export type SelectedAnchorDraft = {
   matchedCard?: ReadingCard
 }
 
+export type NoteDraft = { anchor: FlowCardAnchorInput; text: string; color: Color; cardId?: string }
+
 export type HighlightSurfaceActions = {
+  drafts?: Map<string, NoteDraft>
   docId: string
   chapterHref: string
   pageIndex: number
@@ -339,7 +342,7 @@ export type HighlightSurfaceActions = {
   focusOrPromoteCard: (card: ReadingCard) => void
   attachSelection: (anchor: FlowCardAnchorInput, note?: string) => Promise<void>
   askSelection: (anchor: FlowCardAnchorInput, note?: string) => Promise<void>
-  copySelection: (anchor: FlowCardAnchorInput) => Promise<void>
+  copySelection: (anchor: FlowCardAnchorInput, note?: string) => Promise<void>
   onError: (error: unknown) => void
 }
 
@@ -487,7 +490,7 @@ export function mountHighlights(
     }
   }
 
-  function showInlineNote(target: { card?: ReadingCard; draft?: SelectedAnchorDraft }) {
+  function showInlineNote(target: { card?: ReadingCard; draft?: SelectedAnchorDraft }, resumed?: NoteDraft) {
     clearToolbar()
     getSelection()?.removeAllRanges()
     const existingCard = target.card
@@ -499,7 +502,7 @@ export function mountHighlights(
     if (!block) return
     clearNote()
 
-    let color: Color = safeColor(existingCard?.color)
+    let color: Color = resumed?.color ?? safeColor(existingCard?.color)
     const cardEl = document.createElement('div')
     cardEl.className = 'note-card'
     const endId = primaryAnchor?.endBlockId
@@ -515,10 +518,11 @@ export function mountHighlights(
         ${actions.canMessage ? `<button type="button" class="tb-btn" data-ask>${icon('chat', 12)}直接提问</button>` : ''}
       </div><div class="note-action-group">
         ${actions.canAttach ? `<button type="button" class="tb-btn is-active" data-attach>${icon('clip', 12)}附到对话</button>` : ''}
+        ${actions.drafts ? '<button type="button" class="tb-btn" data-copy-note title="复制原文、出处和感想">复制</button>' : ''}
         <button type="button" class="tb-btn is-primary" data-save>保存笔记</button>
       </div></div>`
     const text = cardEl.querySelector('textarea')!
-    text.value = existingCard?.bodyMarkdown ?? ''
+    text.value = resumed?.text ?? existingCard?.bodyMarkdown ?? ''
     cardEl.querySelector('[data-note-block]')!.textContent = spanLabel
     const container = block.closest('.sr-table-wrap, pre') ?? block
     if (container.tagName === 'LI') container.append(cardEl)
@@ -533,7 +537,10 @@ export function mountHighlights(
       for (const button of buttons) button.disabled = true
       try {
         await task()
-        if (close && noteEl === cardEl) clearNote()
+        if (close && noteEl === cardEl) {
+          actions.drafts?.delete(actions.chapterHref)
+          clearNote()
+        }
       } catch (error) {
         if (!signal.aborted) actions.onError(error)
       } finally {
@@ -567,10 +574,25 @@ export function mountHighlights(
       }
     }
 
+    if (actions.drafts) text.oninput = () => {
+      actions.drafts!.set(actions.chapterHref, {
+        anchor: asFlowAnchor(), text: text.value, color, cardId: savedCard?.id,
+      })
+    }
     cardEl.onclick = event => {
       const button = event.target instanceof Element ? event.target.closest('button') : null
       if (!button) return
-      if (button.hasAttribute('data-close')) clearNote()
+      if (button.hasAttribute('data-close')) {
+        actions.drafts?.delete(actions.chapterHref)
+        clearNote()
+      }
+      if (button.hasAttribute('data-copy-note')) {
+        void run(async () => {
+          await actions.copySelection(asFlowAnchor(), text.value)
+          button.textContent = '已复制'
+          window.setTimeout(() => { button.textContent = '复制' }, 900)
+        })
+      }
       if (button.hasAttribute('data-save')) void run(persistCurrent, true)
       if (button.hasAttribute('data-promote-pin')) {
         void run(async () => {
@@ -711,7 +733,7 @@ export function mountHighlights(
             ? () => actions.linkToActiveCard(anchor)
             : button.hasAttribute('data-attach')
               ? () => actions.attachSelection(anchor, matchedCard?.bodyMarkdown)
-              : () => actions.copySelection(anchor)
+              : () => actions.copySelection(anchor, matchedCard?.bodyMarkdown)
 
       menu.querySelectorAll('button').forEach(control => { control.disabled = true })
       void task().then(() => {
@@ -781,5 +803,17 @@ export function mountHighlights(
     }
   }, { once: true })
   draw(initialCards)
+  const resumed = actions.drafts?.get(actions.chapterHref)
+  if (resumed && actions.surfaceMode !== 'pdf-page') {
+    const { anchor, cardId } = resumed
+    const card = currentCards.find(item => item.id === cardId)
+    const blocks = Array.from(prose.querySelectorAll<HTMLElement>('[data-block-id]'), el => ({
+      blockId: el.dataset.blockId!, text: blockText(el).text,
+    }))
+    const spans = resolveFlowQuoteSpan(blocks, anchor.startBlockId, anchor.endBlockId, anchor.quote)
+    if ((!cardId || card) && spans?.[0].blockId === anchor.startBlockId) {
+      showInlineNote({ card, draft: { anchor, spannedBlockIds: spans.map(span => span.blockId), matchedCard: card } }, resumed)
+    }
+  }
   return { draw, locations, dismissSelection: clearToolbar }
 }

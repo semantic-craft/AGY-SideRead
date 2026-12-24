@@ -29,6 +29,7 @@ type OpenSideReadInput struct {
 }
 
 type OpenSideReadOutput struct {
+	Reference         bool   `json:"reference,omitempty"`
 	InitialView       string `json:"initialView"`
 	TargetDocID       string `json:"targetDocId,omitempty"`
 	TargetChapterHref string `json:"targetChapterHref,omitempty"`
@@ -55,6 +56,7 @@ type ListBooksOutput struct {
 }
 
 type BootstrapOutput struct {
+	Passages        bool                     `json:"passages,omitempty"`
 	Prefs           store.ReaderPrefs        `json:"prefs"`
 	Collections     []zotero.CollectionNode  `json:"collections"`
 	Recent          []zotero.BookItem        `json:"recent"`
@@ -71,6 +73,7 @@ type OpenBookInput struct {
 }
 
 type OpenBookOutput struct {
+	ReusePattern    string                `json:"reusePattern,omitempty"`
 	Book            zotero.BookItem       `json:"book"`
 	TOC             []epub.TOCNode        `json:"toc"`
 	SpineCount      int                   `json:"spineCount"`
@@ -268,7 +271,7 @@ func firstAvailable(recent []zotero.BookItem) zotero.BookItem {
 }
 
 func (a *App) bootstrap(ctx context.Context, _ struct{}) (BootstrapOutput, error) {
-	out := BootstrapOutput{Collections: []zotero.CollectionNode{}}
+	out := BootstrapOutput{Passages: a.links != "", Collections: []zotero.CollectionNode{}}
 	var err error
 	out.Prefs, err = a.store.Prefs(ctx)
 	if err != nil {
@@ -554,6 +557,9 @@ func (a *App) openBook(ctx context.Context, in OpenBookInput) (OpenBookOutput, e
 	recent, err := a.store.Document(ctx, book.DocID)
 	if err != nil {
 		return out, err
+	}
+	if a.links != "" {
+		out.ReusePattern = bookPattern(book.DocID)
 	}
 	out.Book.LastOpenedAt = recent.LastOpenedAt
 	out.Book.HasProgress, out.Book.ProgressPct = out.Progress.UpdatedAt != 0, out.Progress.Percent

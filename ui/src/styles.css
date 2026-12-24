@@ -2613,3 +2613,20 @@ button:focus-visible, select:focus-visible, textarea:focus-visible, .prose a:foc
   color: var(--sr-text-muted);
   border-color: var(--sr-border);
 }
+
+.passage-status {
+  color: var(--sr-text-secondary);
+  font-size: 11.5px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.passage-status:empty { display: none; }
+button[data-submit-passages]:hover:not(:disabled) { background: var(--sr-accent-hover); }
+.passage-hit { flex-shrink: 0; align-items: stretch; gap: 7px; }
+.passage-hit .hit-meta { color: var(--sr-accent-ink); font-variant-numeric: tabular-nums; }
+.passage-hit .hit-snippet { font-size: 14px; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }
+.passage-source { color: var(--sr-text-secondary); font-size: 11.5px; line-height: 1.6; overflow-wrap: anywhere; }
+[data-more-passages] { flex-shrink: 0; }
+::highlight(sr-passage) { background-color: rgba(234, 179, 8, 0.44); }
+.pdf-text-block::highlight(sr-passage),
+.pdf-text-line::highlight(sr-passage) { color: transparent; }
