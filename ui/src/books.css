@@ -1,0 +1,34 @@
+.book-tabs:not([hidden]) {
+  display: flex;
+  flex: none;
+  gap: 6px;
+  padding: 6px 10px;
+  background: var(--sr-bg-secondary);
+  border-bottom: 1px solid var(--sr-border);
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.book-tabs > div {
+  display: flex;
+  flex: none;
+  align-items: center;
+  max-width: 64%;
+  border: 1px solid var(--sr-border);
+  border-radius: var(--sr-radius-sm);
+}
+.book-tabs button {
+  border: 0;
+  background: transparent;
+  min-width: 0;
+  padding: 5px 8px;
+  color: var(--sr-text-secondary);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.book-tabs button + button { flex: none; }
+.book-tabs button:hover { color: var(--sr-accent-ink); }
+.book-tabs > div:has([aria-current=true]) { background: var(--sr-bg-elevated); box-shadow: var(--sr-shadow-card); }
+.book-tabs [aria-current=true] { color: var(--sr-accent-ink); font-weight: 600; }

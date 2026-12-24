@@ -59,6 +59,7 @@ export type PinLayerOptions = {
   book: Book
   canAttach: boolean
   canMessage: boolean
+  copyCard?: (card: ReadingCard, button: HTMLButtonElement) => Promise<void>
   saveCard: (input: UpsertCardInput) => Promise<ReadingCard>
   deleteCard: (id: string) => Promise<void>
   attachCard: (card: ReadingCard) => Promise<void>
@@ -469,6 +470,7 @@ export function mountPinLayer(host: HTMLElement, initialCards: readonly ReadingC
                <button type="button" class="icon-btn pin-ctl" data-delete-card title="删除此卡片" aria-label="删除此卡片">${icon('trash', 12)}</button>`}
         </div>
         <div class="pin-foot-right">
+          ${options.copyCard ? '<button type="button" class="tb-btn" data-copy-card title="复制原文、出处和感想">复制</button>' : ''}
           ${options.canAttach ? `<button type="button" class="tb-btn" data-attach-card title="将此卡片附入 AI 对话上下文">${icon('clip', 11)}附入对话</button>` : ''}
           ${options.canMessage ? `<button type="button" class="tb-btn" data-ask-card title="就此卡片向 AI 提问">${icon('chat', 11)}提问</button>` : ''}
         </div>
@@ -503,6 +505,11 @@ export function mountPinLayer(host: HTMLElement, initialCards: readonly ReadingC
       if (!current) return
       const pin = effectivePin(current)
 
+      if (button.hasAttribute('data-copy-card') && options.copyCard) {
+        const bodyMarkdown = el.querySelector<HTMLTextAreaElement>('.pin-body-input')?.value ?? current.bodyMarkdown
+        void options.copyCard({ ...current, bodyMarkdown }, button).catch(options.onError)
+        return
+      }
       if (button.hasAttribute('data-minimize')) {
         toggleMinimized(current, true)
         return

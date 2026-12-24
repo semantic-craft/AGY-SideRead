@@ -8,6 +8,7 @@ import { icon } from './icons.ts'
 import type { IconName } from './icons.ts'
 import { effectivePDFMode, mountPDFPageStage } from './pdf-view.ts'
 import type { PDFZoom } from './pdf-view.ts'
+import { createPassageFocus, discussionText, passageSession } from './passages.ts'
 import { mountPinLayer } from './pin-layer.ts'
 import { TEST_IDS } from './selectors.ts'
 import {
@@ -53,13 +54,13 @@ async function copyText(text: string) {
 
 async function copyFeedback(text: string, button: HTMLButtonElement) {
   button.disabled = true
-  const label = button.textContent
+  const label = [...button.childNodes]
   try {
     await copyText(text)
     button.textContent = '已复制'
     await new Promise(resolve => window.setTimeout(resolve, 900))
   } finally {
-    button.textContent = label
+    button.replaceChildren(...label)
     button.disabled = false
   }
 }
@@ -87,6 +88,8 @@ export function mountReader(
   readerState.groups = orderCardGroups(readerState.groups ?? [])
   if (typeof readerState.contextWindow !== 'number') readerState.contextWindow = 2
 
+  const search = state.boot?.passages === true && book.kind === 'pdf' ? passageSession(book.docId) : undefined
+  const passage = createPassageFocus()
   const jumpHistory: JumpOrigin[] = []
   const previewCache = new Map<string, { root: HTMLElement; title: string }>()
   const tempExpandedSqueezeBlocks = new Set<string>()
@@ -408,10 +411,24 @@ export function mountReader(
     })
   }
 
+  const citation = (chapterHref: string, quotes: string[]) => call('citation', { docId: book.docId, chapterHref, quotes }, lifetime)
+  const copyCard = search ? async (card: ReadingCard, button: HTMLButtonElement) => {
+    button.disabled = true
+    try {
+      const text = await discussionText(book, card.anchors, card.bodyMarkdown, citation)
+      lifetime.throwIfAborted()
+      if (!text) throw new Error('这张卡片没有可复制的文字')
+      await copyFeedback(text, button)
+    } finally {
+      button.disabled = false
+    }
+  } : undefined
+
   const pinLayer = mountPinLayer(mainColEl, Array.from(allBookCardsById.values()), {
     book,
     canAttach: canAttach(),
     canMessage: canMessage(),
+    copyCard,
     saveCard: saveCardMutation,
     deleteCard: deleteCardMutation,
     attachCard: card => setContext({ docId: card.docId, mode: 'cards', cardIds: [card.id] }),
@@ -603,6 +620,7 @@ export function mountReader(
       readerState.contextWindow,
       anchoredIds,
       tempExpandedSqueezeBlocks,
+      passage.visible,
     )
 
     for (const el of blockPositions) {
@@ -878,7 +896,21 @@ export function mountReader(
     return progressWrites
   }
 
+  function clearPassage() {
+    if (!passage.visible.size) return
+    passage.clear()
+    if (pendingRestore?.passage) pendingRestore = undefined
+    applyFolds()
+  }
+
   function relocateJump(target: Jump): Jump {
+    clearPassage()
+    if (target.passage) {
+      const blockId = passage.focus(blockPositions, target)
+      if (!blockId) reportError(new Error('已打开对应页，未能唯一定位原文，请核对。'))
+      else applyFolds()
+      return { ...target, blockId }
+    }
     if (!target.quote?.exact) return target
     const blocks = isPdfPageMode() && chapter.pdfPage
       ? chapter.pdfPage.blocks
@@ -893,7 +925,7 @@ export function mountReader(
     const fragNode = target.fragment ? anchorAt(root, target.fragment) : undefined
     const fragBlockId = fragNode?.closest<HTMLElement>('[data-block-id]')?.dataset.blockId ??
       fragNode?.querySelector<HTMLElement>('[data-block-id]')?.dataset.blockId
-    ensureBlockVisible(target.blockId ?? fragBlockId)
+    if (!target.passage) ensureBlockVisible(target.blockId ?? fragBlockId)
     const node = fragNode || (target.blockId ? blockAt(root, target.blockId) : undefined)
     restoringProgrammatically = true
     try {
@@ -902,7 +934,9 @@ export function mountReader(
         return
       }
       if (viewport.clientHeight <= 0) return
-      const targetTop = viewport.scrollTop + (node.getBoundingClientRect().top - viewport.getBoundingClientRect().top) +
+      const line = target.passage ? passage.firstRange()?.getClientRects()[0] : undefined
+      const top = line ? line.top - viewport.clientHeight * 0.22 : node.getBoundingClientRect().top
+      const targetTop = viewport.scrollTop + (top - viewport.getBoundingClientRect().top) +
         ratio(target.offsetRatio ?? 0) * node.getBoundingClientRect().height
       viewport.scrollTop = Math.max(0, targetTop)
       if (target.pulse) {
@@ -1047,6 +1081,7 @@ export function mountReader(
   function render(target: Jump & { landed?: boolean }, fallbackScrollTop?: number) {
     dismissPreview()
     chapterLifetime?.abort()
+    passage.clear()
     pdfStage = undefined
     chapterLifetime = new AbortController()
     const signal = chapterLifetime.signal
@@ -1198,6 +1233,7 @@ export function mountReader(
       chapterHref: chapter.chapterHref,
       pageIndex: currentPageIndex,
       pageLabel: currentPageLabel,
+      drafts: search?.drafts,
       surfaceMode: pageMode ? 'pdf-page' : 'flow',
       canAttach: canAttach(),
       canMessage: canMessage(),
@@ -1275,7 +1311,12 @@ export function mountReader(
         signal.throwIfAborted()
         await sendQuestion(`请帮我解读这段引文。\n\n${markdownText}`)
       },
-      copySelection: anchor => {
+      copySelection: async (anchor, note) => {
+        if (search) {
+          const text = await discussionText(book, [anchor], note, citation)
+          signal.throwIfAborted()
+          return copyText(text)
+        }
         const caption = [title, book.authors, chapter.title].filter(Boolean).join(' · ')
         const span = anchor.endBlockId && anchor.endBlockId !== anchor.startBlockId
           ? `${anchor.startBlockId}-${anchor.endBlockId}`
@@ -1399,8 +1440,11 @@ export function mountReader(
     dismissPreview()
     closeDrawer?.()
     highlights?.dismissSelection()
+    if (tab === 'search') clearPassage()
     closeDrawer = openDrawer(view, {
       book,
+      search,
+      copyCard,
       toc: toc ?? [],
       chapter,
       fragment: activeFragment(),
@@ -1936,6 +1980,7 @@ export function mountReader(
   lifetime.addEventListener('abort', () => {
     abortNavigation()
     chapterLifetime?.abort()
+    passage.clear()
     clearFindHighlights()
     clearTimeout(progressTimer)
     window.clearTimeout(readerStateTimer)

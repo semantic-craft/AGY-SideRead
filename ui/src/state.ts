@@ -291,6 +291,7 @@ export type OpenTarget = {
   targetDocId?: string
   targetChapterHref?: string
   targetBlockId?: string
+  targetQuote?: string
   targetQuery?: string
 }
 export type RecommendationKind = 'library' | 'external'
@@ -316,6 +317,7 @@ export type RecommendationSet = {
   updatedAt?: number
 }
 export type Bootstrap = {
+  passages?: boolean
   prefs: Prefs
   collections: Collection[]
   recent: Book[]
@@ -333,9 +335,31 @@ export type BookInput =
   | { docId: string; markdownPath?: never; pdfPath?: never }
   | { markdownPath: string; docId?: never; pdfPath?: never }
   | { pdfPath: string; docId?: never; markdownPath?: never }
+export function chapterLabel(href: string) {
+  return (href.split('/').at(-1) ?? href).replace(/\.(?:x?html?|md)$/i, '')
+}
+
 export type SearchScope = 'book' | 'chapter'
 export function isSearchScope(value: string | undefined): value is SearchScope {
   return value === 'book' || value === 'chapter'
+}
+export type Citation = { author?: string; article?: string; printedPage?: string; page: number }
+export type PassageMatch = Citation & {
+  chapterHref: string
+  blockId: string
+  snippet: string
+  channels: string[]
+}
+export type PassageResult = {
+  ranking: string
+  nextOffset: number
+  matches: PassageMatch[]
+  mode: 'hybrid' | 'keyword'
+  reason?: string
+  indexedPages: number
+  totalPages: number
+  truncated: boolean
+  total: number
 }
 export type SearchMatch = { chapterHref: string; chapterTitle: string; blockId: string; snippet: string }
 export type SearchResult = { matches: SearchMatch[]; indexed: boolean; truncated?: boolean }
@@ -354,7 +378,7 @@ export type ContextInput =
       cardIds?: string[]
       note?: string
     }
-export type Jump = { href?: string; fragment?: string; blockId?: string; endBlockId?: string; quote?: TextQuote; offsetRatio?: number; pulse?: boolean }
+export type Jump = { passage?: boolean; href?: string; fragment?: string; blockId?: string; endBlockId?: string; quote?: TextQuote; offsetRatio?: number; pulse?: boolean }
 export type JumpOrigin = { href: string; blockId: string; offsetRatio: number }
 
 export const defaultPinGeometry: PinGeometry = {
@@ -500,6 +524,7 @@ export function computeVisibleBlocks(
   contextWindow: number,
   anchoredBlockIds: Iterable<string>,
   tempExpandedBlockIds?: Iterable<string>,
+  revealedBlockIds?: ReadonlySet<string>,
 ): BlockVisibility {
   const n = blockIds.length
   const indexById = new Map<string, number>()
@@ -535,6 +560,12 @@ export function computeVisibleBlocks(
     }
   }
 
+  revealedBlockIds?.forEach(id => {
+    const idx = indexById.get(id)
+    if (idx === undefined) return
+    manualFoldsByIndex[idx].clear()
+    keptBySqueeze[idx] = true
+  })
   const visibleBlockIds = new Set<string>()
   const hiddenBlockIds = new Set<string>()
   const gaps: FoldGap[] = []

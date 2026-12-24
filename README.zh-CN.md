@@ -16,6 +16,8 @@
   </p>
 </div>
 
+**Codex 桌面版** · [安装 SideRead 与配置可选的 PDF 混合检索](codex/README.md)。手动提交混合检索时会向嵌入服务发送问题。下文的离线说明适用于 Antigravity 包。
+
 > [!NOTE]
 > AGY-SideRead 是独立维护的开源社区插件，与 Google、Antigravity 或 Zotero 官方无隶属关系。
 

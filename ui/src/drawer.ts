@@ -1,11 +1,13 @@
 import { call, escapeHTML as html, reportError } from './api.ts'
 import { anchorJump, formatCardsMarkdown } from './highlights.ts'
 import { icon } from './icons.ts'
+import { mountSearch } from './search-panel.ts'
+import type { PassageSession } from './passages.ts'
 import { TEST_IDS } from './selectors.ts'
 import {
-  bookTitle, colors, flattenTOC, isCardRole, isColor, isSearchScope, mergeChapterCards, safeColor, safeRoleLabel,
+  bookTitle, chapterLabel, colors, flattenTOC, isCardRole, isColor, mergeChapterCards, safeColor, safeRoleLabel,
 } from './state.ts'
-import type { Book, CardRole, Chapter, Color, Jump, ReadingCard, SearchMatch, SearchScope, TOCNode } from './state.ts'
+import type { Book, CardRole, Chapter, Color, Jump, ReadingCard, TOCNode } from './state.ts'
 
 export type DrawerTab = 'toc' | 'search' | 'highlights'
 
@@ -18,29 +20,14 @@ function pathTo(nodes: TOCNode[], predicate: (node: TOCNode) => boolean): TOCNod
   return []
 }
 
-function snippet(text: string, query: string) {
-  const terms = query.trim().split(/\s+/).filter(Boolean).sort((a, b) => b.length - a.length)
-  if (!terms.length) return html(text)
-  const pattern = new RegExp(terms.map(term => term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'giu')
-  let offset = 0
-  let result = ''
-  for (const match of text.matchAll(pattern)) {
-    result += html(text.slice(offset, match.index)) + `<span class="hit-mark">${html(match[0])}</span>`
-    offset = match.index + match[0].length
-  }
-  return result + html(text.slice(offset))
-}
-
-function chapterLabel(href: string) {
-  return (href.split('/').at(-1) ?? href).replace(/\.(?:x?html?|md)$/i, '')
-}
-
 type DrawerOptions = {
   book: Book
   toc: TOCNode[]
   chapter: Chapter
   fragment?: string
   cardsCount: number
+  search?: PassageSession
+  copyCard?: (card: ReadingCard, button: HTMLButtonElement) => Promise<void>
   jump: (jump: Jump) => void
   removeCard: (id: string) => Promise<void>
   pinCard: (card: ReadingCard) => void
@@ -66,13 +53,18 @@ export function openDrawer(view: HTMLElement, options: DrawerOptions, initial: D
   const expanded = new Set(activeBranch.filter(node => node.children?.length).map(node => node.id))
 
   let tab = initial
-  let query = initialQuery
-  let scope: SearchScope = 'book'
+  const search: PassageSession = options.search ?? { scope: 'book', query: '', scrollTop: 0 }
+  if (initialQuery) {
+    search.query = initialQuery
+    search.scope = 'book'
+    search.result = undefined
+    search.scrollTop = 0
+    search.selected = undefined
+  }
   let tocFilter = ''
   let roleFilter: 'all' | CardRole = 'all'
   let colorFilter: 'all' | Color = 'all'
   let request: AbortController | undefined
-  let timer: number
   let cardsCount = options.cardsCount
 
   dialog.innerHTML = `<div class="drawer-sheet"><header class="drawer-head"><div class="tab-bar" role="tablist" aria-label="阅读导航">
@@ -97,7 +89,6 @@ export function openDrawer(view: HTMLElement, options: DrawerOptions, initial: D
   }
 
   function cancelRequest() {
-    clearTimeout(timer)
     request?.abort()
     request = undefined
   }
@@ -162,87 +153,8 @@ export function openDrawer(view: HTMLElement, options: DrawerOptions, initial: D
   }
 
   function renderSearch() {
-    panel.innerHTML = `<div class="drawer-filter">
-      <div class="filter-input-box search-filter">${icon('search', 13)}<input type="search" data-testid="${TEST_IDS.drawerSearchInput}" aria-label="搜索正文" placeholder="搜索正文">
-        <button type="button" class="filter-clear" aria-label="清除搜索">${icon('close', 13)}</button></div>
-      <div class="scope-row"><div class="tab-bar">
-        <button type="button" class="tab-btn" data-scope="book">全书</button>
-        <button type="button" class="tab-btn" data-scope="chapter">${options.book.kind === 'pdf' ? '本页' : '本章'}</button>
-      </div><span aria-live="polite" data-search-status></span></div>
-      </div><div class="drawer-list search-list"></div>
-      <footer class="drawer-foot" hidden><span data-index-status></span><span>点击结果跳转</span></footer>`
-    const input = panel.querySelector('input')!
-    const status = panel.querySelector<HTMLElement>('[data-search-status]')!
-    const list = panel.querySelector<HTMLElement>('.drawer-list')!
-    const foot = panel.querySelector<HTMLElement>('.drawer-foot')!
-    let matches: SearchMatch[] = []
-    input.value = query
-
-    async function search() {
-      const text = query.trim()
-      if (!text) return
-      const controller = new AbortController()
-      request = controller
-      status.textContent = '正在搜索…'
-      try {
-        const data = await call('search_book', {
-          docId: options.book.docId, query: text, scope,
-          ...(scope === 'chapter' ? { chapterHref: options.chapter.chapterHref } : {}),
-        }, controller.signal)
-        matches = data.matches
-        foot.querySelector('[data-index-status]')!.textContent = data.indexed ? '全书索引已就绪' : '局部索引'
-        foot.hidden = !matches.length
-        status.textContent = data.truncated ? '100+ 处（前 100）' : `${matches.length} 处`
-        list.innerHTML = matches.map((match, index) => `<button type="button" class="hit-card" data-result="${index}">
-          <span class="hit-meta"><span class="hit-ch">${html(match.chapterTitle)}</span><span class="tag is-mono">${html(chapterLabel(match.chapterHref))} · ${html(match.blockId)}</span></span>
-          <span class="hit-snippet">${snippet(match.snippet, text)}</span></button>`).join('') ||
-          '<div class="empty-state">没有搜到匹配的正文</div>'
-      } catch (error) {
-        if (controller.signal.aborted) return
-        reportError(error)
-        status.textContent = ''
-        list.innerHTML = '<div class="empty-state">搜索失败，请重试</div>'
-      }
-    }
-
-    function refresh(debounce = false) {
-      cancelRequest()
-      list.replaceChildren()
-      foot.hidden = true
-      status.textContent = ''
-      for (const button of panel.querySelectorAll<HTMLButtonElement>('[data-scope]')) {
-        const selected = button.dataset.scope === scope
-        button.classList.toggle('is-active', selected)
-        button.setAttribute('aria-pressed', String(selected))
-      }
-      if (debounce) timer = window.setTimeout(() => void search(), 220)
-      else void search()
-    }
-    input.oninput = () => { query = input.value; refresh(true) }
-    input.onkeydown = event => { if (event.key === 'Enter' && !event.isComposing) refresh() }
-    panel.querySelector<HTMLButtonElement>('.filter-clear')!.onclick = () => {
-      query = input.value = ''
-      refresh()
-      input.focus()
-    }
-    panel.querySelectorAll<HTMLButtonElement>('[data-scope]').forEach(button => {
-      button.onclick = () => {
-        if (isSearchScope(button.dataset.scope)) {
-          scope = button.dataset.scope
-          refresh()
-        }
-      }
-    })
-    list.onclick = event => {
-      const button = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('[data-result]') : null
-      const match = button && matches[Number(button.dataset.result)]
-      if (match) {
-        const exact = match.snippet.replace(/^…+|…+$/g, '').trim() || query.trim()
-        jump({ href: match.chapterHref, blockId: match.blockId, quote: exact ? { exact } : undefined, pulse: true })
-      }
-    }
-    refresh()
-    input.focus({ preventScroll: true })
+    request = new AbortController()
+    mountSearch(panel, options.book, options.chapter, search, Boolean(options.search), jump, request.signal)
   }
 
   function renderCards() {
@@ -340,6 +252,7 @@ export function openDrawer(view: HTMLElement, options: DrawerOptions, initial: D
             ${card.bodyMarkdown?.trim() ? `<span class="highlight-note">${html(card.bodyMarkdown.trim())}</span>` : ''}
           </button>
           <div class="card-row-actions">
+            ${options.copyCard && card.anchors.some(a => a.quote.exact.trim()) ? `<button type="button" class="icon-btn" data-copy-card="${html(card.id)}" title="复制原文、出处和感想" aria-label="复制原文、出处和感想">${icon('copy', 13)}</button>` : ''}
             <button type="button" class="icon-btn" data-pin-card="${html(card.id)}" title="钉到顶层悬浮层" aria-label="钉到顶层">${icon('pin', 13)}</button>
             ${canDelete ? `<button type="button" class="icon-btn" data-delete-card="${html(card.id)}" title="删除卡片" aria-label="删除卡片">${icon('trash', 13)}</button>` : ''}
           </div>
@@ -418,9 +331,13 @@ export function openDrawer(view: HTMLElement, options: DrawerOptions, initial: D
     list.onclick = event => {
       const button = event.target instanceof Element ? event.target.closest('button') : null
       if (!button) return
-      const id = button.dataset.jumpCard ?? button.dataset.pinCard ?? button.dataset.deleteCard
+      const id = button.dataset.copyCard ?? button.dataset.jumpCard ?? button.dataset.pinCard ?? button.dataset.deleteCard
       const card = allValues.find(entry => entry.id === id)
       if (!card) return
+      if (button.dataset.copyCard) {
+        void options.copyCard?.(card, button).catch(reportError)
+        return
+      }
       if (button.dataset.pinCard) {
         close()
         options.pinCard(card)

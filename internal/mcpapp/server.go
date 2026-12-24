@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 
+	"agy-sideread/internal/discovery"
 	"agy-sideread/internal/epub"
 	"agy-sideread/internal/pdf"
 	"agy-sideread/internal/store"
@@ -33,11 +34,13 @@ const (
 var embeddedPane string
 
 type Options struct {
-	ZoteroDir    string
-	DataDir      string
-	HTMLPath     string
-	AllowedRoots []string
-	ReadOnly     bool
+	Codex          bool
+	PassageCommand string
+	ZoteroDir      string
+	DataDir        string
+	HTMLPath       string
+	AllowedRoots   []string
+	ReadOnly       bool
 }
 
 type ModelToolSummary struct {
@@ -96,6 +99,8 @@ func ModelVisibleTools() []ModelToolSummary {
 }
 
 type App struct {
+	links        string
+	discovery    discovery.Searcher
 	server       *mcp.Server
 	inputs       map[string]*jsonschema.Schema
 	store        *store.Store
@@ -142,6 +147,10 @@ func NewWithOptions(opts Options) (*App, error) {
 	a.SetAllowedRoots(opts.AllowedRoots)
 	a.pdfs.ConfigureOCR(a.store, opts.DataDir)
 	meta := mcp.Meta{"ui": map[string]any{"prefersBorder": false}}
+	if opts.Codex {
+		a.configureCodex(opts)
+		meta["ui"].(map[string]any)["permissions"] = map[string]any{"clipboardWrite": map[string]any{}}
+	}
 	a.server.AddResource(&mcp.Resource{URI: PaneURI, Name: "SideRead", MIMEType: paneMIME, Meta: meta},
 		func(_ context.Context, _ *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
 			page := embeddedPane
@@ -289,6 +298,9 @@ func coerceArguments(params *mcp.CallToolParamsRaw, schema *jsonschema.Schema) e
 
 func addTool[In, Out any](a *App, name, description string, meta mcp.Meta, annotations *mcp.ToolAnnotations, limit int, handler func(context.Context, In) (Out, error), schema ...*jsonschema.Schema) {
 	tool := &mcp.Tool{Name: name, InputSchema: inputSchema[In](a, name), Description: description, Meta: meta, Annotations: annotations}
+	if name == "open_sideread" {
+		tool.Title = "SideRead"
+	}
 	if len(schema) != 0 {
 		tool.OutputSchema = schema[0]
 	}
@@ -372,7 +384,11 @@ func (a *App) registerTools() {
 	writeAdditive := toolAnnotations(false, false, false)
 	deleteIdempotent := toolAnnotations(false, true, true)
 
-	addTool(a, "open_sideread", "Open the SideRead shelf or resume a Zotero EPUB/PDF or local PDF/Markdown document.", openMeta, writeIdempotent, (16<<10)-128, a.openSideRead)
+	if a.links != "" {
+		a.registerCodex()
+	} else {
+		addTool(a, "open_sideread", "Open the SideRead shelf or resume a Zotero EPUB/PDF or local PDF/Markdown document.", openMeta, writeIdempotent, (16<<10)-128, a.openSideRead)
+	}
 	addTool(a, "sideread_list_library", "Find Zotero EPUBs/PDFs and recently opened local PDF or Markdown documents.", nil, readOnly, maxPayload, a.listLibrary)
 	addTool(a, "sideread_get_reading_context", "Read the active book, reading position, chapter excerpt and optional highlights.", modelMeta, readOnly, maxPayload, a.readingContext)
 	addTool(a, "sideread_set_recommendations", "Pin project-relevant Zotero and external reading recommendations onto the SideRead shelf, or clear them.",

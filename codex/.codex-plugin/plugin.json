@@ -1,0 +1,16 @@
+{
+  "name": "sideread",
+  "version": "0.3.0",
+  "description": "Read and annotate local books beside a Codex conversation. Search one PDF edition and cite verifiable passages.",
+  "license": "MIT",
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "SideRead",
+    "shortDescription": "在对话旁查原文、标注和复制引文",
+    "category": "Productivity",
+    "brandColor": "#B45309",
+    "logo": "./logo.svg",
+    "defaultPrompt": ["打开 SideRead 书架", "在 SideRead 中打开我刚才引用的段落"]
+  }
+}

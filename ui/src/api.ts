@@ -1,8 +1,9 @@
+import { z } from 'zod'
 import { App, applyDocumentTheme, applyHostStyleVariables } from '@modelcontextprotocol/ext-apps'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { escapeHTML, state, ToolQueue } from './state.ts'
 import type {
-  Appearance, Book, BookInput, BookListInput, BookOpening, Bootstrap, Chapter, ContextInput,
+  PassageResult, Appearance, Book, BookInput, BookListInput, BookOpening, Bootstrap, Chapter, ContextInput,
   ListCardsInput, OpenTarget, Prefs, Progress, ReadingCard, SavedHighlight,
   SaveReaderStateInput, SearchResult, SearchScope, UpsertCardInput,
 } from './state.ts'
@@ -11,7 +12,10 @@ type Tools = {
   bootstrap: [Record<string, never>, Bootstrap]
   clear_recommendations: [Record<string, never>, { ok: boolean }]
   list_books: [BookListInput, { items: Book[]; total: number }]
-  open_book: [BookInput, BookOpening]
+  open_book: [BookInput, BookOpening & { reusePattern?: string }]
+  resolve_link: [{ url: string }, OpenTarget]
+  passages: [{ docId: string; query: string; offset: number; limit: number; ranking?: string }, PassageResult]
+  citation: [{ docId: string; chapterHref: string; quotes: string[] }, { author?: string; article?: string; printedPage?: string; page: number }]
   get_chapter: [{ docId: string; chapterHref?: string; spineIndex?: number }, Chapter]
   get_asset: [{ docId: string; assetHref: string }, { dataUri: string; mimeType: string }]
   save_progress: [Progress, { ok: boolean }]
@@ -85,7 +89,15 @@ function decode<T>(result: CallToolResult): T {
   throw new Error('SideRead 返回了空响应')
 }
 
-export async function connect(onOpen: (target?: OpenTarget) => void, onCancel: () => void) {
+// OpenAI host extensions are outside the MCP Apps SDK's standard request union.
+export function advertiseBooks(preferred: string[]) {
+  const req = { method: 'openai/deepLink/setReusePatterns', params: { preferred } }
+  void app.request(req as Parameters<App['request']>[0], z.object({}), { timeout: 3000 }).catch(() => {
+    // Older hosts still support switching books within this pane.
+  })
+}
+
+export async function connect(onOpen: (target?: OpenTarget) => void, onCancel: () => void, onLink: (url: string) => void) {
   let connected = false
   let target: OpenTarget | undefined
   let openError: unknown
@@ -93,6 +105,10 @@ export async function connect(onOpen: (target?: OpenTarget) => void, onCancel: (
     onOpen(target)
     if (openError !== undefined) reportError(openError)
   }
+  app.setNotificationHandler(z.object({
+    method: z.literal('openai/notifications/deepLink'),
+    params: z.object({ url: z.string() }),
+  }), ({ params }) => onLink(params.url))
   app.ontoolinput = clearError
   app.ontoolresult = result => {
     openError = undefined

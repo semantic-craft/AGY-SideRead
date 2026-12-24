@@ -1,0 +1,14 @@
+#!/bin/sh
+# The embedding credential belongs only to the query subprocess.
+set -eu
+export PATH="$HOME/.local/bin:/opt/homebrew/bin:$PATH"
+cd "$HOME"
+prev=
+for arg in "$@"; do
+    [ "$arg" != -- ] || break
+    if [ "$prev" = --mode ] && [ "$arg" = hybrid ]; then
+        exec with-secrets --keys GEMINI_API_KEY -- zfulltext "$@"
+    fi
+    prev=$arg
+done
+exec zfulltext "$@"
