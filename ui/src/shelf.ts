@@ -1,3 +1,5 @@
+import '@ui-sdk/web/segmented-control'
+import '@ui-sdk/web/tabs'
 import { call, canMessage, escapeHTML as html, reportError, sendQuestion } from './api.ts'
 import { icon } from './icons.ts'
 import { TEST_IDS } from './selectors.ts'
@@ -167,30 +169,54 @@ export function mountShelf(
     const extItems = recItems.filter(item => item.kind === 'external')
     if (recTab === 'library' && libItems.length === 0) recTab = 'external'
     if (recTab === 'external' && extItems.length === 0) recTab = 'library'
-    const activeItems = recTab === 'library' ? libItems : extItems
-    const collapsedLimit = 3
-    const visibleItems = recExpanded ? activeItems : activeItems.slice(0, collapsedLimit)
-    const remaining = activeItems.length - visibleItems.length
     const refreshBtn = canMessage()
       ? '<button type="button" class="icon-btn is-subtle rec-head-btn" data-discover-refresh>重新推荐</button>'
       : ''
+    function panel(items: RecommendationItem[], expanded: boolean) {
+      const visible = expanded ? items : items.slice(0, 3)
+      const toggle = items.length > 3
+        ? `<button type="button" class="icon-btn is-subtle rec-toggle-btn" data-rec-toggle aria-expanded="${expanded}">${expanded ? '收起推荐' : `展开其余 ${items.length - visible.length} 条`}</button>`
+        : ''
+      return `<div class="rec-list">${visible.map(recommendationCard).join('')}</div>${toggle}`
+    }
     const tabsHTML = libItems.length > 0 && extItems.length > 0
-      ? `<div class="rec-tabs" role="tablist">
-          <button type="button" class="chip${recTab === 'library' ? ' is-active' : ''}" data-rec-tab="library" aria-pressed="${recTab === 'library'}">书库可直读 <span class="chip-count">${libItems.length}</span></button>
-          <button type="button" class="chip${recTab === 'external' ? ' is-active' : ''}" data-rec-tab="external" aria-pressed="${recTab === 'external'}">站外补充 <span class="chip-count">${extItems.length}</span></button>
-        </div>`
-      : ''
-    const toggleHTML = activeItems.length > collapsedLimit
-      ? `<button type="button" class="icon-btn is-subtle rec-toggle-btn" data-rec-toggle>${recExpanded ? '收起推荐' : `展开其余 ${remaining} 条`}</button>`
-      : ''
+      ? `<ui-tabs default-value="${recTab}">
+          <ui-tabs-list class="rec-tabs" aria-label="推荐来源">
+            <ui-tabs-tab value="library"><button type="button" class="chip" data-rec-tab="library">书库可直读 <span class="chip-count">${libItems.length}</span></button></ui-tabs-tab>
+            <ui-tabs-tab value="external"><button type="button" class="chip" data-rec-tab="external">站外补充 <span class="chip-count">${extItems.length}</span></button></ui-tabs-tab>
+          </ui-tabs-list>
+          <ui-tabs-panel keep-mounted value="library"></ui-tabs-panel>
+          <ui-tabs-panel keep-mounted value="external"></ui-tabs-panel>
+        </ui-tabs>`
+      : '<div data-rec-panel></div>'
     recSlot.innerHTML = `<div class="section-head rec-head">
         <span class="section-label rec-label" title="项目推荐 · ${html(recommendations.projectLabel)}">项目推荐 · ${html(recommendations.projectLabel)}</span>
         <div class="rec-actions">${refreshBtn}<button type="button" class="icon-btn is-subtle rec-head-btn" data-clear-recs>清空</button></div>
       </div>
       ${recommendations.summary ? `<p class="rec-summary">${html(recommendations.summary)}</p>` : ''}
-      ${tabsHTML}
-      <div class="rec-list">${visibleItems.map(recommendationCard).join('')}</div>
-      ${toggleHTML}`
+      ${tabsHTML}`
+    const tabs = recSlot.querySelector('ui-tabs')
+    function renderPanel() {
+      const target = recSlot.querySelector<HTMLElement>(tabs ? `ui-tabs-panel[value="${recTab}"]` : '[data-rec-panel]')!
+      target.innerHTML = panel(recTab === 'library' ? libItems : extItems, recExpanded)
+      const toggle = target.querySelector<HTMLButtonElement>('[data-rec-toggle]')
+      if (toggle) toggle.onclick = () => {
+        recExpanded = !recExpanded
+        renderPanel()
+        target.querySelector<HTMLButtonElement>('[data-rec-toggle]')?.focus({ preventScroll: true })
+      }
+      for (const button of recSlot.querySelectorAll<HTMLElement>('[data-rec-tab]')) {
+        button.classList.toggle('is-active', button.dataset.recTab === recTab)
+      }
+    }
+    tabs?.addEventListener('valuechange', ({ detail: { value } }) => {
+      if (value !== 'library' && value !== 'external') return
+      tabs.querySelector(`ui-tabs-panel[value="${recTab}"]`)?.replaceChildren()
+      recTab = value
+      recExpanded = false
+      renderPanel()
+    })
+    renderPanel()
   }
 
   function renderChips() {
@@ -198,18 +224,36 @@ export function mountShelf(
       ? undefined
       : (state.epubCount ?? 0) + (state.pdfCount ?? 0) + (state.markdownCount ?? 0)
     view.querySelector('[data-epubs]')!.textContent = allCount === undefined ? '文献库' : `${allCount} 册`
-    const chip = (label: string, key: string, active: boolean, count?: number) =>
-      `<button type="button" class="chip${active ? ' is-active' : ''}" data-chip="${html(key)}" aria-pressed="${active}">${html(label)}${count === undefined ? '' : ` <span class="chip-count">${count}</span>`}</button>`
-    chips.innerHTML = chip('全部', 'all', filter === 'all' && !collectionKey, allCount) +
-      chip('最近阅读', 'recent', filter === 'recent', recent.length) +
-      chip('EPUB', 'epub', filter === 'epub', state.epubCount) +
-      chip('PDF', 'pdf', filter === 'pdf', state.pdfCount) +
-      chip('本地 MD', 'markdown', filter === 'markdown', state.markdownCount) +
-      featured.map(collection => chip(collection.name, collection.key, collectionKey === collection.key, collection.epubCount)).join('') +
+    const focused = chips.querySelector(':focus')
+    const selected = collectionKey ? `collection:${collectionKey}` : filter
+    const chip = (label: string, key: string, count?: number, value = key) =>
+      `<ui-segmented-control-item as-child value="${html(value)}"><button type="button" class="chip${value === selected ? ' is-active' : ''}" data-chip="${html(key)}">${html(label)}${count === undefined ? '' : ` <span class="chip-count">${count}</span>`}</button></ui-segmented-control-item>`
+    const hasChip = !collectionKey || featured.some(collection => collection.key === collectionKey)
+    chips.innerHTML = `<ui-segmented-control style="display:contents" aria-label="书库筛选"${hasChip ? ` default-value="${html(selected)}"` : ''}>` +
+      chip('全部', 'all', allCount) +
+      chip('最近阅读', 'recent', recent.length) +
+      chip('EPUB', 'epub', state.epubCount) +
+      chip('PDF', 'pdf', state.pdfCount) +
+      chip('本地 MD', 'markdown', state.markdownCount) +
+      featured.map(collection => chip(collection.name, collection.key, collection.epubCount, `collection:${collection.key}`)).join('') +
+      '</ui-segmented-control>' +
       (collections.length > 2 || collections.some(c => c.children?.length)
         ? `<select class="chip collection-select" aria-label="更多 Zotero 集合"><option value="">更多集合</option>${collectionOptions(collections)}</select>` : '')
     const select = chips.querySelector('select')
     if (select) select.value = collectionKey
+    const control = chips.querySelector('ui-segmented-control')!
+    control.addEventListener('valuechange', ({ detail: { value } }) => {
+      if (!value) return
+      filter = isShelfFilter(value) ? value : 'all'
+      collectionKey = value.startsWith('collection:') ? value.slice('collection:'.length) : ''
+      if (select) select.value = collectionKey
+      for (const item of control.querySelectorAll('ui-segmented-control-item')) {
+        item.querySelector('button')!.classList.toggle('is-active', item.getAttribute('value') === value)
+      }
+      refilter()
+    })
+    if (focused instanceof HTMLSelectElement) select?.focus()
+    else if (focused) control.querySelector<HTMLButtonElement>('button.is-active, button[tabindex="0"]')?.focus({ preventScroll: true })
   }
 
   function renderResume() {
@@ -282,26 +326,11 @@ export function mountShelf(
   }
 
   search.oninput = () => { query = search.value; refilter(true) }
-  chips.onclick = event => {
-    const target = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('[data-chip]') : null
-    if (!target) return
-    const key = target.dataset.chip
-    if (!key) return
-    const nextFilter: ShelfFilter = isShelfFilter(key) ? key : 'all'
-    const nextCollection = featured.some(collection => collection.key === key) ? key : ''
-    if (nextFilter === filter && nextCollection === collectionKey) return
-    filter = nextFilter
-    collectionKey = nextCollection
-    renderChips()
-    chips.querySelector<HTMLButtonElement>('[aria-pressed="true"]')?.focus()
-    refilter()
-  }
   chips.onchange = event => {
     if (!(event.target instanceof HTMLSelectElement)) return
     filter = 'all'
     collectionKey = event.target.value
     renderChips()
-    chips.querySelector('select')?.focus()
     refilter()
   }
   more.onclick = () => void load(true)
@@ -384,15 +413,6 @@ export function mountShelf(
       void sendPromptWithFeedback(button, buildDiscoverPrompt(), icon('sparkles', 13))
     } else if (button.hasAttribute('data-clear-recs')) {
       void clearRecommendations(button)
-    } else if (button.dataset.recTab === 'library' || button.dataset.recTab === 'external') {
-      if (recTab !== button.dataset.recTab) {
-        recTab = button.dataset.recTab
-        recExpanded = false
-        renderRecommendations()
-      }
-    } else if (button.hasAttribute('data-rec-toggle')) {
-      recExpanded = !recExpanded
-      renderRecommendations()
     } else if (button.dataset.importRec) {
       const targetItem = recommendations?.items.find(item => item.id === button.dataset.importRec)
       if (targetItem) void sendPromptWithFeedback(button, buildExternalImportPrompt(targetItem), icon('plus', 12))
