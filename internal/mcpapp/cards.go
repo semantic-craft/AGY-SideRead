@@ -112,6 +112,16 @@ type ListCardsOutput struct {
 	HasMore bool                `json:"hasMore,omitempty"`
 }
 
+func cardItemKey(book zotero.BookItem, key string) (string, error) {
+	if key == "" {
+		return book.ItemKey(), nil
+	}
+	if key != book.ParentItemKey && key != book.AttachmentKey {
+		return "", fmt.Errorf("%w: card itemKey does not belong to this document", ErrInvalidInput)
+	}
+	return key, nil
+}
+
 func (a *App) upsertCard(ctx context.Context, in UpsertCardInput) (CardOutput, error) {
 	if store.IsReadOnlyCardID(in.ID) {
 		return CardOutput{}, fmt.Errorf("%w: zotero-readonly annotations cannot be modified", ErrPolicyDenied)
@@ -127,11 +137,9 @@ func (a *App) upsertCard(ctx context.Context, in UpsertCardInput) (CardOutput, e
 	if err != nil {
 		return CardOutput{}, err
 	}
-	if in.ItemKey != "" && in.ItemKey != book.ParentItemKey && in.ItemKey != book.AttachmentKey {
-		return CardOutput{}, fmt.Errorf("%w: card itemKey does not belong to this document", ErrInvalidInput)
-	}
-	if in.ItemKey == "" {
-		in.ItemKey = book.ItemKey()
+	in.ItemKey, err = cardItemKey(book, in.ItemKey)
+	if err != nil {
+		return CardOutput{}, err
 	}
 	anchors := make([]store.CardAnchor, len(in.Anchors))
 	for i, anc := range in.Anchors {

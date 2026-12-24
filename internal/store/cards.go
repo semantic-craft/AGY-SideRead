@@ -227,6 +227,22 @@ func migrateHighlightsToCards(ctx context.Context, conn *sql.Conn) error {
 }
 
 func (s *Store) UpsertCard(ctx context.Context, c ReadingCard) (ReadingCard, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return ReadingCard{}, err
+	}
+	defer tx.Rollback()
+	saved, err := upsertCardTx(ctx, tx, c, 0)
+	if err != nil {
+		return ReadingCard{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return ReadingCard{}, err
+	}
+	return saved, nil
+}
+
+func upsertCardTx(ctx context.Context, tx *sql.Tx, c ReadingCard, createdAt int64) (ReadingCard, error) {
 	if c.SourceOrigin == "zotero-readonly" || IsReadOnlyCardID(c.ID) {
 		return ReadingCard{}, errors.New("zotero-readonly annotations cannot be modified")
 	}
@@ -278,13 +294,10 @@ func (s *Store) UpsertCard(ctx context.Context, c ReadingCard) (ReadingCard, err
 		return ReadingCard{}, err
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return ReadingCard{}, err
-	}
-	defer tx.Rollback()
-
 	now := time.Now().UnixMilli()
+	if createdAt == 0 {
+		createdAt = now
+	}
 	err = tx.QueryRowContext(ctx, `INSERT INTO cards(id,doc_id,item_key,board_id,group_id,sort_order,role,color,title,body_markdown,source_origin,pin_json,created_at,updated_at)
 		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET item_key=excluded.item_key,board_id=excluded.board_id,group_id=excluded.group_id,
@@ -293,7 +306,7 @@ func (s *Store) UpsertCard(ctx context.Context, c ReadingCard) (ReadingCard, err
 		WHERE cards.doc_id=excluded.doc_id AND cards.source_origin='local'
 		RETURNING created_at,updated_at`,
 		c.ID, c.DocID, c.ItemKey, c.BoardID, c.GroupID, c.SortOrder, c.Role, c.Color, c.Title, c.BodyMarkdown,
-		c.SourceOrigin, string(pinJSON), now, now).Scan(&c.CreatedAt, &c.UpdatedAt)
+		c.SourceOrigin, string(pinJSON), createdAt, now).Scan(&c.CreatedAt, &c.UpdatedAt)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ReadingCard{}, fmt.Errorf("%w: card ID belongs to another document", ErrInvalidInput)
@@ -332,9 +345,6 @@ func (s *Store) UpsertCard(ctx context.Context, c ReadingCard) (ReadingCard, err
 		}
 	}
 
-	if err := tx.Commit(); err != nil {
-		return ReadingCard{}, err
-	}
 	return c, nil
 }
 
@@ -377,13 +387,25 @@ func (s *Store) DeleteCard(ctx context.Context, id string) error {
 		return err
 	}
 	defer tx.Rollback()
+	if err := deleteCardTx(ctx, tx, id); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func deleteCardTx(ctx context.Context, tx *sql.Tx, id string) error {
 	if _, err := tx.ExecContext(ctx, "DELETE FROM cards WHERE id=?", id); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, "DELETE FROM highlights WHERE id=?", id); err != nil {
 		return err
 	}
-	return tx.Commit()
+	return nil
+}
+
+type cardQuerier interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
 func (s *Store) Cards(ctx context.Context, f CardsFilter) ([]ReadingCard, error) {
@@ -422,13 +444,17 @@ func (s *Store) Cards(ctx context.Context, f CardsFilter) ([]ReadingCard, error)
 		args = append(args, f.BoardID)
 	}
 
+	return queryCards(ctx, s.db, strings.Join(clauses, " AND "), args)
+}
+
+func queryCards(ctx context.Context, db cardQuerier, where string, args []any) ([]ReadingCard, error) {
 	query := `SELECT c.id,c.doc_id,c.item_key,c.board_id,c.group_id,c.sort_order,c.role,c.color,c.title,c.body_markdown,c.source_origin,c.pin_json,c.created_at,c.updated_at FROM cards c`
-	if len(clauses) > 0 {
-		query += " WHERE " + strings.Join(clauses, " AND ")
+	if where != "" {
+		query += " WHERE " + where
 	}
 	query += " ORDER BY c.sort_order ASC, c.created_at ASC, c.rowid ASC"
 
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -464,7 +490,7 @@ func (s *Store) Cards(ctx context.Context, f CardsFilter) ([]ReadingCard, error)
 		batch := ids[start:min(start+batchSize, len(ids))]
 		placeholders := strings.Repeat("?,", len(batch))
 		placeholders = placeholders[:len(placeholders)-1]
-		arows, err := s.db.QueryContext(ctx, `SELECT card_id,id,doc_id,chapter_href,kind,start_block_id,end_block_id,exact,prefix,suffix,page_index,page_label,rects_json,crop_asset_href
+		arows, err := db.QueryContext(ctx, `SELECT card_id,id,doc_id,chapter_href,kind,start_block_id,end_block_id,exact,prefix,suffix,page_index,page_label,rects_json,crop_asset_href
 			FROM card_anchors WHERE card_id IN (`+placeholders+`) ORDER BY card_id, position ASC`, batch...)
 		if err != nil {
 			return nil, err
@@ -539,10 +565,14 @@ func sanitizeFolds(folds []CollapseRange) ([]CollapseRange, error) {
 }
 
 func (s *Store) ReaderState(ctx context.Context, docID string) (DocReaderState, error) {
+	return readerState(ctx, s.db, docID)
+}
+
+func readerState(ctx context.Context, db cardQuerier, docID string) (DocReaderState, error) {
 	st := DefaultReaderState(docID)
 	var squeeze int
 	var foldsRaw, dogEarsRaw, groupsRaw string
-	err := s.db.QueryRowContext(ctx, `SELECT pdf_mode,context_window,highlight_squeeze,folds_json,dog_ears_json,groups_json,updated_at
+	err := db.QueryRowContext(ctx, `SELECT pdf_mode,context_window,highlight_squeeze,folds_json,dog_ears_json,groups_json,updated_at
 		FROM doc_reader_state WHERE doc_id=?`, docID).
 		Scan(&st.PDFMode, &st.ContextWindow, &squeeze, &foldsRaw, &dogEarsRaw, &groupsRaw, &st.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -610,22 +640,9 @@ func (s *Store) SaveReaderState(ctx context.Context, st DocReaderState) error {
 		}
 		dogEars[i] = d
 	}
-	if len(st.Groups) > 200 {
-		return fmt.Errorf("%w: too many card groups", ErrInvalidInput)
-	}
-	groups := make([]CardGroup, len(st.Groups))
-	for i, g := range st.Groups {
-		g.Title = strings.TrimSpace(g.Title)
-		if g.ID == "" {
-			g.ID = rand.Text()
-		}
-		if g.Color == "" {
-			g.Color = "amber"
-		}
-		if !validColor(g.Color) {
-			return fmt.Errorf("%w: invalid card group color", ErrInvalidInput)
-		}
-		groups[i] = g
+	groups, err := sanitizeGroups(st.Groups)
+	if err != nil {
+		return err
 	}
 	foldsJSON, err := json.Marshal(folds)
 	if err != nil {
@@ -654,4 +671,25 @@ func (s *Store) SaveReaderState(ctx context.Context, st DocReaderState) error {
 		WHERE excluded.updated_at >= doc_reader_state.updated_at`,
 		st.DocID, st.PDFMode, st.ContextWindow, squeeze, string(foldsJSON), string(dogEarsJSON), string(groupsJSON), st.UpdatedAt)
 	return err
+}
+
+func sanitizeGroups(input []CardGroup) ([]CardGroup, error) {
+	if len(input) > 200 {
+		return nil, fmt.Errorf("%w: too many card groups", ErrInvalidInput)
+	}
+	groups := make([]CardGroup, len(input))
+	for i, g := range input {
+		g.Title = strings.TrimSpace(g.Title)
+		if g.ID == "" {
+			g.ID = rand.Text()
+		}
+		if g.Color == "" {
+			g.Color = "amber"
+		}
+		if !validColor(g.Color) {
+			return nil, fmt.Errorf("%w: invalid card group color", ErrInvalidInput)
+		}
+		groups[i] = g
+	}
+	return groups, nil
 }
