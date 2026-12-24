@@ -2,6 +2,7 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+PLUGIN_SRC="$REPO_ROOT/plugins/agy"
 PLUGIN_DIR="${AGY_PLUGIN_DIR:-$HOME/.gemini/config/plugins/agy-sideread}"
 CLI_BIN_DIR="${AGY_CLI_BIN_DIR:-$HOME/.local/bin}"
 CLI_LINK="$CLI_BIN_DIR/agy-sideread"
@@ -65,16 +66,13 @@ mkdir -p bin
 CGO_ENABLED=0 go build -trimpath -o ./bin/agy-sideread ./cmd/agy-sideread
 
 mkdir -p "$PLUGIN_DIR/bin" "$PLUGIN_DIR/assets"
-cp ./plugin.json "$PLUGIN_DIR/plugin.json"
-cp ./mcp_config.json "$PLUGIN_DIR/mcp_config.json"
+cp "$PLUGIN_SRC/plugin.json" "$PLUGIN_SRC/mcp_config.json" "$PLUGIN_DIR/"
 cp ./assets/logo.svg "$PLUGIN_DIR/assets/logo.svg"
 cp ./bin/agy-sideread "$PLUGIN_DIR/bin/agy-sideread.tmp"
 chmod 755 "$PLUGIN_DIR/bin/agy-sideread.tmp"
 mv -f "$PLUGIN_DIR/bin/agy-sideread.tmp" "$PLUGIN_DIR/bin/agy-sideread"
 rm -rf "$PLUGIN_DIR/skills"
-if [[ -d ./skills ]]; then
-  cp -R ./skills "$PLUGIN_DIR/skills"
-fi
+cp -R "$PLUGIN_SRC/skills" "$PLUGIN_DIR/skills"
 
 if [[ "$LINK_CLI" -eq 1 ]]; then
   mkdir -p "$CLI_BIN_DIR"

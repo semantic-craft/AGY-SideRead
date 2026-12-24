@@ -1,0 +1,51 @@
+# SideRead for Codex
+
+## Overview
+
+在写作对话中点引文，右侧打开原书并短暂高亮。你也可以从书架选书、查原文，选中一段写下感想，再把摘录卡复制到对话框。两端共用阅读代码，插件的启动配置、技能和默认笔记目录各自独立。需要 Antigravity 时请看 [AGY 指南](../agy/README.md)。
+
+## 安装与卸载
+
+在仓库根目录执行。安装需要 Go、Python 3 与 Codex CLI，运行完整检查还需要 Node.js 和 npm。
+
+```sh
+./scripts/check
+./scripts/install-codex
+```
+
+安装器根据[市场清单](./marketplace.json)在本机创建 `sideread-local` 市场，注册 `sideread@sideread-local`。卸载用 `codex plugin remove sideread@sideread-local`。笔记目录独立于插件安装目录。
+
+## 已有对话中启用或升级
+
+桌面端可能保留当前对话的旧服务连接或旧面板。若点击引文打开普通网页、出现 “Couldn’t display SideRead” 或仍显示旧界面，请先保存笔记，关闭旧的 SideRead 标签和失败的引文网页。在 Settings → Plugins 中关闭再启用 SideRead，等插件列表刷新后回到原对话，重新点击原来的引文。无需复制对话或重建索引。若主机仍未加载插件，可按 [OpenAI 本地插件说明](https://developers.openai.com/plugins/build/plugins) 重启桌面端。
+
+可通过原版页按钮的提示“按 PDF 字符坐标选文”确认当前页已加载字符坐标。安装器只能检查 CLI 注册，无法替运行中的桌面端重载插件或授权链接。
+
+第一次点击引文时，若 Codex 询问是否允许 `agy-sideread` 打开 `sideread.invalid`，可选 **Always allow** 记住选择，或选 **Allow once** 仅允许本次。这个保留域名由桌面端交给本地阅读器处理。授权与本机能否核对这条引文是两件事。
+
+## 查原文
+
+1. 在对话的面板菜单选择 SideRead，或让 Codex “打开 SideRead 书架”。在书架搜索书名，选择对应 PDF。没有 Zotero 时仍可用本地 PDF 或 Markdown。
+2. 选择放大镜，输入问题，按“查原文”。混合检索只在提交时请求语义服务。手动切到“全书查词”或“本页”可离线逐字搜索。混合检索只返回原文候选，相关性和署名需要对照原书判断。
+3. 点原文跳转，短暂高亮不会创建笔记。原版页可以直接选文，点击“笔记”保存摘录和感想，点“复制”即可粘回对话。缺少可信行坐标的段落会停用原版划选，此时可切到流式重排选文。点击书架返回按钮可另开一本书，点击书名标签切回。侧栏在当前实例记住近期搜索，卡片与阅读进度保存在本机。
+4. 在对话中通过 `sideread_reference` 为已核对的段落生成本机链接。已授权的桌面端可经 [OpenAI 深度链接及标签复用协议](https://github.com/openai/mcp-extensions/blob/main/docs/spec.md#deep-link-entrypoint) 将同书的后续链接交给已有标签。若未接管链接，可将链接粘贴进书架搜索框。链接使用保留域名，不提供公网网页。换设备或换版本需重新核对。“复制”只把摘录、出处和感想写入剪贴板。支持消息功能的宿主还会提供单独的“提问”操作。
+
+## Interface
+
+- [插件清单](./.codex-plugin/plugin.json) 指向 [Codex 阅读技能](./skills/sideread/SKILL.md) 和安装时生成的 `.mcp.json`。[.codex-plugin/plugin.json:mcpServers] [../../scripts/install-codex:SIDEREAD_PLUGIN_VERSION]
+- `launch` 选择 Codex 模式并执行同目录的 `reader`。自定义检索程序通过 `SIDEREAD_PASSAGES` 指定，默认调用 `query`。检索程序通过 JSON 返回候选页、文本、命中渠道与关键词，接口不依赖桌面宿主。[../../internal/discovery/search.go:Candidate] [launch:SIDEREAD_HOST] [launch:SIDEREAD_PASSAGES]
+- 由 [MCP 服务](../../internal/mcpapp/README.md) 注册 `sideread_reference` 和侧栏专用的 `sideread_app_resolve_link`、`sideread_app_passages`、`sideread_app_citation`。[../../internal/mcpapp/codex.go:registerCodex]
+
+## Invariants
+
+- [引文定位](../../internal/passage/README.md) 以本机原书为准。链接须在本机有对应记录，文件或段落摘要不符时需重新核对。复制 PDF 摘录时，每段选文都要在该页唯一匹配才能使用该页的出处信息。[../../internal/mcpapp/codex.go:resolveLink] [../../internal/mcpapp/passages.go:citation] [../../internal/passage/locate.go:ContainsAll]
+- [检索适配](../../internal/discovery/README.md) 按条目、附件和 PDF 摘要匹配版本。混合检索失败时可回退到关键词，缺少可用索引时首批查询可回退到当前 PDF 的本地查词。每个服务实例最多保留 4 份排名，单份有效期为 10 分钟。翻页复用原排序，缓存过期或被淘汰后需重新提交。[../../internal/discovery/search.go:Searcher.Find] [../../internal/mcpapp/passages.go:passages]
+
+## Side Effects
+
+- 默认数据目录是 `${XDG_DATA_HOME:-$HOME/.local/share}/codex-sideread`。显式设置 `AGY_SIDEREAD_DATA_DIR` 会覆盖默认值。引文记录写在该目录下的 `references/`，链接中不包含书名、原文或本地文件路径。[launch:AGY_SIDEREAD_DATA_DIR] [../../internal/mcpapp/codex.go:makeReference]
+- 默认的 `query` 调用 [research-infra 的 zfulltext](https://github.com/semantic-craft/research-infra/tree/main/tools/zotero-vector)。仅混合查询通过 `with-secrets` 为子进程提供 Gemini 凭据。语义服务接收问题，阅读器交给查询程序的是版本标识和问题，不含感想或整本 PDF。向量库的构建、更新和同步归外部工具管理。无需启动 Glaux Reader 或 Zotero Bridge 即可在本地阅读。[query:--mode] [../../internal/discovery/command.go:Command.Search]
+
+## Verification
+
+在仓库根目录执行 `./scripts/check`，安装后执行 `codex mcp get sideread --json`。桌面验收时，先点引文核对原段，再点同书另一处确认复用标签。接着检索、跨行选文、写感想并复制到空白输入框，核对原文、篇名、作者、书页及 PDF 页码。缺少可靠署名或印刷页码时应保留待核状态。

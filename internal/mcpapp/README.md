@@ -1,0 +1,28 @@
+# mcpapp
+
+## Overview
+
+组织 SideRead 的 MCP 服务。模型和侧栏共享书库、文档缓存与本地状态，各自使用不同的工具入口。修改工具时先看注册位置和可见范围，再追到对应处理函数。
+
+## Interface
+
+- `New` 或 `NewWithOptions` 创建 `App`。`Run` 使用 stdio，`Connect` 接受指定的 MCP 传输，结束时调用 `Close`。[server.go:New] [server.go:NewWithOptions] [server.go:App.Run] [server.go:App.Connect] [server.go:App.Close]
+- `open_sideread` 连接阅读界面。默认注册 Antigravity 侧栏和全局入口。Codex 注册会话和深链接入口，另提供 `sideread_reference` 以及侧栏专用的 `resolve_link`、`citation`、`passages` 操作。侧栏专用工具统一带 `sideread_app_` 前缀。[server.go:App.registerTools] [server.go:addAppTool] [codex.go:App.registerCodex]
+- `OpenSideRead`、`ListLibrary` 和 `ReadingContext` 可直接调用。`sideread_query` 由 `Query` 分派快照、目录、章节、搜索、卡片与提纲查询。`sideread_act` 由 `Act` 分派卡片写入和删除、进度保存与阅读状态更新。[books.go:App.OpenSideRead] [books.go:App.ListLibrary] [reading.go:App.ReadingContext] [agent.go:App.Query] [agent.go:App.Act]
+
+## Invariants
+
+- 允许目录限制本地 Markdown 和 PDF，`zotero:` 文档走书库路径。向模型返回标记为不可信的文档内容时添加提示和 `untrustedContent` 元数据，侧栏专用结果跳过文本副本。[policy.go:App.checkBookPolicy] [policy.go:App.pdfPath] [server.go:buildToolResult]
+- Zotero PDF 批注可与本地卡片合并展示，但不能修改或删除。模型调用 `delete_card` 时，首次返回 `confirmation_required`，再次调用须带 120 秒内有效、绑定操作、文档及卡片的一次性令牌。侧栏的 `sideread_app_delete_card` 直接删除本地卡片。[cards.go:App.collectCards] [cards.go:App.upsertCard] [cards.go:App.deleteCard] [agent.go:App.actDeleteCard] [confirm.go:confirmTTL] [confirm.go:confirmStore.Issue] [confirm.go:confirmStore.Consume]
+- PDF 段落翻页时沿用 `ranking`，将上次的 `nextOffset` 作为本次的 `offset`，因为偏移量包含已核查但无法定位的候选。首次缺少同版本排名时改用本地搜索。侧栏请求 `citation` 时须确认每段选文在当前页唯一出现。[passages.go:App.passages] [passages.go:App.citation]
+- Codex 引文链接只引用本机记录。解析时重读原文件和目标块，文档或段落摘要有变化即拒绝跳转。[codex.go:App.checkedReference] [codex.go:App.resolveLink]
+
+## Side Effects
+
+- 初始化会打开 SideRead 数据库。即使指定 `ReadOnly`，数据库缺失或未初始化时也会回退到可写打开。打开书籍会索引首个显示的章节并更新最近阅读。全书搜索按需建索引，PDF 的索引状态区分 Darkline 与内置引擎。[server.go:NewWithOptions] [books.go:App.openBook] [reading.go:App.searchBook] [reading.go:pdfIndexStamp]
+- `sideread_set_recommendations` 会替换书架推荐。传入 `clear: true` 或空的 `items` 都会清空推荐，调用前应先核对候选列表。[recommendations.go:App.setRecommendations]
+- 持久化确认令牌时使用进程内互斥锁和文件锁。Codex 在数据目录的 `references` 下保存引文标识和摘要。配置段落命令后，语义检索可能将问题发送给嵌入服务。[confirm.go:confirmStore.withLock] [codex.go:App.configureCodex] [codex.go:App.makeReference] [codex.go:App.registerCodex]
+
+## Verification
+
+- 在仓库根目录运行 `go test ./internal/mcpapp`。

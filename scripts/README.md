@@ -1,0 +1,29 @@
+# SideRead 的构建与安装
+
+## Overview
+
+两套安装器都从 `cmd/agy-sideread` 构建程序，各自打包宿主需要的文件。下列命令在仓库根目录执行。改动前端后先运行 `./scripts/check`，让新界面进入 Go 嵌入资源。
+
+## Interface
+
+| 目标 | 命令 | 打包内容 |
+| --- | --- | --- |
+| Antigravity（AGY） | `./scripts/install` | [AGY 插件目录](../plugins/agy/README.md)内的清单、MCP 配置、技能，共享图标和 `bin/agy-sideread` [install:PLUGIN_DIR] |
+| Codex | `./scripts/install-codex` | [Codex 插件目录](../plugins/codex/README.md)、图标、`reader`，以及在安装目录生成的 `.mcp.json` [install-codex:plugin] |
+| 本地校验 | `./scripts/check` | Go 静态检查与竞态测试、前端类型检查与测试、打包、二进制构建及 MCP stdio 冒烟测试 [check:TestStdioBinarySmoke] |
+
+## Invariants
+
+- AGY 通过 `${PLUGIN_ROOT}` 找程序，通过 `${PLUGIN_DATA}` 指定数据目录。修改推荐工作流请看 [AGY 技能](../plugins/agy/skills/sideread-recommend/SKILL.md)。[../plugins/agy/mcp_config.json:--data-dir]
+- Codex 使用绝对启动路径，安装器从插件清单读取版本，注册后比对启用状态、启动路径和版本。桌面端的授权和旧标签重载需另行验证。[install-codex:SIDEREAD_PLUGIN_VERSION]
+- 两个安装器都直接执行 Go 构建。更新界面的步骤在检查脚本中。[check:build] [install:CGO_ENABLED] [install-codex:CGO_ENABLED]
+
+## Side Effects
+
+- **AGY** 默认写入 `~/.gemini/config/plugins/agy-sideread`，更新时替换其中的 `skills/`。`--link-cli` 可在 `~/.local/bin` 创建或替换同名链接。卸载会删除整个目标插件目录，仅在链接指向该安装时移除链接。自定义 `AGY_PLUGIN_DIR` 时先用 `./scripts/install --dry-run --uninstall` 核对目标。[install:--uninstall] [install:cli_link_matches]
+- **Codex** 在 `${XDG_DATA_HOME:-$HOME/.local/share}/sideread-marketplace` 写入市场清单和插件文件，调用 Codex CLI 添加市场与插件。[install-codex:market]
+- **检查** 可能安装前端依赖，并更新嵌入页面及本地二进制。[check:npm] [check:CGO_ENABLED]
+
+## Verification
+
+在仓库根目录运行 `./scripts/check`。只预览 AGY 安装布局可用 `./scripts/install --dry-run`。核对 Codex 注册用 `codex mcp get sideread --json`。

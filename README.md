@@ -1,8 +1,8 @@
 <div align="center">
   <img src="./assets/logo.svg" width="96" height="96" alt="AGY-SideRead logo" />
   <h1>AGY-SideRead</h1>
-  <p><strong>Local-first Antigravity MCP App active-reading side pane for Zotero EPUBs, Zotero and local PDFs, and local Markdown files.</strong></p>
-  <p>Read papers, monographs, and design specs beside your chat, link multi-anchor excerpts onto floating Quick-Look cards, fold prose to compare passages, and attach structured card outlines to the conversation.</p>
+  <p><strong>Read, annotate and cite sources beside a Codex or Antigravity conversation.</strong></p>
+  <p>Collect passages from papers, books and design documents on one card. Fold intervening text to compare sources and arrange cards into an outline.</p>
 
   <p>
     <strong>English</strong> | <a href="./README.zh-CN.md">简体中文</a>
@@ -10,16 +10,25 @@
 
   <p>
     <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-b45309.svg" alt="License: MIT" /></a>
-    <img src="https://img.shields.io/badge/Antigravity-MCP%20App-575047.svg" alt="Antigravity MCP App" />
-    <img src="https://img.shields.io/badge/Go-1.27%2B-00ADD8.svg" alt="Go 1.27+" />
+    <img src="https://img.shields.io/badge/Codex%20%2B%20Antigravity-MCP%20App-575047.svg" alt="Codex and Antigravity MCP App" />
+    <img src="https://img.shields.io/badge/Go-1.27.4%2B-00ADD8.svg" alt="Go 1.27.4+" />
     <img src="https://img.shields.io/badge/runtime-single%20binary%20%C2%B7%20local--first-2f6f4e.svg" alt="Single binary, local-first" />
   </p>
 </div>
 
-**Codex desktop** · [Install SideRead and configure optional hybrid PDF search](codex/README.md). Only explicit hybrid queries use the external embedding service. The offline guarantees below cover the Antigravity package.
+## System Overview
+
+SideRead opens Zotero EPUBs and PDFs, local PDFs and Markdown beside a conversation. The two plugins build the same Go reader and embed the same UI. Choose the installer for your host from the repository root.
+
+| Host | Install | Start here | Default reading data |
+| --- | --- | --- | --- |
+| [Codex desktop](./plugins/codex/README.md) | `./scripts/install-codex` | Click a verified citation or open the shelf from the panel menu | `$XDG_DATA_HOME/codex-sideread` |
+| [Antigravity (AGY)](./plugins/agy/README.md) | `./scripts/install` | Refresh MCP servers and open **Plugins → SideRead** | `${PLUGIN_DATA}` |
+
+Both plugins can read the same books. Each keeps its own progress and cards by default. Codex uses `~/.local/share` if `XDG_DATA_HOME` is unset. See [build and install](./scripts/README.md) for the files each installer writes.
 
 > [!NOTE]
-> AGY-SideRead is an independent open-source community plugin. It is not affiliated with or endorsed by Google, Antigravity, or Zotero.
+> AGY-SideRead is an independent community project. It has no affiliation with Google, OpenAI, Antigravity or Zotero.
 
 ## Preview
 
@@ -45,44 +54,33 @@
 
 <sub>All preview screenshots use synthetic sample books and metadata.</sub>
 
-## Why SideRead
-
-Reading academic papers, legal treatises, or engineering specs while working with an AI assistant often forces window switching and manual copy-pasting. AGY-SideRead compiles into a single zero-CGO Go binary that mounts directly inside the Antigravity `aux_pane` side pane and `global` sidebar.
-
-- **Zero Zotero lock contention.** SideRead copies `zotero.sqlite` into an atomic private WAL snapshot keyed by file modification time and byte size, so a running Zotero desktop app is never locked or modified. Existing Zotero PDF highlights, comments, and image selections in `itemAnnotations` appear automatically as read-only cards that you can clone into editable local cards in one click.
-- **Dual-engine PDF pipeline in a single pure-Go binary.** `readium/go-toolkit` parses EPUBs, `yuin/goldmark` renders GFM Markdown, and `klippa-app/go-pdfium` runs PDFium inside an in-process WebAssembly runtime (`builtin`) with document-sampled typography measures, repeating header/footer furniture stripping, TeX/CJK word-gap reconstruction, two-column reading order, structured headings/lists/code/tables/footnotes, and figure region cropping with zero CGO. When an optional local `darkline` CLI is detected on `PATH`, SideRead automatically upgrades eligible pages to `reader.flow/1` windowed reflow while falling back seamlessly to PDFium on fixed-layout pages, and runs offline OCR on scanned image-only pages via `darkline ocr --force` or macOS Apple `Vision` cached in SQLite.
-- **Built for strict CSP.** Vite bundles the frontend into one inline `pane.html` embedded via `//go:embed` with no nested `<iframe>`, no local HTTP or WebSocket listener, and bounded `data:` URI image loading over app-only MCP tool calls.
-
-## Active reading pillars
-
-SideRead implements four concrete mechanisms for active document synthesis:
-
-- **Annotation.** Native `CSS.highlights` paints amber, sage, sky, and rose text highlights without mutating prose DOM, backed by fine-grained `.pdf-text-line` geometry on original PDF pages and quote-context relocation across reflow upgrades. Readers can drag across multiple blocks in reflowed prose, switch PDFs between original page view (with Oklab semantic PDF dark mode that protects color charts and photos, plus `130%`/`160%` high-DPI viewport tiles) and reflowed view, draw `Alt`-drag area crops around PDF figures or equations, and attach multiple anchors across pages, chapters, or separate books onto a single card.
-- **Extraction.** Any text selection, PDF figure crop, or synthesis note can be pinned to the floating Quick-Look Pin Layer above the document. Floating cards support pointer drag and resize, minimization into a top-right dock pill via `Alt+Space`, and cross-book global pinning so an active synthesis card stays open while you switch sources.
-- **Navigation.** Three dog-ear bookmark slots on the bottom rail save and restore both the exact block offset and the active set of manual paragraph folds in one click. Switching a PDF between original page view and reflowed prose relocates the active paragraph and marks the landing block for 2 seconds (`data-sr-landed="1"`). The reader also includes `Cmd/Ctrl+F` in-page search across prose and PDF line layers, a 20-origin jump-back stack, and inline footnote or cross-chapter previews that can be pinned straight to the floating layer.
-- **Organization.** Reflowed chapters support 1D manual block collapsing, automatic intermediate-block folding to view multi-anchor passages side by side, and Highlight Squeeze with configurable 0, 1, or 2 surrounding context blocks. The Card Workbench uses CSS `@container` queries to open as a resizable side-by-side split pane in containers `860px` and wider, or toggle as a non-modal bottom split tray in narrow side panes, supporting optional-title card groups, drag-and-drop or keyboard reordering, and one-click outline attachment to chat.
-
 ## Quick install
 
-Go `1.27+` is required to build the binary from source. Node.js is only needed when editing files under `ui/`.
+Build from the repository root with Go 1.27.4 or later. The repository includes the embedded UI. Rebuilding it or running the full check also requires Node.js and npm.
 
-### Option 1: Ask Antigravity to install it
+```sh
+git clone https://github.com/semantic-craft/AGY-SideRead.git
+cd AGY-SideRead
+```
 
-Paste this prompt into an Antigravity chat:
+### Codex
+
+With Python 3 and the Codex CLI available, run `./scripts/install-codex`. The installer registers `sideread@sideread-local`. If the desktop app is already running, save your notes, close old SideRead tabs and toggle SideRead in **Settings → Plugins**.
+
+Ask Codex for a passage with a SideRead citation. Open the link to check the highlighted text. For a known local installation, **Always allow** lets Codex handle future `sideread.invalid` links. The [Codex guide](./plugins/codex/README.md) covers hybrid search, copying notes, upgrades and removal.
+
+### Antigravity
+
+Run `./scripts/install`. Restart Antigravity or refresh MCP servers, then open **Plugins → SideRead** or ask for the shelf in the side pane.
+
+<details>
+<summary>Install through Antigravity chat</summary>
 
 ```text
 Install the AGY-SideRead plugin from https://github.com/semantic-craft/AGY-SideRead by cloning it and running ./scripts/install, then verify the installed plugin manifest and tell me when to refresh MCP servers.
 ```
 
-### Option 2: Terminal install
-
-```bash
-git clone https://github.com/semantic-craft/AGY-SideRead.git
-cd AGY-SideRead
-./scripts/install
-```
-
-Restart Antigravity or refresh MCP servers, then open **Plugins / SideRead** or ask Antigravity to open your SideRead shelf in the side pane.
+</details>
 
 <details>
 <summary>Install preview, uninstall, and plugin directory layout</summary>
@@ -112,51 +110,81 @@ Restart Antigravity or refresh MCP servers, then open **Plugins / SideRead** or 
 
 </details>
 
-## Architecture and security
+## Reading and annotation
+
+Both plugins use the same embedded reader. See the [UI modules](./ui/src/README.md) for text selection, folds and cards.
+
+- **EPUB and Markdown** use Readium and Goldmark respectively. They share HTML cleanup and block numbering. The shelf and reader use one embedded page.
+- **Zotero** highlights, comments and area selections appear as read-only cards. Clone a card to edit your own copy.
+- **PDF** supports original pages and reflow. The original page uses line and character positions for selection. Switch to reflow if line positions are missing. Built-in PDFium renders pages. Optional `darkline` adds cross-page reflow and offline OCR, with Vision available on macOS. See the [PDF module](./internal/pdf/README.md).
+
+<details>
+<summary>Selections, floating cards, bookmarks and the workbench</summary>
+
+- **Annotation.** Native `CSS.highlights` paints amber, sage, sky, and rose text highlights without mutating prose DOM, backed by fine-grained `.pdf-text-line` geometry on original PDF pages and quote-context relocation across reflow upgrades. Readers can drag across multiple blocks in reflowed prose, switch PDFs between original page view (with Oklab semantic PDF dark mode that protects color charts and photos, plus `130%`/`160%` high-DPI viewport tiles) and reflowed view, draw `Alt`-drag area crops around PDF figures or equations, and attach multiple anchors across pages, chapters, or separate books onto a single card.
+- **Extraction.** Any text selection, PDF figure crop, or synthesis note can be pinned to the floating Quick-Look Pin Layer above the document. Floating cards support pointer drag and resize, minimization into a top-right dock pill via `Alt+Space`, and cross-book global pinning so an active synthesis card stays open while you switch sources.
+- **Navigation.** Three dog-ear bookmark slots on the bottom rail save and restore both the exact block offset and the active set of manual paragraph folds in one click. Switching a PDF between original page view and reflowed prose relocates the active paragraph and marks the landing block for 2 seconds (`data-sr-landed="1"`). The reader also includes `Cmd/Ctrl+F` in-page search across prose and PDF line layers, a 20-origin jump-back stack, and inline footnote or cross-chapter previews that can be pinned straight to the floating layer.
+- **Organization.** Reflowed chapters support 1D manual block collapsing, automatic intermediate-block folding to view multi-anchor passages side by side, and Highlight Squeeze with configurable 0, 1, or 2 surrounding context blocks. The Card Workbench uses CSS `@container` queries to open as a resizable side-by-side split pane in containers `860px` and wider, or toggle as a non-modal bottom split tray in narrow side panes, supporting optional-title card groups, drag-and-drop or keyboard reordering, and one-click outline attachment to chat.
+
+</details>
+
+## Subdirectories & System Boundaries
 
 ```mermaid
 flowchart LR
-  Host["Antigravity Host (aux_pane and global)"]
-  UI["Embedded pane.html (@modelcontextprotocol/ext-apps)"]
-  MCP["agy-sideread (Zero-CGO Go binary, stdio MCP)"]
-  Zotero["Zotero Data Dir (Private WAL snapshot and itemAnnotations)"]
-  Engines["WASM PDFium + optional darkline CLI / Vision OCR / Readium EPUB / Goldmark MD"]
-  Store["${PLUGIN_DATA}/sideread.sqlite (Progress, Cards, ReaderState, OCR Cache, FTS5)"]
-
-  Host <-->|"MCP App bridge"| UI
-  UI <-->|"app-only tools (15)"| MCP
-  Host <-->|"model tools (6)"| MCP
-  MCP -->|"atomic copy, read-only SQL"| Zotero
-  MCP -->|"layout extraction and crops"| Engines
-  MCP <--> Store
+  AGY["Antigravity · aux_pane / global"] -->|plugins/agy/mcp_config.json| MCP["Go MCP server · stdio"]
+  Codex["Codex · thread / deepLink"] -->|plugins/codex/launch| MCP
+  UI["Embedded pane.html"] <-->|app tools| MCP
+  MCP --> Books["Zotero snapshot · EPUB / PDF · local PDF / Markdown"]
+  MCP <--> DB["Per-host SQLite · progress / cards / search"]
+  MCP -->|Codex PDF search| Query["plugins/codex/query → zfulltext passages"]
+  Query -->|hybrid question| Embed["Embedding provider"]
 ```
 
-### Repository layout
+[Both plugins](./plugins/README.md) start their own processes and share the Go source, UI and logo.
 
-| Package | Path | Responsibility |
-| :--- | :--- | :--- |
-| CLI and boot | [`cmd/agy-sideread`](./cmd/agy-sideread) | Flag and environment resolution, GUI host `PATH` augmentation for tool discovery, structured `--json` CLI subcommands, stdio MCP lifecycle, signal shutdown. |
-| Zotero reader | [`internal/zotero`](./internal/zotero) | Atomic private WAL snapshot copy, EPUB and PDF attachment catalog, collections tree, read-only `itemAnnotations`. |
-| EPUB pipeline | [`internal/epub`](./internal/epub) | LRU publication cache, HTML and XSS sanitizer, deterministic `data-block-id` anchors, footnote tagging, image resizing. |
-| PDF pipeline | [`internal/pdf`](./internal/pdf) | Pure-Go WASM PDFium pool + optional `darkline` `reader.flow/1` adapter, offline OCR (`darkline` / macOS Vision), Oklab semantic dark rendering, high-DPI zoom tiles, and line-level coordinates. |
-| Markdown pipeline | [`internal/markdown`](./internal/markdown) | Frontmatter and GFM rendering into the shared chapter and TOC model, `~/` path resolution. |
-| Persistence and FTS | [`internal/store`](./internal/store) | Pure-Go `modernc.org/sqlite` WAL store (schema v2) for progress, multi-anchor cards, folds, dog-ears, groups, covers, `pdf_ocr_cache`, and engine-fingerprinted FTS5. |
-| MCP server | [`internal/mcpapp`](./internal/mcpapp) | Go MCP SDK server, embedded `pane.html`, 6 model-visible tools, 15 app-only tools, lenient scalar coercion, `UntrustedDocumentBanner` framing, `--allowed-roots` policy, and two-step `confirmToken` gate. |
-| Frontend UI | [`ui/`](./ui) | TypeScript and Vite single-file bundle with reader, PDF dual-mode stage (line text layer, Oklab dark mode, zoomed viewport tiles, 2s landing mark), Quick-Look Pin Layer, and responsive Workbench. |
+| Change | Where to work | Boundary |
+| --- | --- | --- |
+| Antigravity packaging | [Manifest](./plugins/agy/plugin.json) · [MCP launch](./plugins/agy/mcp_config.json) · [Recommendation skill](./plugins/agy/skills/sideread-recommend/SKILL.md) | The [AGY package](./plugins/agy/README.md) owns its entry points and recommendation skill. |
+| Codex packaging | [Host adapter](./plugins/codex/README.md) · [Citation skill](./plugins/codex/skills/sideread/SKILL.md) | The launcher sets the host, data location and optional search command. |
+| Installation and upgrades | [Scripts](./scripts/README.md) | Separate destinations, manifests and registration checks. |
+| Process entry | [Commands](./cmd/README.md) | Host selection, configuration, CLI and stdio lifecycle. |
+| Reading and storage | [Go packages](./internal/README.md) | Document parsers, Zotero, SQLite and [MCP tools](./internal/mcpapp/README.md). |
+| PDF search | [Candidate retrieval](./internal/discovery/README.md) · [Passage verification](./internal/passage/README.md) | The provider ranks candidates. The reader verifies text against the open edition. |
+| Side pane | [UI build](./ui/README.md) · [Reader](./ui/src/README.md) · [Development harness](./ui/harness/README.md) | Edit the TypeScript source. Vite produces the embedded HTML. |
 
-### Security and privacy guarantees
+## Global Invariants
 
-- **Local execution with zero telemetry.** The binary makes no outbound network requests and sends no analytics. Frontend AST architecture tests forbid `fetch`, `WebSocket`, `XMLHttpRequest`, and ephemeral browser storage APIs.
-- **Strict default CSP.** `pane.html` uses no nested `<iframe>`, no `<link>` tags, and no external URLs. Embedded EPUB images and PDF page, tile, or crop renders are re-encoded server-side into bounded JPEG/PNG `data:` URIs.
-- **Read-only Zotero isolation.** `internal/zotero/snapshot.go` atomically copies `zotero.sqlite` (and active `-wal`/`-shm` files) into a private `${PLUGIN_DATA}/zotero-cache/` snapshot directory with orphan-snapshot cleanup, opening the copy strictly with `mode=ro` and `_pragma=query_only(ON)` while `zotero_test.go` verifies zero modification to the live database.
-- **Bounded payloads and HTML sanitization.** The server strips scripts, forms, iframes, inline event attributes, and unsafe URL schemes. Individual cards are capped at 32 KiB, reader state at 64 KiB, and MCP tool responses at 1 MiB with automatic pagination.
+- The host selects its entry points when the server starts. The AGY manifest and the Codex manifest own their respective versions. [cmd/agy-sideread/cli.go:openApp] [internal/mcpapp/server.go:NewWithOptions]
+- Zotero annotations are read-only. Clone one into a local card to edit it. Local Markdown and PDF files respect configured allowed roots. [internal/mcpapp/cards.go:upsertCard] [internal/mcpapp/policy.go:checkBookPolicy]
+- A Codex link identifies a local record. Opening it rechecks the document and block digests. Changing editions requires a fresh citation. [internal/mcpapp/codex.go:resolveLink]
+
+## Global Side Effects
+
+- Each installation writes progress, cards and search data to its selected `sideread.sqlite` and reads Zotero through a private snapshot. A non-empty `AGY_SIDEREAD_DATA_DIR` overrides even an explicit data flag. [internal/store/store.go:Open] [internal/zotero/snapshot.go:refresh] [cmd/agy-sideread/main.go:envOrFlag]
+- The reader can launch local reflow and OCR tools. The installed pane calls MCP tools. The separate development harness listens on loopback. [internal/pdf/darkline.go:exportFlow] [internal/pdf/ocr.go:ExtractOCRRuns] [ui/harness/host-server.mjs:main]
+- Book and page text search works locally. For a submitted hybrid question, the default Codex adapter can request an external embedding. AGY literature discovery can separately use host search. [internal/mcpapp/reading.go:searchBook] [plugins/codex/query:--mode] [plugins/agy/skills/sideread-recommend/SKILL.md:sideread_list_library]
+
+### Content and size limits
+
+- The reader sanitizes chapter HTML and serves size-limited images, PDF pages and crops as data URIs. Vite inlines the pane’s styles and scripts. [internal/epub/html.go:CleanHTML] [internal/pdf/render.go:Asset] [ui/vite.config.ts:viteSingleFile]
+- App writes allow up to 32 KiB per card and 64 KiB for reader state. The server rejects serialized responses that exceed the tool’s byte budget. [internal/mcpapp/cards.go:upsertCard] [internal/mcpapp/cards.go:saveReaderState] [internal/mcpapp/server.go:buildToolResult]
 
 ## MCP tools
 
-AGY-SideRead exposes **6 model-visible tools** (keeping the model tool budget compact) alongside **15 app-only tools** for the embedded side-pane UI. Model-visible document reads prepend an `UntrustedDocumentBanner` with `_meta.untrustedContent: true` (escaping code fences and Unicode line separators in citations and outlines), and a pre-validation receiving middleware leniently coerces stringified scalar numbers and booleans (`"1"`, `"true"`, `"yes"`) from tool callers. Destructive card deletion via `sideread_act(action="delete_card")` enforces a two-step confirmation gate: calling it without `confirmToken` returns `status: "confirmation_required"` with a single-use 120-second `cfm1.*` token and `impactSummary` without modifying SQLite; re-calling with that `confirmToken` permanently deletes the card. Read-only Zotero annotations (`zotero-ann:*`) cannot be modified or deleted.
+The common set contains six model-visible tools and fifteen app-only tools. Codex adds one model-visible tool and three app-only tools. Each host supplies its own `open_sideread` entry point. [internal/mcpapp/server.go:registerTools] [internal/mcpapp/codex.go:registerCodex]
+
+| Codex extension | Caller | Purpose |
+| --- | --- | --- |
+| `sideread_reference` | Model | Issue a local link for a verified block. |
+| `sideread_app_resolve_link` | Pane | Validate the local record and locate the block. |
+| `sideread_app_passages` | Pane | Search the selected PDF edition and page through ranked results. |
+| `sideread_app_citation` | Pane | Check quotes against the current page before attaching attribution. |
+
+Results flagged as untrusted carry `UntrustedDocumentBanner` and `_meta.untrustedContent` for model callers. The input middleware accepts stringified numeric and boolean scalars. Calling `sideread_act(action="delete_card")` without a token returns `confirmation_required`, an impact summary and a single-use `cfm1.*` token valid for 120 seconds. A second call with that token can delete the specified local card. [internal/mcpapp/server.go:buildToolResult] [internal/mcpapp/server.go:coerceArguments] [internal/mcpapp/agent.go:actDeleteCard]
 
 <details>
-<summary>All 21 MCP tools: 6 model-visible tools and 15 app-only tools</summary>
+<summary>Common tools for both hosts</summary>
 
 ### Model-visible tools
 
@@ -193,20 +221,20 @@ AGY-SideRead exposes **6 model-visible tools** (keeping the model tool budget co
 
 ## Structured CLI (`--json`)
 
-Running `agy-sideread` with no subcommand starts the MCP stdio server. Installing with `./scripts/install --link-cli` optionally symlinks `agy-sideread` into `~/.local/bin` (configurable via `AGY_CLI_BIN_DIR`) for direct terminal and agent scripting against the same WAL SQLite store:
+Running `agy-sideread` without a subcommand starts the MCP stdio server. `./scripts/install --link-cli` links the AGY binary into `~/.local/bin`. The standalone CLI defaults to `agy-sideread` under the OS configuration directory. To access a plugin’s notes, point `--data-dir` at that plugin’s data directory and check for an overriding `AGY_SIDEREAD_DATA_DIR`. See the [CLI contract](./cmd/agy-sideread/README.md).
 
 ```bash
 agy-sideread schema --json
 agy-sideread library --filter markdown --limit 10 --json
 agy-sideread snapshot --markdown ./notes.md --allowed-roots . --json
-agy-sideread query chapter --doc md:<hash> --block-start 0 --block-limit 20 --json
-agy-sideread act upsert-card --doc md:<hash> --input '{"role":"synthesis","color":"amber","title":"Thesis","bodyMarkdown":"..."}' --json
+agy-sideread query chapter --doc 'md:<hash>' --block-start 0 --block-limit 20 --json
+agy-sideread act upsert-card --doc 'md:<hash>' --input '{"role":"synthesis","color":"amber","title":"Thesis","bodyMarkdown":"..."}' --json
 
 # Two-step cross-process delete gate:
 # Step 1 prints confirmation_required JSON (with confirmToken) to stdout and exits 4
-agy-sideread act delete-card --card-id <id> --json
+agy-sideread act delete-card --card-id '<id>' --json
 # Step 2 consumes the single-use 120s token and exits 0
-agy-sideread act delete-card --card-id <id> --confirm-token cfm1.<hex> --json
+agy-sideread act delete-card --card-id '<id>' --confirm-token 'cfm1.<hex>' --json
 ```
 
 | Subcommand | Purpose |
@@ -242,9 +270,11 @@ With `--json`, errors are emitted as `{"error":"...","code":N}` on `stderr` so `
 | `AGY_SIDEREAD_DISABLE_DARKLINE` | none | unset (`0`) | Set to `1` to disable `darkline` CLI integration and force the built-in WASM PDFium engine (`builtin`). |
 | `AGY_SIDEREAD_DISABLE_OCR` | none | unset (`0`) | Set to `1` to disable live offline OCR on scanned PDF pages (already-cached `pdf_ocr_cache` rows remain readable). |
 
-## Development and verification
+## System Verification
 
-Requires Go `1.27+` and Node.js `22+`.
+Run `go test ./...` for Go packages or `npm --prefix ui test` for UI tests. After changing the shared pane, verify opening a book, selecting text and saving a card in each host.
+
+Requires Go `1.27.4+` and Node.js `22+`.
 
 ```bash
 ./scripts/check

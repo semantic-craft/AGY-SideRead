@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+src="$PWD/plugins/codex"
 market="${XDG_DATA_HOME:-$HOME/.local/share}/sideread-marketplace"
 plugin="$market/plugins/sideread"
 mkdir -p "$market/.agents/plugins" "$plugin"
-cp -R codex/. "$plugin/"
-cp assets/logo.svg "$plugin/"
+cp -R "$src/.codex-plugin" "$src/skills" "$plugin/"
+cp "$src/launch" "$src/query" assets/logo.svg "$plugin/"
 # Desktop and CLI may run from any project. Resolve the stable local launcher
 # at install time; the MCP command is not expanded like a hook command.
 python3 - "$plugin" <<'PYTHON'
@@ -17,13 +18,7 @@ server = {"command": str(root / "launch"), "env": {"SIDEREAD_PLUGIN_VERSION": ve
 (root / ".mcp.json").write_text(json.dumps({"mcpServers": {"sideread": server}}))
 PYTHON
 CGO_ENABLED=0 go build -trimpath -o "$plugin/reader" ./cmd/agy-sideread
-cat > "$market/.agents/plugins/marketplace.json" <<'JSON'
-{
-  "name":"sideread-local",
-  "interface":{"displayName":"SideRead"},
-  "plugins":[{"name":"sideread","source":{"source":"local","path":"./plugins/sideread"},"policy":{"installation":"AVAILABLE","authentication":"ON_INSTALL"},"category":"Productivity"}]
-}
-JSON
+cp "$src/marketplace.json" "$market/.agents/plugins/marketplace.json"
 codex plugin marketplace add "$market" --json
 codex plugin add sideread@sideread-local --json
 # A successful marketplace write does not prove that Codex resolved this server.

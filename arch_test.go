@@ -20,13 +20,14 @@ import (
 )
 
 func TestPluginManifestAndMCPConfig(t *testing.T) {
+	const root = "plugins/agy"
 	var mcpCfg struct {
 		MCPServers map[string]struct {
 			Command string   `json:"command"`
 			Args    []string `json:"args"`
 		} `json:"mcpServers"`
 	}
-	readJSONFile(t, "mcp_config.json", &mcpCfg)
+	readJSONFile(t, filepath.Join(root, "mcp_config.json"), &mcpCfg)
 
 	srv, ok := mcpCfg.MCPServers["sideread"]
 	if !ok {
@@ -51,7 +52,7 @@ func TestPluginManifestAndMCPConfig(t *testing.T) {
 		Version     string `json:"version"`
 		Logo        string `json:"logo"`
 	}
-	readJSONFile(t, "plugin.json", &manifest)
+	readJSONFile(t, filepath.Join(root, "plugin.json"), &manifest)
 
 	if strings.TrimSpace(manifest.Name) == "" {
 		t.Error("plugin.json missing name")
@@ -65,12 +66,52 @@ func TestPluginManifestAndMCPConfig(t *testing.T) {
 	if strings.TrimSpace(manifest.Logo) == "" {
 		t.Fatal("plugin.json missing logo")
 	}
+	// The installer preserves the shared logo's repository-relative path.
 	info, err := os.Stat(manifest.Logo)
 	if err != nil {
 		t.Fatalf("plugin.json logo %q: %v", manifest.Logo, err)
 	}
 	if info.IsDir() {
 		t.Fatalf("plugin.json logo %q is a directory", manifest.Logo)
+	}
+}
+
+func TestCodexPluginManifest(t *testing.T) {
+	const root = "plugins/codex"
+	var manifest struct {
+		Name, Version, Skills, MCPServers string
+		Interface                         struct{ Logo string }
+	}
+	readJSONFile(t, filepath.Join(root, ".codex-plugin/plugin.json"), &manifest)
+	var market struct {
+		Name    string
+		Plugins []struct {
+			Name   string
+			Source struct{ Source, Path string }
+		}
+	}
+	readJSONFile(t, filepath.Join(root, "marketplace.json"), &market)
+	if market.Name != "sideread-local" || len(market.Plugins) != 1 {
+		t.Fatalf("unexpected Codex marketplace: %+v", market)
+	}
+	entry := market.Plugins[0]
+	if entry.Name != "sideread" || entry.Name != manifest.Name || entry.Source.Source != "local" || entry.Source.Path != "./plugins/sideread" {
+		t.Fatalf("marketplace entry does not resolve to the installed SideRead plugin: %+v", entry)
+	}
+	if manifest.Version == "" || manifest.MCPServers != "./.mcp.json" || manifest.Interface.Logo != "./logo.svg" {
+		t.Fatalf("invalid Codex plugin metadata: %+v", manifest)
+	}
+	if _, err := os.Stat(filepath.Join(root, manifest.Skills, manifest.Name, "SKILL.md")); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"launch", "query"} {
+		info, err := os.Stat(filepath.Join(root, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
+			t.Errorf("%s must be executable", name)
+		}
 	}
 }
 
