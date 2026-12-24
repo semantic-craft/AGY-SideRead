@@ -447,7 +447,7 @@ export function mountWorkbench(
     cardLabel: id => allCards.find(c => c.id === id)?.title || '卡片',
     groupLabel: id => groups.find(g => g.id === id)?.title || (id ? '未命名组' : '未分组'),
     moveCard: (cardId, targetGroupId, targetCardId) => {
-      enqueueOrder(async () => {
+      enqueueWrite(async () => {
         if (targetGroupId && !groups.some(g => g.id === targetGroupId)) return
         const changed = moveCardInWorkbench(bookCards(), groups, {
           kind: 'place', cardId, targetGroupId, targetCardId, placement: 'before',
@@ -456,10 +456,17 @@ export function mountWorkbench(
       })
     },
     moveGroups: ids => {
-      enqueueOrder(async () => {
+      enqueueWrite(async () => {
         const current = new Map(groups.map(g => [g.id, g]))
-        if (ids.length !== current.size || ids.some(id => !current.has(id))) return
-        groups = ids.map((id, i) => ({ ...current.get(id)!, sortOrder: i * 10 }))
+        // A group created during the draft flush keeps its slot. Reorder only
+        // surviving participants, using their latest titles and colors.
+        const participants = new Set(ids)
+        const order = ids.filter(id => current.has(id))
+        let index = 0
+        groups = groups.map((group, i) => {
+          const next = participants.has(group.id) ? current.get(order[index++])! : group
+          return { ...next, sortOrder: i * 10 }
+        })
         options.onUpdateGroups(groups)
       })
     },
@@ -592,7 +599,7 @@ export function mountWorkbench(
     })
   }
 
-  function enqueueOrder(change: () => Promise<void>) {
+  function enqueueWrite(change: () => Promise<void>) {
     lastOrder = ordering.then(async () => {
       signal.throwIfAborted()
       await options.onBeforeReorder?.()
@@ -608,6 +615,20 @@ export function mountWorkbench(
         sync()
         syncGroupSelectOptions()
       }
+    })
+    return ordering
+  }
+
+  // An upsert replaces the entire card. Build it only after previous moves
+  // and drafts have returned, so a field edit cannot restore an older order.
+  function editCard(id: string, patch: (card: ReadingCard) => Partial<UpsertCardInput> | undefined) {
+    enqueueWrite(async () => {
+      const current = allCards.find(item => item.id === id)
+      if (!current || current.sourceOrigin !== 'local') return
+      const fields = patch(current)
+      if (!fields) return
+      const saved = await options.onSaveCard(cardToUpsertInput(current, fields))
+      allCards = allCards.map(item => item === current ? saved : item)
     })
   }
 
@@ -791,7 +812,10 @@ export function mountWorkbench(
       if (!current) return
 
       if (btn.hasAttribute('data-wb-pin')) {
-        options.onTogglePin(current)
+        enqueueWrite(async () => {
+          const latest = allCards.find(item => item.id === card.id)
+          if (latest) options.onTogglePin(latest)
+        })
         return
       }
       if (btn.dataset.cardMove !== undefined && current.sourceOrigin === 'local') {
@@ -818,9 +842,13 @@ export function mountWorkbench(
         return
       }
       if (btn.dataset.wbRmAnchor !== undefined && current.sourceOrigin === 'local' && current.anchors.length > 1) {
-        const rmIdx = Number(btn.dataset.wbRmAnchor)
-        const nextAnchors = current.anchors.filter((_, idx) => idx !== rmIdx).map(a => toAnchorInput(a))
-        void options.onSaveCard(cardToUpsertInput(current, { anchors: nextAnchors })).catch(options.onError)
+        const anchor = current.anchors[Number(btn.dataset.wbRmAnchor)]
+        if (!anchor) return
+        editCard(card.id, latest => {
+          const remaining = latest.anchors.filter(item => item.id !== anchor.id)
+          if (!remaining.length || remaining.length === latest.anchors.length) return
+          return { anchors: remaining.map(item => toAnchorInput(item)) }
+        })
         return
       }
       if (btn.hasAttribute('data-wb-parallel')) {
@@ -830,24 +858,17 @@ export function mountWorkbench(
       }
       if (isColor(btn.dataset.color) && current.sourceOrigin === 'local') {
         const nextColor = btn.dataset.color
-        if (nextColor === current.color) return
-        const titleInput = el.querySelector<HTMLInputElement>('.wb-title-input')
-        const bodyInput = el.querySelector<HTMLTextAreaElement>('.wb-body-input')
-        clearPendingCardDraft(current.id)
-        void options.onSaveCard(cardToUpsertInput(current, {
-          color: nextColor,
-          title: titleInput?.value ?? current.title,
-          bodyMarkdown: bodyInput?.value ?? current.bodyMarkdown,
-        })).catch(options.onError)
+        editCard(card.id, latest => latest.color === nextColor ? undefined : { color: nextColor })
         return
       }
       if (btn.hasAttribute('data-wb-delete') && current.sourceOrigin === 'local') {
         btn.disabled = true
         clearPendingCardDraft(current.id)
-        void options.onDeleteCard(current.id).catch(error => {
-          btn.disabled = false
-          if (!signal.aborted) options.onError(error)
-        })
+        void enqueueWrite(async () => {
+          if (allCards.some(item => item.id === card.id && item.sourceOrigin === 'local')) {
+            await options.onDeleteCard(card.id)
+          }
+        }).finally(() => { btn.disabled = false })
         return
       }
       if (btn.hasAttribute('data-wb-clone')) {
@@ -980,7 +1001,7 @@ export function mountWorkbench(
         return
       }
       if (btn.hasAttribute('data-group-dissolve')) {
-        enqueueOrder(async () => {
+        enqueueWrite(async () => {
           if (!groups.some(g => g.id === group.id)) return
           const dissolved = dissolveCardGroup(groups, bookCards(), group.id)
           await saveOrder(dissolved.updatedCards)
