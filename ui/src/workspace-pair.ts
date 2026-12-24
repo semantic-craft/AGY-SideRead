@@ -53,7 +53,7 @@ export function pairWorkspace(
     }
     const panelId = crypto.randomUUID()
     const pair = { panelId, docId }
-    const text = `SideRead 当前编排台配对信息 ${JSON.stringify(pair)}。仅对本书使用 sideread_workspace，查询回执时沿用 commandId 并省略 command。`
+    const text = `SideRead 当前编排台配对信息 ${JSON.stringify(pair)}。仅对本书使用 sideread_act 的 workspace 操作，command 为 JSON 字符串，查询回执时沿用 commandId 并省略 command。`
     const attach = canAttach()
     const lifetime = new AbortController()
     let timer: number | undefined

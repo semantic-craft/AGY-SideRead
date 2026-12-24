@@ -75,5 +75,5 @@ export function bindWorkspaceSplitter(
     }
   }, { signal })
   signal.addEventListener('abort', () => stop?.(), { once: true })
-  return sync
+  return Object.assign(sync, { setSize })
 }

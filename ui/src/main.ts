@@ -1,3 +1,5 @@
+import { pairWorkspace } from './workspace-pair.ts'
+import { installWorkspace } from './workspace.ts'
 import { bookTabs } from './books.ts'
 import { advertiseBooks, applyPrefs, call, clearError, connect, prefsSaved, reportError } from './api.ts'
 import { mountReader } from './reader.ts'
@@ -12,6 +14,8 @@ const view = document.querySelector<HTMLElement>('.view')!
 let screen = new AbortController()
 let request: AbortController | undefined
 let reader: ReturnType<typeof mountReader> | undefined
+
+const executePaired = installWorkspace(() => view.getAttribute('aria-busy') === 'true' ? undefined : reader)
 
 function followLink(url: string) {
   void run(async signal => {
@@ -86,6 +90,8 @@ async function open(input: BookInput, signal: AbortSignal, target?: OpenTarget) 
       await open({ docId: nextTarget.targetDocId! }, signal, nextTarget)
     })
   })
+  const current = reader
+  pairWorkspace(view, book.docId, (id, commandId, command) => executePaired(current, id, commandId, command), screen.signal)
   tabs.open(book, opening.reusePattern)
   if (target?.targetQuery?.trim()) reader.drawer('search', target.targetQuery)
 }

@@ -81,6 +81,11 @@ def exercise(page, url, book, other):
     command(page, wrong, "create", title="错面板", ok=False)
     assert read_store(page, doc_id) == ([], [])
 
+    assert command(page, target, "drawer", tab="highlights")["drawer"] == "highlights"
+    assert command(page, target, "search", query="正文")["shownQuery"] == "正文"
+    expect(pane.locator("[data-result]").first).to_be_visible()
+    command(page, target, "drawer", tab="closed")
+    command(page, target, "navigate", href=initial["href"])
     first_id = str(uuid4())
     for _ in range(2):
         command(page, target, "create", command_id=first_id, title="甲")
@@ -136,6 +141,16 @@ def exercise(page, url, book, other):
     _, other_target = snapshot(page, other_id)
     command(page, {**other_target, "docId": doc_id}, "create", title="错文档", ok=False)
     assert read_store(page, other_id) == ([], [])
+    command(page, other_target, "undo", ok=False)
+    assert open_book(page, book) == doc_id
+    returned, same = snapshot(page, doc_id)
+    assert same == target and returned["undoDepth"] == undone["undoDepth"]
+    command(page, same, "move", cardIds=ids, newGroup="可撤销的分组")
+    bench.locator(f'[data-card-id="{first}"] .wb-title-input').fill("人工修订")
+    command(page, same, "undo")
+    restored, groups = read_store(page, doc_id)
+    assert not groups and restored[0]["title"] == "人工修订", restored
+    command(page, same, "undo", ok=False)
     page.reload()
     assert open_book(page, book) == doc_id
     reloaded, fresh = snapshot(page, doc_id)

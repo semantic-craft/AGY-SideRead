@@ -10,7 +10,9 @@ import { anchorJump, blockAt, blockText, mountHighlights, rangeInBlock, resolveQ
 import type { SelectedAnchorDraft } from './inline-notes.ts'
 import { icon } from './icons.ts'
 import type { IconName } from './icons.ts'
-import { effectivePDFMode, mountPDFPageStage } from './pdf-view.ts'
+import { confirmRemoval, selectControl } from './workspace.ts'
+import type { History, WorkspaceCommand } from './workspace.ts'
+import { effectivePDFMode, pdfZoomLevels, mountPDFPageStage } from './pdf-view.ts'
 import type { PDFZoom } from './pdf-view.ts'
 import { createPassageFocus, discussionText, passageSession } from './passages.ts'
 import { mountPinLayer } from './pin-layer.ts'
@@ -335,6 +337,15 @@ export function mountReader(
     })
   }
 
+  function removeCardLocally(id: string) {
+    allBookCardsById.delete(id)
+    cardsCount = fullBookCardsLoaded ? recomputeBookCardCount() : Math.max(0, cardsCount - 1)
+    chapterCards = chapterCards.filter(item => item.id !== id)
+    chapter.cards = chapterCards
+    chapter.highlights = chapter.highlights.filter(item => item.id !== id)
+    pinLayer.removeExternal(id)
+  }
+
   async function deleteCardMutation(id: string): Promise<void> {
     return mutate(async () => {
       deletedCardIds.add(id)
@@ -344,12 +355,7 @@ export function mountReader(
         deletedCardIds.delete(id)
         throw error
       }
-      allBookCardsById.delete(id)
-      cardsCount = fullBookCardsLoaded ? recomputeBookCardCount() : Math.max(0, cardsCount - 1)
-      chapterCards = chapterCards.filter(item => item.id !== id)
-      chapter.cards = chapterCards
-      chapter.highlights = chapter.highlights.filter(item => item.id !== id)
-      pinLayer.removeExternal(id)
+      removeCardLocally(id)
       refreshAllCardSurfaces()
     })
   }
@@ -1962,9 +1968,124 @@ export function mountReader(
     window.clearTimeout(readerStateTimer)
   }, { once: true })
 
+  function currentBoard() {
+    return {
+      docId: book.docId, groups: readerState.groups,
+      cards: Array.from(allBookCardsById.values()).filter(c => c.docId === book.docId),
+    }
+  }
+
+  function readWorkspace() {
+    const { cards, groups } = currentBoard()
+    return {
+      href: chapter.chapterHref, drawer: view.querySelector<HTMLElementTagNameMap['ui-tabs']>('ui-tabs.drawer-sheet')?.value ?? 'closed',
+      shownQuery: view.querySelector<HTMLInputElement>('[aria-label="搜索正文"]')?.value,
+      pdf: hasPDFPage() ? { mode: effectivePDFMode(readerState.pdfMode), zoom: isPdfPageMode() ? pdfZoom : undefined } : undefined,
+      workbench: { ...workbench.readFilter(), open: isWorkbenchOpen(),
+        size: isWorkbenchOpen() ? Number(workbenchSplitter.getAttribute('aria-valuenow')) : undefined },
+      cards: cards.slice(0, 60).map(({ id, title, groupId, role, color, sortOrder, sourceOrigin, pin }) =>
+        ({ id, title: title?.slice(0, 80), groupId, role, color, sortOrder, sourceOrigin, pinned: pin.pinned })),
+      groups: groups.slice(0, 60), truncated: cards.length > 60 || groups.length > 60,
+    }
+  }
+
+  function ensureReader() {
+    lifetime.throwIfAborted()
+    if (view.getAttribute('aria-busy') === 'true' || refreshButton?.disabled || document.hidden) {
+      throw new Error('阅读面板正在切换或不可见')
+    }
+    if (!fullBookCardsLoaded) throw new Error('卡片尚未完整载入')
+  }
+
+  async function execute(cmd: WorkspaceCommand, history: History) {
+    await loadingCards
+    ensureReader()
+    if (cmd.action === 'snapshot') return readWorkspace()
+    if (cmd.action === 'drawer' || cmd.action === 'search') {
+      const tab = cmd.action === 'search' ? 'search' : cmd.tab
+      if (tab === 'closed') closeDrawer?.()
+      else {
+        if (!closeDrawer) drawer('toc')
+        await selectControl('阅读导航', tab)
+        if (cmd.action === 'search') {
+          const field = view.querySelector<HTMLInputElement>('[aria-label="搜索正文"]')
+          if (!field) throw new Error('未能打开搜索')
+          field.value = cmd.query
+          field.dispatchEvent(new Event('input', { bubbles: true }))
+        }
+      }
+      const result = readWorkspace()
+      if (result.drawer !== tab) throw new Error('抽屉状态未确认')
+      return result
+    }
+    closeDrawer?.()
+    if (cmd.action === 'workbench') {
+      workbenchPref = cmd.open ? 'open' : 'closed'
+      syncWorkspaceLayout()
+      if (cmd.size && cmd.open) syncSplitter.setSize(cmd.size)
+      if (cmd.role || cmd.color) workbench.setFilter(cmd.role ?? workbench.readFilter().role, cmd.color ?? 'all')
+      renderReadingBar()
+    } else if (cmd.action === 'navigate') {
+      await go({ href: cmd.href, blockId: cmd.blockId, pulse: true })
+      if (chapter.chapterHref !== cmd.href || (cmd.blockId && !blockAt(activeContentRoot(), cmd.blockId))) {
+        throw new Error('目标章节或段落未定位')
+      }
+    } else if (cmd.action === 'pdf') {
+      if (!hasPDFPage() || (cmd.zoom && cmd.mode !== 'page')) throw new Error('当前视图不支持该 PDF 操作')
+      if (effectivePDFMode(readerState.pdfMode) !== cmd.mode) {
+        await selectControl('PDF 视图模式', cmd.mode === 'page' ? '0' : '1')
+      }
+      if (cmd.zoom && cmd.zoom !== pdfZoom) await selectControl('PDF 页面缩放', String(pdfZoomLevels.indexOf(cmd.zoom)))
+      if (effectivePDFMode(readerState.pdfMode) !== cmd.mode || (cmd.zoom && cmd.zoom !== pdfZoom)) {
+        throw new Error('PDF 视图未确认')
+      }
+      await flushReaderState()
+    } else {
+      const focus = document.activeElement
+      view.inert = true
+      try {
+        await workbench.flushStrict()
+        await pinLayer.flushStrict()
+        await flushReaderState()
+        const saved = await mutate(async () => {
+          ensureReader()
+          return history.execute(currentBoard(), cmd, async batch => {
+            for (const change of batch.changes) {
+              if (!change.after) await confirmRemoval(change.before?.title || change.before?.bodyMarkdown?.slice(0, 100) || '', lifetime)
+            }
+            ensureReader()
+            const result = await call('workspace_batch', batch)
+            if (batch.afterGroups) {
+              readerState.groups = orderCardGroups(batch.afterGroups)
+              workbench.refreshGroups(readerState.groups)
+            }
+            for (const card of result.cards) {
+              applyCardUpdateLocally(card)
+              pinLayer.upsertExternal(card)
+            }
+            for (const id of result.deleted) {
+              deletedCardIds.add(id)
+              removeCardLocally(id)
+            }
+            refreshAllCardSurfaces()
+            return result
+          })
+        })
+        return { ...readWorkspace(), changed: saved.cards.map(c => c.id), deleted: saved.deleted }
+      } finally {
+        if (!lifetime.aborted && view.getAttribute('aria-busy') !== 'true') {
+          view.inert = false
+          if (focus instanceof HTMLElement && focus.isConnected) focus.focus({ preventScroll: true })
+        }
+      }
+    }
+    ensureReader()
+    return readWorkspace()
+  }
+
   render(initialJump)
   return {
-    drawer,
+    docId: book.docId, execute, drawer,
     async finish() {
       abortNavigation()
       await Promise.all([flush(), flushReaderState(), pinLayer.flush(), workbench.flush(), mutations, contextWrites])

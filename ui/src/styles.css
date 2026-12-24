@@ -2680,3 +2680,18 @@ button[data-submit-passages]:hover:not(:disabled) { background: var(--sr-accent-
 ::highlight(sr-passage) { background-color: rgba(234, 179, 8, 0.44); }
 .pdf-text-block::highlight(sr-passage),
 .pdf-glyph::highlight(sr-passage), .pdf-text-line::highlight(sr-passage) { color: transparent; }
+
+.workspace-confirm {
+  width: min(320px, 85vw);
+  background: var(--sr-bg, Canvas);
+  color: var(--sr-fg, CanvasText);
+  border: 1px solid var(--sr-border, GrayText);
+  padding: 18px;
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+}
+.workspace-confirm::backdrop { background: #0005; }
+.workspace-confirm p { max-height: 8em; overflow: auto; }
+.workspace-confirm footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+.workspace-confirm button { padding: 5px 10px; border: 1px solid currentColor; border-radius: 6px; }
+.workspace-confirm button:last-child { color: light-dark(#ad321b, #ff987e); }
