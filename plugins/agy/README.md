@@ -1,0 +1,37 @@
+# SideRead for Antigravity
+
+Read local PDFs and Markdown, search passages, and save notes without an account. In Antigravity, open Plugins → SideRead. [Optional search provider](https://github.com/semantic-craft/AGY-SideRead/blob/main/internal/discovery/README.md) · [Privacy](https://github.com/semantic-craft/AGY-SideRead/blob/main/PRIVACY.md)
+
+## Overview
+
+在 Antigravity 侧栏浏览 Zotero 书库、本地 PDF 和 Markdown，标注原文、整理摘录卡。需要在 Codex 写作对话中点击引文时，请看 [Codex 插件](https://github.com/semantic-craft/AGY-SideRead/blob/main/plugins/codex/README.md)。
+
+## 安装与卸载
+
+在仓库根目录运行 `./scripts/install`。重启 Antigravity 或刷新 MCP 服务，选择 **Plugins → SideRead**，也可以请助手打开书架。更新前端后先运行 `./scripts/check` 再安装。
+
+| 操作 | 命令 |
+| --- | --- |
+| 预览目标目录 | `./scripts/install --dry-run` |
+| 安装并创建命令行链接 | `./scripts/install --link-cli` |
+| 卸载插件，保留默认阅读数据 | `./scripts/install --uninstall` |
+
+## Interface
+
+- [插件清单](https://github.com/semantic-craft/AGY-SideRead/blob/main/plugins/agy/plugin.json) 定义插件名、版本、图标和建议提示词。[plugin.json:name]
+- [MCP 配置](https://github.com/semantic-craft/AGY-SideRead/blob/main/plugins/agy/mcp_config.json) 以 `sideread` 注册服务。阅读器提供 `aux_pane` 和 `global` 两个入口。[mcp_config.json:mcpServers] [../../internal/mcpapp/server.go:registerTools]
+- [文献推荐技能](https://github.com/semantic-craft/AGY-SideRead/blob/main/plugins/agy/skills/sideread-recommend/SKILL.md) 根据项目主题查找文献，并把选出的条目放到书架。[skills/sideread-recommend/SKILL.md:sideread_set_recommendations]
+
+## Invariants
+
+- `command` 使用 `/usr/bin/env`，宿主在参数中展开 `${PLUGIN_ROOT}` 和 `${PLUGIN_DATA}`。图标和二进制由安装器补齐。[mcp_config.json:--data-dir] [../../scripts/install:PLUGIN_SRC]
+- AGY 使用共享服务的默认入口。启用 Codex 模式需要 `SIDEREAD_HOST=codex`，由另一套插件的启动器设置。[../../cmd/agy-sideread/cli.go:openApp] [../codex/launch:SIDEREAD_HOST]
+
+## Side Effects
+
+- 安装器默认写入 `~/.gemini/config/plugins/agy-sideread`，升级会替换该目录的技能。阅读进度、卡片和索引存放在独立的数据目录中。自定义路径见[安装说明](https://github.com/semantic-craft/AGY-SideRead/blob/main/scripts/README.md)。[../../scripts/install:PLUGIN_DIR] [mcp_config.json:--data-dir]
+- 书库读取使用 Zotero 私有快照。文献推荐技能还可使用宿主的外部检索，和书内本地查词分开运行。[../../internal/zotero/snapshot.go:refresh] [skills/sideread-recommend/SKILL.md:sideread_list_library]
+
+## Verification
+
+在仓库根目录执行 `./scripts/check`。安装后刷新宿主，在书架打开一篇文档、选文保存一张卡片，再次打开文档核对进度与卡片。

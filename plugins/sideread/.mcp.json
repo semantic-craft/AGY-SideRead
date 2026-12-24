@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "sideread": {
+      "command": "/bin/sh",
+      "args": [
+        "./launch"
+      ],
+      "cwd": ".",
+      "env": {
+        "SIDEREAD_PLUGIN_VERSION": "0.4.0"
+      }
+    }
+  }
+}
