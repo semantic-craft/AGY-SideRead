@@ -540,17 +540,20 @@ export function mountWorkbench(
     let saving: Promise<void> | undefined
     const flushNow = () => {
       if (saving) return saving
-      const current = allCards.find(item => item.id === id)
-      const { title, bodyMarkdown } = fields
-      if (!current || current.sourceOrigin !== 'local' ||
-          ((current.title ?? '') === title && (current.bodyMarkdown ?? '') === bodyMarkdown)) {
-        pendingCardDrafts.delete(id)
-        return Promise.resolve()
-      }
-      saving = options.onSaveCard(cardToUpsertInput(current, fields)).then(saved => {
+      saving = (async () => {
+        await options.onBeforeReorder?.()
+        if (signal.aborted || pendingCardDrafts.get(id)?.flushNow !== flushNow) return
+        const current = allCards.find(item => item.id === id)
+        const { title, bodyMarkdown } = fields
+        if (!current || current.sourceOrigin !== 'local' ||
+            ((current.title ?? '') === title && (current.bodyMarkdown ?? '') === bodyMarkdown)) {
+          pendingCardDrafts.delete(id)
+          return
+        }
+        const saved = await options.onSaveCard(cardToUpsertInput(current, fields))
         allCards = allCards.map(card => card === current ? saved : card)
         if (pendingCardDrafts.get(id)?.flushNow === flushNow) pendingCardDrafts.delete(id)
-      }).finally(() => { saving = undefined })
+      })().finally(() => { saving = undefined })
       return saving
     }
     const timer = window.setTimeout(() => {

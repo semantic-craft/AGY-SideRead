@@ -69,7 +69,7 @@ function prepare(board: Board, edit: Exclude<Edit, { action: 'undo' }>): Batch {
     const targetGroupId = edit.groupId ?? crypto.randomUUID()
     if (edit.newGroup) {
       afterGroups.push({ id: targetGroupId, title: edit.newGroup, color: 'amber', collapsed: false,
-        sortOrder: (afterGroups.at(-1)?.sortOrder ?? 0) + 10 })
+        sortOrder: afterGroups.length ? afterGroups[afterGroups.length - 1].sortOrder + 10 : 0 })
     } else if (targetGroupId && !groups.some(g => g.id === targetGroupId)) throw new Error('目标组不存在')
     if (edit.beforeId && (local(board, edit.beforeId).groupId ?? '') !== targetGroupId) throw new Error('参照卡不在目标组')
     const cards = new Map(board.cards.map(c => [c.id, c]))

@@ -1172,7 +1172,7 @@ input[type="search"]::-webkit-search-cancel-button {
 .view { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
 button { cursor: pointer; }
 button:disabled { cursor: default; opacity: .48; }
-.wb-drag-handle:focus-visible, .pin-card-head:focus-visible, .pin-resize-handle:focus-visible, .workbench-splitter:focus-visible,
+.wb-drag-handle:focus-visible, .wb-group-count:focus-visible, .pin-card-head:focus-visible, .pin-resize-handle:focus-visible, .workbench-splitter:focus-visible,
 button:focus-visible, select:focus-visible, textarea:focus-visible, .prose a:focus-visible {
   outline: 1px solid var(--sr-accent);
   outline-offset: -1px;
@@ -2684,7 +2684,7 @@ button[data-submit-passages]:hover:not(:disabled) { background: var(--sr-accent-
 .workspace-confirm {
   width: min(320px, 85vw);
   background: var(--sr-bg, Canvas);
-  color: var(--sr-fg, CanvasText);
+  color: var(--sr-text, CanvasText);
   border: 1px solid var(--sr-border, GrayText);
   padding: 18px;
   border-radius: 12px;
@@ -2693,5 +2693,5 @@ button[data-submit-passages]:hover:not(:disabled) { background: var(--sr-accent-
 .workspace-confirm::backdrop { background: #0005; }
 .workspace-confirm p { max-height: 8em; overflow: auto; }
 .workspace-confirm footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
-.workspace-confirm button { padding: 5px 10px; border: 1px solid currentColor; border-radius: 6px; }
+.workspace-confirm button { padding: 5px 10px; border: 1px solid currentColor; border-radius: 6px; background: var(--sr-bg-secondary, transparent); color: inherit; font: inherit; }
 .workspace-confirm button:last-child { color: light-dark(#ad321b, #ff987e); }

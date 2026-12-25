@@ -52,7 +52,13 @@ MOUNT = """mode => {
     return card
   }
   const api = wb.mountWorkbench(host, [card], groups, {
-    book: {docId: 'book'}, isCardPinned: () => false,
+    book: {docId: 'book'}, isCardPinned: () => mode === 'pin-race',
+    onBeforeReorder: async () => {
+      if (mode === 'pin-race') {
+        await hold()
+        receive({color: 'emerald', pin: {pinned: true, xRatio: 0.77, yRatio: 0.2}})
+      }
+    },
     onSaveCardsBatch: async ([input]) => { await hold(); receive(input) },
     onSaveCard: async input => {
       state.edits.push(input)
@@ -104,9 +110,18 @@ def main():
         page.locator("[data-wb-new-group]").click()
         created = page.evaluate("scenario.groups.at(-1)")
         reordered = page.evaluate("scenario.finish()")
+
+        page.evaluate(MOUNT, "pin-race")
+        page.locator(".wb-title-input").fill("Typed while pin moves")
+        page.wait_for_timeout(520)
+        pin_raced = page.evaluate("scenario.finish()")
         browser.close()
 
-    assert not moved["errors"] and not reordered["errors"], (moved, reordered)
+    assert not moved["errors"] and not reordered["errors"] and not pin_raced["errors"], (
+        moved, reordered, pin_raced
+    )
+    assert pin_raced["edits"][0]["title"] == "Typed while pin moves", pin_raced
+    assert pin_raced["edits"][0]["color"] == "emerald" and pin_raced["edits"][0]["pin"]["xRatio"] == 0.77, pin_raced
     assert early == 0 and pinned == "h", (early, pinned, reordered["groups"])
     assert len(moved["edits"]) == 2
     assert all(edit["groupId"] == "h" and edit["color"] == "rose" for edit in moved["edits"])

@@ -11,7 +11,12 @@ export function bindPinGeometry(el: HTMLElement, layer: HTMLElement, commit: (pa
     handle = next
     bounds = layer.getBoundingClientRect()
     const rect = el.getBoundingClientRect()
-    start = { x: rect.left - bounds.left, y: rect.top - bounds.top, width: rect.width, height: rect.height }
+    start = {
+      x: Math.round(rect.left - bounds.left),
+      y: Math.round(rect.top - bounds.top),
+      width: Math.round(rect.width),
+      height: Math.round(rect.height),
+    }
   }
   const instance = definePrimitive({
     name: 'pin-geometry',
@@ -23,7 +28,7 @@ export function bindPinGeometry(el: HTMLElement, layer: HTMLElement, commit: (pa
       boxes: () => ({ card: start }),
       min: () => ({ width: 220, height: 150 }),
       max: () => ({ width: 540, height: 500 }),
-      bounds: () => ({ left: 6, top: 6, right: bounds.width - 6, bottom: bounds.height - 6 }),
+      bounds: () => ({ left: 6, top: 6, right: Math.floor(bounds.width) - 6, bottom: Math.floor(bounds.height) - 6 }),
       message: ({ box, handle }) => handle === 'move'
         ? `卡片位置，横向 ${box.x}，纵向 ${box.y}`
         : `卡片尺寸，宽 ${box.width}，高 ${box.height}`,
@@ -35,7 +40,7 @@ export function bindPinGeometry(el: HTMLElement, layer: HTMLElement, commit: (pa
       set({ card }) {
         commit(handle === 'move'
           ? { xRatio: card.x / Math.max(1, bounds.width), yRatio: card.y / Math.max(1, bounds.height) }
-          : { width: card.width, height: card.height })
+          : { width: Math.round(card.width), height: Math.round(card.height) })
         return true
       },
     }),
