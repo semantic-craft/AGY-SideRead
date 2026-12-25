@@ -7,7 +7,7 @@
       ],
       "cwd": ".",
       "env": {
-        "SIDEREAD_PLUGIN_VERSION": "0.4.2"
+        "SIDEREAD_PLUGIN_VERSION": "0.5.0"
       }
     }
   }
