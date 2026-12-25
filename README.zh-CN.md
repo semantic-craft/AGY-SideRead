@@ -9,7 +9,7 @@
   </p>
 
   <p>
-    <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-b45309.svg" alt="License: MIT" /></a>
+    <a href="./LICENSE"><img src="https://img.shields.io/badge/license-No--Claude--1.0-dc2626.svg" alt="License: No-Claude 1.0" /></a>
     <img src="https://img.shields.io/badge/Codex%20%2B%20Antigravity-MCP%20App-575047.svg" alt="Codex and Antigravity MCP App" />
     <img src="https://img.shields.io/badge/Go-1.27.4%2B-00ADD8.svg" alt="Go 1.27.4+" />
     <img src="https://img.shields.io/badge/runtime-%E5%8D%95%E4%BA%8C%E8%BF%9B%E5%88%B6%20%C2%B7%20%E6%9C%AC%E5%9C%B0%E4%BC%98%E5%85%88-2f6f4e.svg" alt="单二进制 · 本地优先" />
@@ -306,4 +306,4 @@ AGY_SIDEREAD_REAL_ZOTERO_TEST=1 go test -race -count=1 ./internal/zotero ./inter
 
 ## 开源协议
 
-[MIT](./LICENSE)
+[Semantic Craft No-Claude License 1.0 (Claude / Anthropic Prohibited)](./LICENSE)
