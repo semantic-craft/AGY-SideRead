@@ -22,3 +22,5 @@ Antigravity 和 Codex 共用一份 TypeScript 阅读面板。Vite 将面板打�
 ## Verification
 
 在 `ui/` 目录运行 `npm ci` 安装锁定的依赖，再运行 `npm run typecheck`、`npm test` 和 `npm run build`。在仓库根目录运行 `./scripts/check` 可同时检查 Go 服务与 stdio 通信。
+
+SideRead 的交互组件使用 [UI SDK](https://github.com/vercel-labs/ui)（`@ui-sdk/core` 与 `@ui-sdk/web`），随包附带 [Apache 2.0 许可证](../UI-SDK-LICENSE)。

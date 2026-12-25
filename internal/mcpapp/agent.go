@@ -129,7 +129,10 @@ type AgentProgressInput struct {
 }
 
 type AgentActInput struct {
-	Action       string              `json:"action" jsonschema:"Mutation action: upsert_card, delete_card, save_progress, or update_reader_state."`
+	PanelID      string              `json:"panelId,omitempty" jsonschema:"workspace: explicit pairing from this panel."`
+	CommandID    string              `json:"commandId,omitempty" jsonschema:"workspace: unique request ID. Reuse for status."`
+	Command      string              `json:"command,omitempty" jsonschema:"workspace: JSON command string. Omit to check status."`
+	Action       string              `json:"action" jsonschema:"Mutation action: upsert_card, delete_card, save_progress, update_reader_state, workspace."`
 	DocID        string              `json:"docId,omitempty" jsonschema:"Target document ID."`
 	Card         *UpsertCardInput    `json:"card,omitempty" jsonschema:"Card payload for action=upsert_card."`
 	CardID       string              `json:"cardId,omitempty" jsonschema:"Target card ID for action=delete_card."`
@@ -138,7 +141,10 @@ type AgentActInput struct {
 	ReaderState  *ReaderStatePatch   `json:"readerState,omitempty" jsonschema:"Partial reader state patch for action=update_reader_state; omitted fields are preserved."`
 }
 
+func (o AgentActOutput) HasUntrustedContent() bool { return o.Result != "" }
+
 type AgentActOutput struct {
+	Result        string                `json:"result,omitempty"`
 	Action        string                `json:"action"`
 	Status        string                `json:"status"`
 	OK            bool                  `json:"ok,omitempty"`
@@ -171,6 +177,9 @@ func (a *App) Query(ctx context.Context, in AgentQueryInput) (AgentQueryOutput, 
 
 func (a *App) Act(ctx context.Context, in AgentActInput) (AgentActOutput, error) {
 	switch in.Action {
+	case "workspace":
+		receipt, err := a.workspaceCommand(ctx, WorkspaceCommandInput{PanelID: in.PanelID, DocID: in.DocID, CommandID: in.CommandID, Command: in.Command})
+		return AgentActOutput{Action: in.Action, Status: receipt.Status, Result: receipt.Result}, err
 	case "upsert_card":
 		return a.actUpsertCard(ctx, in)
 	case "delete_card":

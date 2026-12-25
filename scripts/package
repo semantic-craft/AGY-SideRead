@@ -29,7 +29,7 @@ def write_json(path, data):
 
 for host, plugin, skill in [("agy", agy, "sideread-recommend"), ("codex", codex, "sideread")]:
     src = Path("plugins") / host
-    for name in ("LICENSE", "PRIVACY.md"):
+    for name in ("LICENSE", "UI-SDK-LICENSE", "PRIVACY.md"):
         copy(name, plugin / name)
     skill_path = Path("skills") / skill / "SKILL.md"
     copy(src / skill_path, plugin / skill_path)

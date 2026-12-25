@@ -1,3 +1,4 @@
+import { groupIdForList, listKey, workbenchOrder } from './workbench-order.ts'
 import { call, escapeHTML as html } from './api.ts'
 import { anchorJump } from './highlights.ts'
 import { icon, swatches } from './icons.ts'
@@ -8,11 +9,11 @@ import type {
   Book, CardAnchor, CardGroup, CardRole, Color, Jump, ReadingCard, TOCNode, UpsertCardInput,
 } from './state.ts'
 
-export const workbenchRoleFilters = ['all', 'synthesis', 'excerpt', 'highlight', 'zotero'] as const
+export const workbenchRoleFilters = ['all', 'synthesis', 'excerpt', 'highlight', 'zotero', 'footnote-pin'] as const
 export type WorkbenchRoleFilter = typeof workbenchRoleFilters[number]
 
 export function isWorkbenchRoleFilter(value: string | undefined): value is WorkbenchRoleFilter {
-  return value === 'all' || value === 'synthesis' || value === 'excerpt' || value === 'highlight' || value === 'zotero'
+  return value === 'all' || value === 'synthesis' || value === 'excerpt' || value === 'highlight' || value === 'zotero' || value === 'footnote-pin'
 }
 
 const roleFilterLabels: Record<WorkbenchRoleFilter, string> = {
@@ -21,6 +22,7 @@ const roleFilterLabels: Record<WorkbenchRoleFilter, string> = {
   excerpt: '摘录',
   highlight: '划线',
   zotero: 'Zotero',
+  'footnote-pin': '脚注',
 }
 
 const cardRoleBadgeLabels: Record<CardRole, string> = {
@@ -43,6 +45,8 @@ export function matchesWorkbenchFilter(
       return card.role === 'synthesis'
     case 'excerpt':
       return card.role === 'excerpt' || card.role === 'footnote-pin'
+    case 'footnote-pin':
+      return card.role === 'footnote-pin'
     case 'highlight':
       return card.role === 'highlight'
     case 'zotero':
@@ -325,6 +329,7 @@ export type WorkbenchOptions = {
   onSaveCardsBatch: (inputs: UpsertCardInput[]) => Promise<void>
   onDeleteCard: (id: string) => Promise<void>
   onUpdateGroups: (groups: CardGroup[]) => void
+  onBeforeReorder?: () => Promise<void>
   onFlushGroups: () => Promise<void>
   onAttachOutline: (cardIds?: string[]) => Promise<void>
   onCopyText: (text: string, button: HTMLButtonElement) => Promise<void>
@@ -361,13 +366,19 @@ export function mountWorkbench(
   let groups: CardGroup[] = orderCardGroups(initialGroups)
   let roleFilter: WorkbenchRoleFilter = 'all'
   let colorFilter: 'all' | Color = 'all'
-  let draggingCardId: string | undefined
+  let ordering = Promise.resolve()
+  let lastOrder = ordering
+  const unbind = new Map<HTMLElement, () => void>()
 
   const cardEls = new Map<string, HTMLElement>()
   const groupEls = new Map<string, HTMLElement>()
   const cropCache = new Map<string, string>()
   const cropPending = new Set<string>()
-  const pendingCardDrafts = new Map<string, { timer: number; flushNow: () => Promise<void> }>()
+  const pendingCardDrafts = new Map<string, {
+    timer: number
+    fields: { title: string; bodyMarkdown: string }
+    flushNow: () => Promise<void>
+  }>()
   const pendingGroupDrafts = new Map<string, { timer: number; flushNow: () => void }>()
 
   host.dataset.testid = TEST_IDS.workbenchPane
@@ -432,10 +443,73 @@ export function mountWorkbench(
     return bookCards().filter(card => matchesWorkbenchFilter(card, roleFilter, colorFilter))
   }
 
-  function clearDropIndicators() {
-    for (const el of bodyEl.querySelectorAll('.is-drop-target, .is-drop-before, .is-drop-after')) {
-      el.classList.remove('is-drop-target', 'is-drop-before', 'is-drop-after')
+  const board = workbenchOrder({
+    cardLabel: id => allCards.find(c => c.id === id)?.title || '卡片',
+    groupLabel: id => groups.find(g => g.id === id)?.title || (id ? '未命名组' : '未分组'),
+    moveCard: (cardId, targetGroupId, targetCardId) => {
+      enqueueWrite(async () => {
+        if (targetGroupId && !groups.some(g => g.id === targetGroupId)) return
+        const changed = moveCardInWorkbench(bookCards(), groups, {
+          kind: 'place', cardId, targetGroupId, targetCardId, placement: 'before',
+        })
+        await saveOrder(changed)
+      })
+    },
+    moveGroups: ids => {
+      enqueueWrite(async () => {
+        const current = new Map(groups.map(g => [g.id, g]))
+        // A group created during the draft flush keeps its slot. Reorder only
+        // surviving participants, using their latest titles and colors.
+        const participants = new Set(ids)
+        const order = ids.filter(id => current.has(id))
+        let index = 0
+        groups = groups.map((group, i) => {
+          const next = participants.has(group.id) ? current.get(order[index++])! : group
+          return { ...next, sortOrder: i * 10 }
+        })
+        options.onUpdateGroups(groups)
+      })
+    },
+  })
+  const { cards: transfer, groups: reorder } = board.api
+  transfer.bindList(ungroupedSec, listKey(''))
+  board.subscribe(() => {
+    for (const el of bodyEl.querySelectorAll('.is-dragging, .is-drop-target, .is-drop-before, .is-drop-after')) {
+      el.classList.remove('is-dragging', 'is-drop-target', 'is-drop-before', 'is-drop-after')
     }
+    const { cardDraft, groupDraft, groups: groupIds } = board.get()
+    if (groupDraft?.keys.length) {
+      const slot = groupDraft.order.indexOf(groupDraft.key)
+      const target = groupIds[slot]
+      if (target !== groupDraft.key) groupEls.get(target)?.classList.add('is-drop-target')
+      return
+    }
+    if (!cardDraft?.keys.length) return
+    const { key, lists } = cardDraft
+    cardEls.get(key)?.classList.add('is-dragging')
+    const target = Object.entries(lists).find(([, ids]) => ids.includes(key))
+    if (!target) return
+    const [list, ids] = target
+    const idx = ids.indexOf(key)
+    if (ids[idx + 1]) cardEls.get(ids[idx + 1])?.classList.add('is-drop-before')
+    else if (idx > 0) cardEls.get(ids[idx - 1])?.classList.add('is-drop-after')
+    else (groupEls.get(groupIdForList(list)) ?? ungroupedSec).classList.add('is-drop-target')
+  })
+
+  function readFilter() {
+    return { role: roleFilter, color: colorFilter, visibleCount: filteredCards().length, totalCount: bookCards().length }
+  }
+
+  function setFilter(role: WorkbenchRoleFilter, color: Color | 'all' = 'all') {
+    if (!isWorkbenchRoleFilter(role) || (color !== 'all' && !isColor(color))) throw new Error('无效的卡片筛选条件')
+    if (role !== roleFilter || color !== colorFilter) {
+      transfer.cancel()
+      reorder.cancel()
+      roleFilter = role
+      colorFilter = color
+      sync()
+    }
+    return readFilter()
   }
 
   function loadCropAsset(docId: string, assetHref: string) {
@@ -461,22 +535,33 @@ export function mountWorkbench(
     }
   }
 
-  function scheduleCardDraft(id: string, readFields: () => { title: string; bodyMarkdown: string }) {
+  function scheduleCardDraft(id: string, fields: { title: string; bodyMarkdown: string }) {
     clearPendingCardDraft(id)
-    const flushNow = async () => {
-      pendingCardDrafts.delete(id)
-      const current = allCards.find(item => item.id === id)
-      if (!current || current.sourceOrigin === 'zotero-readonly') return
-      const { title, bodyMarkdown } = readFields()
-      if ((current.title ?? '') === title && (current.bodyMarkdown ?? '') === bodyMarkdown) return
-      try {
-        await options.onSaveCard(cardToUpsertInput(current, { title, bodyMarkdown }))
-      } catch (error) {
-        if (!signal.aborted) options.onError(error)
-      }
+    let saving: Promise<void> | undefined
+    const flushNow = () => {
+      if (saving) return saving
+      saving = (async () => {
+        await options.onBeforeReorder?.()
+        if (signal.aborted || pendingCardDrafts.get(id)?.flushNow !== flushNow) return
+        const current = allCards.find(item => item.id === id)
+        const { title, bodyMarkdown } = fields
+        if (!current || current.sourceOrigin !== 'local' ||
+            ((current.title ?? '') === title && (current.bodyMarkdown ?? '') === bodyMarkdown)) {
+          pendingCardDrafts.delete(id)
+          return
+        }
+        const saved = await options.onSaveCard(cardToUpsertInput(current, fields))
+        allCards = allCards.map(card => card === current ? saved : card)
+        if (pendingCardDrafts.get(id)?.flushNow === flushNow) pendingCardDrafts.delete(id)
+      })().finally(() => { saving = undefined })
+      return saving
     }
-    const timer = window.setTimeout(() => { void flushNow() }, 450)
-    pendingCardDrafts.set(id, { timer, flushNow })
+    const timer = window.setTimeout(() => {
+      void ordering.then(() => {
+        if (pendingCardDrafts.get(id)?.flushNow === flushNow) return flushNow()
+      }).catch(options.onError)
+    }, 450)
+    pendingCardDrafts.set(id, { timer, fields, flushNow })
   }
 
   function scheduleGroupTitleDraft(groupId: string, readTitle: () => string) {
@@ -514,17 +599,47 @@ export function mountWorkbench(
     }
   }
 
-  async function applyCardMove(move: WorkbenchCardMove) {
-    const changed = moveCardInWorkbench(bookCards(), groups, move)
-    if (changed.length === 0) return
-    const byId = new Map(changed.map(item => [item.id, item]))
-    allCards = allCards.map(item => byId.get(item.id) ?? item)
-    sync()
-    try {
-      await options.onSaveCardsBatch(changed.map(item => cardToUpsertInput(item)))
-    } catch (error) {
+  async function saveOrder(changed: ReadingCard[]) {
+    if (!changed.length) return
+    await options.onSaveCardsBatch(changed.map(card => cardToUpsertInput(card)))
+    const saved = new Map(changed.map(c => [c.id, c]))
+    allCards = allCards.map(card => {
+      const next = saved.get(card.id)
+      return next ? { ...card, groupId: next.groupId, sortOrder: next.sortOrder } : card
+    })
+  }
+
+  function enqueueWrite(change: () => Promise<void>) {
+    lastOrder = ordering.then(async () => {
+      signal.throwIfAborted()
+      await options.onBeforeReorder?.()
+      await flushDrafts()
+      signal.throwIfAborted()
+      await change()
+      await options.onFlushGroups()
+    })
+    ordering = lastOrder.catch(error => {
       if (!signal.aborted) options.onError(error)
-    }
+    }).finally(() => {
+      if (!signal.aborted) {
+        sync()
+        syncGroupSelectOptions()
+      }
+    })
+    return ordering
+  }
+
+  // An upsert replaces the entire card. Build it only after previous moves
+  // and drafts have returned, so a field edit cannot restore an older order.
+  function editCard(id: string, patch: (card: ReadingCard) => Partial<UpsertCardInput> | undefined) {
+    enqueueWrite(async () => {
+      const current = allCards.find(item => item.id === id)
+      if (!current || current.sourceOrigin !== 'local') return
+      const fields = patch(current)
+      if (!fields) return
+      const saved = await options.onSaveCard(cardToUpsertInput(current, fields))
+      allCards = allCards.map(item => item === current ? saved : item)
+    })
   }
 
   function updateCardElement(el: HTMLElement, card: ReadingCard, bucketIndex: number, bucketLocalCount: number) {
@@ -639,11 +754,11 @@ export function mountWorkbench(
     const el = document.createElement('article')
     el.className = 'wb-card'
     el.dataset.cardId = card.id
-    if (!readOnly) el.draggable = true
+    el.tabIndex = -1
 
     el.innerHTML = `<header class="wb-card-head">
         <div class="wb-card-head-left">
-          ${!readOnly ? `<span class="wb-drag-handle" title="拖拽移动分组或调整顺序" aria-hidden="true">${icon('grip', 12)}</span>` : ''}
+          ${!readOnly ? `<span class="wb-drag-handle" title="拖拽移动分组或调整顺序" role="button" tabindex="0">${icon('grip', 12)}</span>` : ''}
           <div class="wb-card-badges" data-wb-card-badges></div>
         </div>
         <div class="wb-card-head-right">
@@ -671,85 +786,34 @@ export function mountWorkbench(
              <button type="button" class="icon-btn wb-mini-btn" data-wb-delete title="删除卡片" aria-label="删除卡片">${icon('trash', 12)}</button>`}
       </footer>`
 
-    let pointerStartedInField = false
-    el.addEventListener('pointerdown', event => {
-      const target = event.target instanceof Element ? event.target : null
-      pointerStartedInField = Boolean(target?.closest('input, textarea, select, button'))
-    })
-
     if (!readOnly) {
       const titleInput = el.querySelector<HTMLInputElement>('.wb-title-input')!
       const bodyInput = el.querySelector<HTMLTextAreaElement>('.wb-body-input')!
-      titleInput.value = card.title ?? ''
-      bodyInput.value = card.bodyMarkdown ?? ''
+      const draft = pendingCardDrafts.get(card.id)?.fields
+      titleInput.value = draft?.title ?? card.title ?? ''
+      bodyInput.value = draft?.bodyMarkdown ?? card.bodyMarkdown ?? ''
       const onInput = () => {
-        scheduleCardDraft(card.id, () => ({ title: titleInput.value, bodyMarkdown: bodyInput.value }))
+        scheduleCardDraft(card.id, { title: titleInput.value, bodyMarkdown: bodyInput.value })
       }
       titleInput.addEventListener('input', onInput)
       bodyInput.addEventListener('input', onInput)
 
       const groupSelect = el.querySelector<HTMLSelectElement>('.wb-group-select')!
       groupSelect.addEventListener('change', () => {
-        void applyCardMove({
-          kind: 'place',
-          cardId: card.id,
-          targetGroupId: groupSelect.value,
-        })
+        transfer.move(card.id, listKey(groupSelect.value), Number.MAX_SAFE_INTEGER)
       })
 
-      el.addEventListener('dragstart', event => {
-        if (pointerStartedInField) {
-          event.preventDefault()
-          return
+      unbind.set(el, transfer.bindItem(el, card.id))
+      const handle = el.querySelector<HTMLElement>('.wb-drag-handle')!
+      handle.setAttribute('aria-label', '移动卡片，空格拿起或放下，上下排序，左右换组，Esc 取消')
+      handle.style.touchAction = 'none'
+      handle.onkeydown = event => { transfer.keydown(event, card.id) }
+      el.onpointerdown = event => {
+        if (event.target instanceof Element && !event.target.closest('input,textarea,select,button,a')) {
+          transfer.pointerdown(event, card.id)
         }
-        draggingCardId = card.id
-        el.classList.add('is-dragging')
-        if (event.dataTransfer) {
-          event.dataTransfer.effectAllowed = 'move'
-          event.dataTransfer.setData('text/plain', card.id)
-        }
-      })
-
-      el.addEventListener('dragend', () => {
-        draggingCardId = undefined
-        el.classList.remove('is-dragging')
-        clearDropIndicators()
-      })
+      }
     }
-
-    el.addEventListener('dragover', event => {
-      if (!draggingCardId || draggingCardId === card.id) return
-      const current = allCards.find(item => item.id === card.id)
-      if (!current || current.sourceOrigin !== 'local') return
-      event.preventDefault()
-      event.stopPropagation()
-      clearDropIndicators()
-      const rect = el.getBoundingClientRect()
-      const before = event.clientY < rect.top + rect.height * 0.5
-      el.classList.add(before ? 'is-drop-before' : 'is-drop-after')
-    })
-
-    el.addEventListener('drop', event => {
-      if (!draggingCardId || draggingCardId === card.id) return
-      const targetCard = allCards.find(item => item.id === card.id)
-      if (!targetCard || targetCard.sourceOrigin !== 'local') return
-      event.preventDefault()
-      event.stopPropagation()
-      const rect = el.getBoundingClientRect()
-      const placement: 'before' | 'after' = event.clientY < rect.top + rect.height * 0.5 ? 'before' : 'after'
-      const validGroupIds = new Set(groups.map(g => g.id))
-      const targetGroupId = targetCard.groupId && validGroupIds.has(targetCard.groupId) ? targetCard.groupId : ''
-      const movedId = draggingCardId
-      draggingCardId = undefined
-      clearDropIndicators()
-      void applyCardMove({
-        kind: 'place',
-        cardId: movedId,
-        targetGroupId,
-        targetCardId: targetCard.id,
-        placement,
-      })
-    })
 
     el.onclick = event => {
       const btn = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('button') : null
@@ -758,12 +822,15 @@ export function mountWorkbench(
       if (!current) return
 
       if (btn.hasAttribute('data-wb-pin')) {
-        options.onTogglePin(current)
+        enqueueWrite(async () => {
+          const latest = allCards.find(item => item.id === card.id)
+          if (latest) options.onTogglePin(latest)
+        })
         return
       }
       if (btn.dataset.cardMove !== undefined && current.sourceOrigin === 'local') {
         const delta = Number(btn.dataset.cardMove) < 0 ? -1 : 1
-        void applyCardMove({ kind: 'step', cardId: current.id, delta })
+        board.api.stepCard(current.id, delta)
         return
       }
       if (btn.dataset.wbAnchor !== undefined) {
@@ -785,9 +852,13 @@ export function mountWorkbench(
         return
       }
       if (btn.dataset.wbRmAnchor !== undefined && current.sourceOrigin === 'local' && current.anchors.length > 1) {
-        const rmIdx = Number(btn.dataset.wbRmAnchor)
-        const nextAnchors = current.anchors.filter((_, idx) => idx !== rmIdx).map(a => toAnchorInput(a))
-        void options.onSaveCard(cardToUpsertInput(current, { anchors: nextAnchors })).catch(options.onError)
+        const anchor = current.anchors[Number(btn.dataset.wbRmAnchor)]
+        if (!anchor) return
+        editCard(card.id, latest => {
+          const remaining = latest.anchors.filter(item => item.id !== anchor.id)
+          if (!remaining.length || remaining.length === latest.anchors.length) return
+          return { anchors: remaining.map(item => toAnchorInput(item)) }
+        })
         return
       }
       if (btn.hasAttribute('data-wb-parallel')) {
@@ -797,24 +868,17 @@ export function mountWorkbench(
       }
       if (isColor(btn.dataset.color) && current.sourceOrigin === 'local') {
         const nextColor = btn.dataset.color
-        if (nextColor === current.color) return
-        const titleInput = el.querySelector<HTMLInputElement>('.wb-title-input')
-        const bodyInput = el.querySelector<HTMLTextAreaElement>('.wb-body-input')
-        clearPendingCardDraft(current.id)
-        void options.onSaveCard(cardToUpsertInput(current, {
-          color: nextColor,
-          title: titleInput?.value ?? current.title,
-          bodyMarkdown: bodyInput?.value ?? current.bodyMarkdown,
-        })).catch(options.onError)
+        editCard(card.id, latest => latest.color === nextColor ? undefined : { color: nextColor })
         return
       }
       if (btn.hasAttribute('data-wb-delete') && current.sourceOrigin === 'local') {
         btn.disabled = true
         clearPendingCardDraft(current.id)
-        void options.onDeleteCard(current.id).catch(error => {
-          btn.disabled = false
-          if (!signal.aborted) options.onError(error)
-        })
+        void enqueueWrite(async () => {
+          if (allCards.some(item => item.id === card.id && item.sourceOrigin === 'local')) {
+            await options.onDeleteCard(card.id)
+          }
+        }).finally(() => { btn.disabled = false })
         return
       }
       if (btn.hasAttribute('data-wb-clone')) {
@@ -840,36 +904,6 @@ export function mountWorkbench(
     return el
   }
 
-  function bindGroupDropZone(zone: HTMLElement, getGroupId: () => string) {
-    zone.addEventListener('dragover', event => {
-      if (!draggingCardId) return
-      event.preventDefault()
-      clearDropIndicators()
-      zone.classList.add('is-drop-target')
-    })
-    zone.addEventListener('dragleave', event => {
-      const related = event.relatedTarget instanceof Node ? event.relatedTarget : null
-      if (!related || !zone.contains(related)) {
-        zone.classList.remove('is-drop-target')
-      }
-    })
-    zone.addEventListener('drop', event => {
-      if (!draggingCardId) return
-      event.preventDefault()
-      event.stopPropagation()
-      const movedId = draggingCardId
-      draggingCardId = undefined
-      clearDropIndicators()
-      void applyCardMove({
-        kind: 'place',
-        cardId: movedId,
-        targetGroupId: getGroupId(),
-      })
-    })
-  }
-
-  bindGroupDropZone(ungroupedSec, () => '')
-
   function updateGroupElement(
     sec: HTMLElement,
     group: CardGroup,
@@ -891,7 +925,9 @@ export function mountWorkbench(
       titleInput.value = group.title
     }
 
-    sec.querySelector<HTMLElement>('[data-group-count]')!.textContent = String(cardsInGroup.length)
+    const count = sec.querySelector<HTMLElement>('[data-group-count]')!
+    count.textContent = String(cardsInGroup.length)
+    count.setAttribute('aria-label', `移动分组，${groupOptionLabel(group, groupIndex)}，共 ${cardsInGroup.length} 张，空格拿起或放下，上下排序，Esc 取消`)
 
     const swatchesEl = sec.querySelector<HTMLElement>('[data-group-swatches]')!
     swatchesEl.innerHTML = colors.map(c =>
@@ -927,7 +963,7 @@ export function mountWorkbench(
     sec.innerHTML = `<header class="wb-group-head">
         <button type="button" class="chev-fold" data-group-collapse aria-label="折叠或展开分组"></button>
         <input type="text" class="wb-group-title" placeholder="可选组标题…" aria-label="可选组标题">
-        <span class="wb-group-count" data-group-count>0</span>
+        <span class="wb-group-count" data-group-count role="button" tabindex="0" title="拖拽移动分组">0</span>
         <div class="wb-group-swatches" data-group-swatches></div>
         <button type="button" class="icon-btn wb-mini-btn" data-group-move="-1" title="上移分组" aria-label="上移分组">${icon('up', 12)}</button>
         <button type="button" class="icon-btn wb-mini-btn" data-group-move="1" title="下移分组" aria-label="下移分组">${icon('down', 12)}</button>
@@ -942,7 +978,25 @@ export function mountWorkbench(
       scheduleGroupTitleDraft(group.id, () => titleInput.value)
     })
 
-    bindGroupDropZone(sec, () => group.id)
+    sec.tabIndex = -1
+    const unbindList = transfer.bindList(sec, listKey(group.id))
+    // Measure and preview just the header, even for a long or collapsed group.
+    const head = sec.querySelector<HTMLElement>('.wb-group-head')!
+    const handle = head.querySelector<HTMLElement>('[data-group-count]')!
+    handle.style.cursor = 'grab'
+    handle.style.touchAction = 'none'
+    handle.style.userSelect = 'none'
+    handle.onkeydown = event => { reorder.keydown(event, group.id) }
+    head.onpointerdown = event => {
+      if (event.target instanceof Element && !event.target.closest('input, button')) {
+        reorder.pointerdown(event, group.id)
+      }
+    }
+    const unbindGroup = reorder.bind(head, { key: group.id, props: {} })
+    unbind.set(sec, () => {
+      unbindList()
+      unbindGroup()
+    })
 
     sec.onclick = event => {
       const btn = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('button') : null
@@ -967,26 +1021,19 @@ export function mountWorkbench(
       }
       if (btn.dataset.groupMove !== undefined) {
         const delta = Number(btn.dataset.groupMove) < 0 ? -1 : 1
-        groups = reorderCardGroups(groups, group.id, delta)
-        options.onUpdateGroups(groups)
-        sync()
+        board.api.stepGroup(group.id, delta)
         return
       }
       if (btn.hasAttribute('data-group-dissolve')) {
-        const pendingTitle = pendingGroupDrafts.get(group.id)
-        if (pendingTitle) {
-          window.clearTimeout(pendingTitle.timer)
-          pendingGroupDrafts.delete(group.id)
-        }
-        const dissolved = dissolveCardGroup(groups, bookCards(), group.id)
-        groups = dissolved.groups
-        options.onUpdateGroups(groups)
-        if (dissolved.updatedCards.length > 0) {
-          const updatedById = new Map(dissolved.updatedCards.map(c => [c.id, c]))
-          allCards = allCards.map(c => updatedById.get(c.id) ?? c)
-          void options.onSaveCardsBatch(dissolved.updatedCards.map(c => cardToUpsertInput(c))).catch(options.onError)
-        }
-        sync()
+        enqueueWrite(async () => {
+          if (!groups.some(g => g.id === group.id)) return
+          const dissolved = dissolveCardGroup(groups, bookCards(), group.id)
+          await saveOrder(dissolved.updatedCards)
+          groups = groups.filter(g => g.id !== group.id).map((g, i) => ({ ...g, sortOrder: i * 10 }))
+          options.onUpdateGroups(groups)
+          sync()
+          if (document.activeElement === document.body) host.querySelector<HTMLButtonElement>('[data-wb-new-group]')?.focus()
+        })
       }
     }
 
@@ -994,7 +1041,7 @@ export function mountWorkbench(
   }
 
   function renderFilterControls() {
-    rolesEl.innerHTML = workbenchRoleFilters.map(key => {
+    rolesEl.innerHTML = workbenchRoleFilters.filter(key => key !== 'footnote-pin' || key === roleFilter).map(key => {
       const active = roleFilter === key
       return `<button type="button" class="chip wb-filter-pill${active ? ' is-active' : ''}" data-wb-role="${key}" aria-pressed="${active}">${roleFilterLabels[key]}</button>`
     }).join('')
@@ -1006,6 +1053,8 @@ export function mountWorkbench(
   }
 
   function sync() {
+    const focused = document.activeElement
+    const focusRow = focused?.closest<HTMLElement>('.wb-card, .wb-group')
     const totalBookCards = bookCards()
     const visible = filteredCards()
     countBadge.textContent = String(totalBookCards.length)
@@ -1021,6 +1070,8 @@ export function mountWorkbench(
     const visibleIds = new Set(visible.map(c => c.id))
     for (const [id, el] of cardEls) {
       if (!visibleIds.has(id)) {
+        unbind.get(el)?.()
+        unbind.delete(el)
         el.remove()
         cardEls.delete(id)
       }
@@ -1029,12 +1080,19 @@ export function mountWorkbench(
     const activeGroupIds = new Set(groups.map(g => g.id))
     for (const [gid, el] of groupEls) {
       if (!activeGroupIds.has(gid)) {
+        unbind.get(el)?.()
+        unbind.delete(el)
         el.remove()
         groupEls.delete(gid)
       }
     }
 
     const partitioned = partitionCardsByGroup(visible, groups)
+    const localIds = (cards: ReadingCard[]) => cards.filter(c => c.sourceOrigin === 'local').map(c => c.id)
+    board.api.sync(groups.map(g => g.id), Object.fromEntries([
+      ...partitioned.groups.map(({ group, cards }) => [listKey(group.id), localIds(cards)]),
+      [listKey(''), localIds(partitioned.ungrouped)],
+    ]))
     const renderedGroupNodes = partitioned.groups.map((entry, idx) => {
       const existing = groupEls.get(entry.group.id) ?? createGroupElement(entry.group)
       groupEls.set(entry.group.id, existing)
@@ -1058,6 +1116,14 @@ export function mountWorkbench(
     })
     syncOrderedChildren(ungroupedList, renderedUngroupedNodes)
 
+    if (focused instanceof HTMLElement && focusRow && bodyEl.contains(focusRow) && document.activeElement !== focused) {
+      const next = focused.matches(':disabled') ? focusRow.querySelector<HTMLElement>('[data-card-move]:enabled, [data-group-move]:enabled') : focused
+      const target = next ?? focusRow
+      const collapsed = target.closest('.wb-group.is-collapsed')
+      const fallback = target.closest('[data-group-list]') && collapsed?.querySelector<HTMLElement>('[data-group-collapse]')
+      if (fallback) fallback.focus({ preventScroll: true })
+      else target.focus({ preventScroll: true })
+    }
     const completelyEmpty = !hasGroups && visible.length === 0
     emptyEl.hidden = !completelyEmpty
     if (completelyEmpty) {
@@ -1067,7 +1133,7 @@ export function mountWorkbench(
     }
   }
 
-  async function flushAllPending() {
+  async function flushDrafts() {
     for (const entry of pendingGroupDrafts.values()) {
       window.clearTimeout(entry.timer)
       entry.flushNow()
@@ -1078,16 +1144,43 @@ export function mountWorkbench(
       window.clearTimeout(entry.timer)
       return entry.flushNow()
     })
-    pendingCardDrafts.clear()
-    await Promise.all([Promise.all(cardTasks), options.onFlushGroups()])
+    await Promise.all([...cardTasks, options.onFlushGroups()])
+  }
+
+  async function flushAllPending() {
+    await ordering
+    await flushDrafts()
+  }
+
+  async function flushStrict() {
+    for (;;) {
+      const pending = lastOrder
+      try {
+        await pending
+      } finally {
+        if (pending === lastOrder) lastOrder = ordering
+      }
+      const settled = ordering
+      await settled
+      signal.throwIfAborted()
+      await flushDrafts()
+      signal.throwIfAborted()
+      if (ordering === settled && pendingCardDrafts.size === 0 && pendingGroupDrafts.size === 0) return
+    }
+  }
+
+  function refreshGroups(nextGroups: readonly CardGroup[]) {
+    groups = orderCardGroups(nextGroups)
+    sync()
+    syncGroupSelectOptions()
   }
 
   rolesEl.onclick = event => {
     const btn = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('[data-wb-role]') : null
     const role = btn?.dataset.wbRole
     if (isWorkbenchRoleFilter(role) && role !== roleFilter) {
-      roleFilter = role
-      sync()
+      setFilter(role, colorFilter)
+      rolesEl.querySelector<HTMLElement>('[aria-pressed="true"]')?.focus()
     }
   }
 
@@ -1095,8 +1188,8 @@ export function mountWorkbench(
     const btn = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('[data-wb-color]') : null
     const color = btn?.dataset.wbColor
     if (isColor(color)) {
-      colorFilter = colorFilter === color ? 'all' : color
-      sync()
+      setFilter(roleFilter, colorFilter === color ? 'all' : color)
+      colorsEl.querySelector<HTMLElement>(`[data-wb-color="${color}"]`)?.focus()
     }
   }
 
@@ -1174,20 +1267,21 @@ export function mountWorkbench(
     for (const entry of pendingCardDrafts.values()) window.clearTimeout(entry.timer)
     pendingGroupDrafts.clear()
     pendingCardDrafts.clear()
+    board.destroy()
+    unbind.clear()
     host.replaceChildren()
   }, { once: true })
 
   sync()
 
   return {
+    readFilter, setFilter,
     setCards(cards: readonly ReadingCard[]) {
       allCards = [...cards]
       sync()
     },
-    setGroups(nextGroups: readonly CardGroup[]) {
-      groups = orderCardGroups(nextGroups)
-      sync()
-    },
+    setGroups: refreshGroups,
+    refreshGroups,
     refreshPinStates() {
       sync()
     },
@@ -1216,6 +1310,7 @@ export function mountWorkbench(
       el.classList.add('wb-card-pulse')
       el.addEventListener('animationend', () => el.classList.remove('wb-card-pulse'), { once: true })
     },
-    flush: flushAllPending,
+    flushStrict,
+    flush: () => flushAllPending().catch(options.onError),
   }
 }

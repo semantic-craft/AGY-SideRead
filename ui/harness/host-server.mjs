@@ -34,6 +34,7 @@ function parseCli(argv) {
       'agy-plugin': { type: 'string' },
       'data-dir': { type: 'string' },
       'zotero-dir': { type: 'string' },
+      'workspace-test': { type: 'boolean', default: false },
       port: { type: 'string', default: '0' },
       html: { type: 'string' },
     },
@@ -50,6 +51,7 @@ function parseCli(argv) {
     throw new Error(`invalid --port: ${values.port}`)
   }
   return {
+    workspaceTest: values['workspace-test'],
     binary: path.resolve(values.binary),
     dataDir: values['data-dir'] ? path.resolve(values['data-dir']) : undefined,
     zoteroDir: values['zotero-dir'] ? path.resolve(values['zotero-dir']) : undefined,
@@ -271,7 +273,8 @@ async function main() {
           const body = await readJsonBody(req)
           const name = body?.name
           const args = body?.arguments ?? {}
-          if (!isAllowedTool(name)) {
+          const testCommand = opts.workspaceTest && name === 'sideread_act' && args.action === 'workspace'
+          if (!testCommand && !isAllowedTool(name)) {
             sendJson(res, 400, { error: { code: -32602, message: `disallowed or invalid tool name: ${String(name)}` } })
             return
           }

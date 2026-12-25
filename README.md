@@ -181,7 +181,7 @@ flowchart LR
 
 ## MCP tools
 
-The plugins share six model tools and seventeen pane tools. Only Codex adds local link creation and resolution.
+The plugins share six model tools and nineteen pane tools. Only Codex adds local link creation and resolution.
 
 | Feature | Caller | Purpose |
 | --- | --- | --- |
@@ -204,12 +204,14 @@ Results flagged as untrusted carry `UntrustedDocumentBanner` and `_meta.untruste
 | `sideread_get_reading_context` | Read the active document metadata, reading position, surrounding block excerpt, and optional annotations. |
 | `sideread_set_recommendations` | Pin project-relevant Zotero and external reading recommendations onto the SideRead shelf, or clear them. |
 | `sideread_query` | Deep-domain read tool supporting `snapshot` (<= 64 KiB summary including `pdfEngine` `"darkline"` or `"builtin"` on PDFs), `toc`, plain-text `chapter` block paging, `search`, filtered `cards`, and fenced Markdown `outline`. |
-| `sideread_act` | Deep-domain write tool supporting `upsert_card`, two-step `confirmToken`-gated `delete_card`, `save_progress`, and targeted `update_reader_state` patches. |
+| `sideread_act` | Paired panel commands via `workspace`, plus `upsert_card`, two-step `confirmToken`-gated `delete_card`, `save_progress`, and targeted `update_reader_state` patches. |
 
 ### App-only tools with `visibility: ["app"]`
 
 | Tool | Purpose |
 | :--- | :--- |
+| `sideread_app_workspace_channel` | Pair the current panel, poll commands and acknowledge results in memory. |
+| `sideread_app_workspace_batch` | Check card versions and commit cards, anchors, highlights and group changes atomically. |
 | `sideread_app_bootstrap` | Load saved typography and theme preferences, Zotero collections, recommendations, and recent documents. |
 | `sideread_app_clear_recommendations` | Clear pinned project reading recommendations from the SideRead shelf. |
 | `sideread_app_list_books` | Query shelf items by search text, collection, and format filter across `epub`, `pdf`, and `markdown` with cached covers. |

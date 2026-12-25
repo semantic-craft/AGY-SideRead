@@ -1,5 +1,6 @@
 import { call, escapeHTML as html } from './api.ts'
 import { icon } from './icons.ts'
+import { renderSegments } from './segments.ts'
 import { TEST_IDS } from './selectors.ts'
 import { safeColor } from './state.ts'
 import type {
@@ -230,7 +231,7 @@ export function mountPDFPageStage(options: PDFStageOptions) {
 
   const wrap = document.createElement('div')
   wrap.className = 'pdf-stage-wrap'
-  wrap.innerHTML = `<div class="pdf-stage-bar">
+  renderSegments(wrap, `<div class="pdf-stage-bar">
       <div class="ch-kicker pdf-stage-kicker">
         <span class="tag is-pdf">PDF</span>
         <span class="pdf-page-count">第 ${html(pageLabel)} / ${chapter.spineCount} 页</span>
@@ -239,7 +240,7 @@ export function mountPDFPageStage(options: PDFStageOptions) {
       </div>
       ${pdfPage.blocks.some(b => b.text && !b.lines?.length) ? '<span class="pdf-selection-hint">部分段落缺少行坐标，请切到流式重排选文</span>' : ''}
       <div class="seg-group pdf-zoom-group" role="group" aria-label="PDF 页面缩放">
-        ${pdfZoomLevels.map(level => `<button type="button" class="seg-btn${level === currentZoom ? ' is-active' : ''}" data-pdf-zoom="${level}" aria-pressed="${level === currentZoom}">${zoomLabels[level]}</button>`).join('')}
+        ${pdfZoomLevels.map(level => `<button type="button" class="seg-btn${level === currentZoom ? ' is-active' : ''}" data-pdf-zoom="${level}">${zoomLabels[level]}</button>`).join('')}
       </div>
     </div>
     <div class="pdf-stage-canvas">
@@ -251,7 +252,7 @@ export function mountPDFPageStage(options: PDFStageOptions) {
         <div class="pdf-text-layer"></div>
         <div class="pdf-crop-layer"></div>
       </div>
-    </div>`
+    </div>`)
 
   const zoomBar = wrap.querySelector<HTMLElement>('.pdf-zoom-group')!
   const stage = wrap.querySelector<HTMLElement>('.pdf-stage')!
@@ -271,7 +272,6 @@ export function mountPDFPageStage(options: PDFStageOptions) {
     for (const btn of zoomBar.querySelectorAll<HTMLButtonElement>('[data-pdf-zoom]')) {
       const selected = btn.dataset.pdfZoom === currentZoom
       btn.classList.toggle('is-active', selected)
-      btn.setAttribute('aria-pressed', String(selected))
     }
     if (currentZoom === 'fit') {
       stage.style.width = '100%'

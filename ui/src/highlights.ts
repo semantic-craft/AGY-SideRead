@@ -1,3 +1,5 @@
+import { bindLayer } from '@ui-sdk/core'
+import { wrapToolbarButtons } from './toolbar.ts'
 import { bookTitle, colors, escapeHTML as html, flattenTOC, isColor, safeColor, safeRoleLabel } from './state.ts'
 import type {
   Book, CardAnchor, FlowCardAnchorInput, Jump, ReadingCard, SavedHighlight, TextQuote, TOCNode,
@@ -344,10 +346,13 @@ export function mountHighlights(
   let currentCards = initialCards
   let paintedRanges: { card: ReadingCard; anchor: CardAnchor; range: Range }[] = []
   let toolbar: HTMLElement | undefined
+  let releaseLayer: (() => void) | undefined
   const notes = actions.surfaceMode === 'pdf-page' ? undefined : mountInlineNotes(prose, viewport, actions, signal)
   let selectionTimer: number
 
   function clearToolbar() {
+    releaseLayer?.()
+    releaseLayer = undefined
     toolbar?.remove()
     toolbar = undefined
   }
@@ -534,7 +539,7 @@ export function mountHighlights(
       ? `将选区追加关联到卡片：${activeTarget.title?.trim() || safeRoleLabel(activeTarget.role, roleLabels)}`
       : '先在顶层钉住或选中一张可编辑卡片以追加关联'
 
-    const menu = document.createElement('div')
+    const menu = document.createElement('ui-toolbar')
     menu.className = 'sel-toolbar'
     menu.setAttribute('role', 'toolbar')
     menu.setAttribute('aria-label', '划词标注与主动阅读工具栏')
@@ -546,7 +551,7 @@ export function mountHighlights(
       ${actions.canAttach ? `<button type="button" class="tb-btn is-primary" data-attach>${icon('clip', 12)}附到对话</button>` : ''}
       <button type="button" class="tb-btn" data-copy>${icon('copy', 12)}复制</button>`
     menu.onmousedown = event => event.preventDefault()
-    menu.onkeydown = event => { if (event.key === 'Escape') clearToolbar() }
+    wrapToolbarButtons(menu)
     menu.onclick = event => {
       const button = event.target instanceof Element ? event.target.closest('button') : null
       if (!button || button.disabled) return
@@ -594,7 +599,15 @@ export function mountHighlights(
     const vpRect = viewport.getBoundingClientRect()
     if (selectionRect.bottom < vpRect.top || selectionRect.top > vpRect.bottom) return
     toolbar = menu
+    const previous = document.activeElement
     view.append(menu)
+    releaseLayer = bindLayer(menu, {
+      onDismiss: reason => {
+        const restore = reason === 'escape-key' && menu.contains(document.activeElement)
+        clearToolbar()
+        if (restore && previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true })
+      },
+    })
     const left = selectionRect.left + (selectionRect.width - menu.offsetWidth) / 2 - pane.left
     const above = selectionRect.top - menu.offsetHeight - 6
     const candidate = above >= vpRect.top ? above : selectionRect.bottom + 6
@@ -607,6 +620,12 @@ export function mountHighlights(
     clearTimeout(selectionTimer)
     selectionTimer = window.setTimeout(showSelection, 60)
   }
+  document.addEventListener('keydown', event => {
+    if (toolbar && event.altKey && event.key === 'F10' && !event.isComposing) {
+      event.preventDefault()
+      toolbar.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({ preventScroll: true })
+    }
+  }, { signal })
   prose.addEventListener('mouseup', scheduleSelection, { signal })
   prose.addEventListener('keyup', scheduleSelection, { signal })
   prose.addEventListener('touchend', scheduleSelection, { signal, passive: true })

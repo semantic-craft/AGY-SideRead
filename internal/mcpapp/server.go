@@ -25,7 +25,7 @@ import (
 )
 
 const (
-	Version    = "0.3.2"
+	Version    = "0.4.0"
 	PaneURI    = "ui://sideread/pane.html"
 	paneMIME   = "text/html;profile=mcp-app"
 	maxPayload = (1 << 20) - 1024
@@ -91,7 +91,7 @@ func ModelVisibleTools() []ModelToolSummary {
 		},
 		{
 			Name:        "sideread_act",
-			Description: "Mutate SideRead state: upsert_card, two-step confirmToken delete_card, save_progress, or targeted update_reader_state patch.",
+			Description: "Mutate SideRead state: upsert_card, two-step confirmToken delete_card, save_progress, update_reader_state or workspace for explicitly paired panels. Only completed with result.ok confirms a workspace action.",
 			ReadOnly:    false,
 			Destructive: true,
 			Idempotent:  false,
@@ -100,6 +100,7 @@ func ModelVisibleTools() []ModelToolSummary {
 }
 
 type App struct {
+	workspace    workspaceBroker
 	links        string
 	discovery    discovery.Searcher
 	server       *mcp.Server
@@ -411,9 +412,11 @@ func (a *App) registerTools() {
 		nil, writeIdempotent, maxPayload, a.setRecommendations)
 	addPolymorphicTool(a, "sideread_query", "Query SideRead documents: compact snapshot, TOC, plain-text chapter blocks, full-text search, filtered cards, or fenced Markdown outline.",
 		modelMeta, readOnly, maxPayload, a.Query)
-	addPolymorphicTool(a, "sideread_act", "Mutate SideRead state: upsert_card, two-step confirmToken delete_card, save_progress, or targeted update_reader_state patch.",
+	addPolymorphicTool(a, "sideread_act", "Mutate SideRead state: upsert_card, two-step confirmToken delete_card, save_progress, update_reader_state or workspace for explicitly paired panels. Only completed with result.ok confirms a workspace action.",
 		modelMeta, toolAnnotations(false, true, false), maxPayload, a.Act)
 
+	addAppTool(a, "workspace_channel", "Pair a reader, receive commands and acknowledge results.", writeAdditive, a.workspaceChannel)
+	addAppTool(a, "workspace_batch", "Commit checked card and group changes atomically.", toolAnnotations(false, true, false), a.workspaceBatch)
 	addAppTool(a, "bootstrap", "Load reader preferences, collections and recent documents.", readOnly, a.bootstrap, treeOutputSchema[BootstrapOutput, zotero.CollectionNode]("collection"))
 	addAppTool(a, "clear_recommendations", "Clear pinned project reading recommendations from the SideRead shelf.", deleteIdempotent, a.clearRecommendations)
 	addAppTool(a, "list_books", "List SideRead shelf books by query, collection and page.", readOnly, a.listBooks)

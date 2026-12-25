@@ -1,3 +1,7 @@
+import { bindLayer } from '@ui-sdk/core'
+import { bindWorkspaceSplitter } from './workspace-splitter.ts'
+import { wrapToolbarButtons } from './toolbar.ts'
+import { renderSegments } from './segments.ts'
 import { call, canAttach, canMessage, canOpenLinks, escapeHTML as html, openLink, reportError, savePrefs, sendQuestion, updateContext } from './api.ts'
 import { openDrawer } from './drawer.ts'
 import type { DrawerTab } from './drawer.ts'
@@ -6,7 +10,9 @@ import { anchorJump, blockAt, blockText, mountHighlights, rangeInBlock, resolveQ
 import type { SelectedAnchorDraft } from './inline-notes.ts'
 import { icon } from './icons.ts'
 import type { IconName } from './icons.ts'
-import { effectivePDFMode, mountPDFPageStage } from './pdf-view.ts'
+import { confirmRemoval, selectControl } from './workspace.ts'
+import type { History, WorkspaceCommand } from './workspace.ts'
+import { effectivePDFMode, pdfZoomLevels, mountPDFPageStage } from './pdf-view.ts'
 import type { PDFZoom } from './pdf-view.ts'
 import { createPassageFocus, discussionText, passageSession } from './passages.ts'
 import { mountPinLayer } from './pin-layer.ts'
@@ -21,10 +27,9 @@ import type {
   BookOpening, CardGroup, Chapter, CollapseRange, Color, ContextInput, DocReaderState, FlowCardAnchorInput,
   Jump, JumpOrigin, OpenTarget, PDFRectCardAnchorInput, Prefs, Progress, ReadingCard, UpsertCardInput,
 } from './state.ts'
-import { mountWorkbench, orderCardGroups } from './workbench.ts'
+import { mountWorkbench, orderCardGroups, orderWorkbenchCards } from './workbench.ts'
 
 const ratio = (value: number) => Math.max(0, Math.min(1, value))
-const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value))
 const navButton = (action: string, label: string, glyph: IconName, testId?: string) =>
   `<button type="button" class="icon-btn" data-${action}${testId ? ` data-testid="${testId}"` : ''} title="${label}" aria-label="${label}">${icon(glyph, 15)}</button>`
 
@@ -99,6 +104,8 @@ export function mountReader(
   let fullBookCardsLoaded = false
 
   let pendingFoldStart: { chapterHref: string; blockId: string } | undefined
+  let releasePreview: (() => void) | undefined
+  let releaseType: (() => void) | undefined
   let previewRequest: AbortController | undefined
   let previewLink: HTMLAnchorElement | undefined
   let cardsCount = opening.cardsCount ?? opening.highlightsCount
@@ -138,9 +145,6 @@ export function mountReader(
   const paneRoot = view.closest<HTMLElement>('.pane') ?? view
   let workbenchPref: 'auto' | 'open' | 'closed' = 'auto'
   let isWideContainer = (paneRoot.getBoundingClientRect().width || view.getBoundingClientRect().width) >= 860
-  let workbenchWidthPx = 360
-  let workbenchTrayHeightPx: number | undefined
-
   view.onclick = null
   view.dataset.testid = TEST_IDS.readerRoot
   view.innerHTML = `<header class="top-rail"><div class="rail-left">
@@ -220,18 +224,14 @@ export function mountReader(
     return workbenchPref === 'auto' ? isWideContainer : workbenchPref === 'open'
   }
 
+  const syncSplitter = bindWorkspaceSplitter(workbenchSplitter, workspaceEl, workbenchHost, () => isWideContainer, lifetime)
+
   function syncWorkspaceLayout() {
     const open = isWorkbenchOpen()
     workbenchSplitter.hidden = !open
     workbenchHost.hidden = !open
     workspaceEl.classList.toggle('has-workbench', open)
-    workspaceEl.style.setProperty('--sr-wb-width', `${workbenchWidthPx}px`)
-    if (workbenchTrayHeightPx !== undefined) {
-      workspaceEl.style.setProperty('--sr-wb-tray-h', `${workbenchTrayHeightPx}px`)
-    } else {
-      workspaceEl.style.removeProperty('--sr-wb-tray-h')
-    }
-    workbenchSplitter.setAttribute('aria-orientation', isWideContainer ? 'vertical' : 'horizontal')
+    syncSplitter()
   }
 
   function recomputeBookCardCount(): number {
@@ -260,9 +260,13 @@ export function mountReader(
       })),
       groups: readerState.groups.map(group => ({ ...group })),
     }
-    readerStateWrites = readerStateWrites
-      .then(() => call('save_reader_state', snapshotState))
-      .then(() => {}, reportError)
+    readerStateWrites = readerStateWrites.catch(() => {}).then(async () => {
+      await call('save_reader_state', snapshotState)
+    })
+    void readerStateWrites.catch(error => {
+      readerStateDirty = true
+      if (!lifetime.aborted) reportError(error)
+    })
     return readerStateWrites
   }
 
@@ -333,6 +337,15 @@ export function mountReader(
     })
   }
 
+  function removeCardLocally(id: string) {
+    allBookCardsById.delete(id)
+    cardsCount = fullBookCardsLoaded ? recomputeBookCardCount() : Math.max(0, cardsCount - 1)
+    chapterCards = chapterCards.filter(item => item.id !== id)
+    chapter.cards = chapterCards
+    chapter.highlights = chapter.highlights.filter(item => item.id !== id)
+    pinLayer.removeExternal(id)
+  }
+
   async function deleteCardMutation(id: string): Promise<void> {
     return mutate(async () => {
       deletedCardIds.add(id)
@@ -342,12 +355,7 @@ export function mountReader(
         deletedCardIds.delete(id)
         throw error
       }
-      allBookCardsById.delete(id)
-      cardsCount = fullBookCardsLoaded ? recomputeBookCardCount() : Math.max(0, cardsCount - 1)
-      chapterCards = chapterCards.filter(item => item.id !== id)
-      chapter.cards = chapterCards
-      chapter.highlights = chapter.highlights.filter(item => item.id !== id)
-      pinLayer.removeExternal(id)
+      removeCardLocally(id)
       refreshAllCardSurfaces()
     })
   }
@@ -463,6 +471,7 @@ export function mountReader(
       onTogglePin: card => pinLayer.toggleCardPin(card),
       onSaveCard: saveCardMutation,
       onSaveCardsBatch: saveCardsBatchMutation,
+      onBeforeReorder: () => pinLayer.flushStrict(),
       onDeleteCard: deleteCardMutation,
       onUpdateGroups: (nextGroups: CardGroup[]) => {
         readerState.groups = orderCardGroups(nextGroups)
@@ -482,6 +491,7 @@ export function mountReader(
         workbenchPref = 'closed'
         syncWorkspaceLayout()
         renderReadingBar()
+        readingBar.querySelector<HTMLButtonElement>('[data-workbench-toggle]')?.focus({ preventScroll: true })
       },
       onError: reportError,
     },
@@ -525,6 +535,9 @@ export function mountReader(
   })
 
   function renderReadingBar() {
+    const active = readingBar.querySelector<HTMLButtonElement>('button:focus')
+    const focusKey = active && ['workbench-toggle', 'squeeze-toggle', 'crop-toggle', 'find-toggle'].find(key =>
+      active.hasAttribute('data-' + key))
     const pdfHasLayout = hasPDFPage()
     const pageMode = isPdfPageMode()
     const manualChapterFolds = readerState.folds.filter(fold => fold.chapterHref === chapter.chapterHref)
@@ -549,7 +562,7 @@ export function mountReader(
          ${manualChapterFolds.length > 0 ? `<button type="button" class="tb-btn is-active" data-unfold-chapter title="展开本章全部手动折叠">${icon('unfold', 11)}展开 (${manualChapterFolds.length})</button>` : ''}
          ${foldStartHere ? `<span class="fold-anchor-pill">起点 ${html(foldStartHere)} · 点目标段折叠 <button type="button" class="fold-anchor-cancel" data-cancel-fold aria-label="取消折叠起点">×</button></span>` : ''}`
 
-    readingBar.innerHTML = `<div class="reading-bar-left">
+    renderSegments(readingBar, `<div class="reading-bar-left">
         ${pdfModeSegment}
         ${modeTools}
       </div>
@@ -557,7 +570,8 @@ export function mountReader(
         <button type="button" class="icon-btn is-subtle" data-new-synthesis data-testid="${TEST_IDS.readerNewSynthesis}" title="新建顶层写作综合卡">${icon('plus', 12)}写作卡</button>
         <button type="button" class="icon-btn${wbOpen ? ' is-active' : ''}" data-workbench-toggle data-testid="${TEST_IDS.readerWorkbenchToggle}" aria-expanded="${wbOpen}" title="展开或收起卡片编排台">${icon('layout', 13)}<span>编排台 (${cardsCount})</span></button>
         <button type="button" class="icon-btn${findOpen ? ' is-active' : ''}" data-find-toggle aria-pressed="${findOpen}" title="页内查找 (Cmd/Ctrl+F)" aria-label="页内查找">${icon('search', 13)}</button>
-      </div>`
+      </div>`)
+    if (focusKey) readingBar.querySelector<HTMLButtonElement>(`[data-${focusKey}]`)?.focus({ preventScroll: true })
   }
 
   function clampContextWin(val: number): 0 | 1 | 2 {
@@ -819,13 +833,13 @@ export function mountReader(
       `<button type="button" class="seg-btn${active ? ' is-active' : ''}" data-pref="${key}" aria-label="${name}" aria-pressed="${active}">${label}</button>`
     const step = (key: string, label: string, labelTitle: string, disabled: boolean) =>
       `<button type="button" class="stepper-ctl" data-pref="${key}" aria-label="${labelTitle}"${disabled ? ' disabled' : ''}>${label}</button>`
-    dock.innerHTML = `<div class="typo-row"><div class="seg-group" role="group" aria-label="字体">
+    renderSegments(dock, `<div class="typo-row"><div class="seg-group" role="group" aria-label="字体">
       ${segment('serif', '衬线', fontFamily === 'serif')}${segment('sans', '无衬线', fontFamily === 'sans')}</div>
       <div class="stepper">${step('sizeDown', 'A−', '减小字号', fontSize <= 13)}<output>${fontSize}px</output>${step('sizeUp', 'A+', '增大字号', fontSize >= 20)}</div>
       <div class="stepper">${step('lineDown', '−', '减小行高', lineHeight <= 1.5)}<output>${lineHeight.toFixed(2)}</output>${step('lineUp', '+', '增大行高', lineHeight >= 2)}</div>
       </div><div class="typo-row"><span class="rail-meta">主题模式</span><div class="seg-group" role="group" aria-label="主题模式">
       ${segment('host', '跟随宿主', themeMode === 'host')}${segment('light', icon('sun', 12), themeMode === 'light', '浅色')}
-      ${segment('dark', icon('moon', 12), themeMode === 'dark', '深色')}</div></div>`
+      ${segment('dark', icon('moon', 12), themeMode === 'dark', '深色')}</div></div>`)
     if (focus) {
       const button = dock.querySelector<HTMLButtonElement>(`[data-pref="${focus}"]`)
       if (button?.disabled) typo.focus()
@@ -1457,6 +1471,8 @@ export function mountReader(
 
   function dismissPreview(returnFocus = false) {
     if (returnFocus && previewDock.contains(document.activeElement)) previewLink?.focus({ preventScroll: true })
+    releasePreview?.()
+    releasePreview = undefined
     previewRequest?.abort()
     previewRequest = undefined
     previewLink = undefined
@@ -1504,11 +1520,11 @@ export function mountReader(
       card.innerHTML = `<header class="preview-head"><strong>${kind}</strong>
         <span title="${html(label)}">${html(label)}</span>
         <button type="button" class="icon-btn" data-close aria-label="关闭预览">${icon('close', 14)}</button></header>
-        <div class="preview-body" tabindex="0"></div><footer class="preview-actions">
+        <div class="preview-body" tabindex="0"></div><ui-toolbar class="preview-actions" aria-label="预览操作">
         <button type="button" class="icon-btn is-subtle" data-preview-pin title="将预览钉到顶层卡片层">${icon('pin', 12)}钉住</button>
         <button type="button" class="icon-btn is-subtle" data-preview-jump>跳到原处</button>
         ${canAttach() ? '<button type="button" class="icon-btn" data-preview-attach>附到对话</button>' : ''}
-        <button type="button" class="icon-btn" data-preview-copy>复制</button></footer>`
+        <button type="button" class="icon-btn" data-preview-copy>复制</button></ui-toolbar>`
       const body = card.querySelector('.preview-body')!
       for (const part of text.split('\n\n')) {
         const p = document.createElement('p')
@@ -1562,7 +1578,13 @@ export function mountReader(
       }
       const copy = card.querySelector<HTMLButtonElement>('[data-preview-copy]')!
       copy.onclick = () => void copyFeedback(text, copy).catch(reportError)
+      wrapToolbarButtons(card.querySelector('ui-toolbar')!)
       previewDock.append(card)
+      releasePreview = bindLayer(card, {
+        contains: node => link.contains(node),
+        onDismiss: reason => dismissPreview(reason === 'escape-key'),
+      })
+      if (link === document.activeElement) card.querySelector<HTMLElement>('.preview-body')?.focus({ preventScroll: true })
     } catch {
       if (!controller.signal.aborted && !lifetime.aborted) void go(target)
     }
@@ -1613,7 +1635,19 @@ export function mountReader(
     dock.hidden = !dock.hidden
     typo.classList.toggle('is-active', !dock.hidden)
     typo.setAttribute('aria-expanded', String(!dock.hidden))
-    if (!dock.hidden) typography()
+    releaseType?.()
+    releaseType = undefined
+    if (!dock.hidden) {
+      typography()
+      releaseType = bindLayer(dock, {
+        contains: node => typo.contains(node),
+        onDismiss: reason => {
+          if (!dock.hidden) openTypo()
+          if (reason === 'escape-key') typo.focus({ preventScroll: true })
+        },
+      })
+      dock.querySelector<HTMLElement>('.seg-btn.is-active')?.focus({ preventScroll: true })
+    }
   }
   typo.setAttribute('aria-expanded', 'false')
   typo.onclick = openTypo
@@ -1724,58 +1758,6 @@ export function mountReader(
       toggleFindBar()
     }
   }
-
-  workbenchSplitter.onpointerdown = event => {
-    if (event.button !== 0) return
-    event.preventDefault()
-    workbenchSplitter.setPointerCapture(event.pointerId)
-    workbenchSplitter.classList.add('is-dragging')
-    const wsRect = workspaceEl.getBoundingClientRect()
-    const wbRect = workbenchHost.getBoundingClientRect()
-    const startX = event.clientX
-    const startY = event.clientY
-    const origW = wbRect.width || workbenchWidthPx
-    const origH = wbRect.height || Math.round(wsRect.height * 0.42)
-
-    const onMove = (moveEvent: PointerEvent) => {
-      if (isWideContainer) {
-        const maxAllowedW = Math.min(520, Math.max(280, Math.round(wsRect.width - 320)))
-        workbenchWidthPx = Math.round(clamp(origW - (moveEvent.clientX - startX), 280, maxAllowedW))
-        workspaceEl.style.setProperty('--sr-wb-width', `${workbenchWidthPx}px`)
-      } else {
-        const maxAllowedH = Math.max(160, Math.round(wsRect.height * 0.65))
-        workbenchTrayHeightPx = Math.round(clamp(origH - (moveEvent.clientY - startY), 160, maxAllowedH))
-        workspaceEl.style.setProperty('--sr-wb-tray-h', `${workbenchTrayHeightPx}px`)
-      }
-    }
-    const onEnd = () => {
-      workbenchSplitter.classList.remove('is-dragging')
-      workbenchSplitter.removeEventListener('pointermove', onMove)
-      workbenchSplitter.removeEventListener('pointerup', onEnd)
-      workbenchSplitter.removeEventListener('pointercancel', onEnd)
-    }
-    workbenchSplitter.addEventListener('pointermove', onMove)
-    workbenchSplitter.addEventListener('pointerup', onEnd)
-    workbenchSplitter.addEventListener('pointercancel', onEnd)
-  }
-
-  workbenchSplitter.addEventListener('keydown', event => {
-    const wsRect = workspaceEl.getBoundingClientRect()
-    if (isWideContainer && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
-      event.preventDefault()
-      const delta = event.key === 'ArrowLeft' ? 20 : -20
-      const maxAllowedW = Math.min(520, Math.max(280, Math.round(wsRect.width - 320)))
-      workbenchWidthPx = clamp(workbenchWidthPx + delta, 280, maxAllowedW)
-      syncWorkspaceLayout()
-    } else if (!isWideContainer && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
-      event.preventDefault()
-      const currentH = workbenchTrayHeightPx ?? Math.round(wsRect.height * 0.42)
-      const delta = event.key === 'ArrowUp' ? 20 : -20
-      const maxAllowedH = Math.max(160, Math.round(wsRect.height * 0.65))
-      workbenchTrayHeightPx = clamp(currentH + delta, 160, maxAllowedH)
-      syncWorkspaceLayout()
-    }
-  }, { signal: lifetime })
 
   findInput.addEventListener('input', () => {
     findQuery = findInput.value
@@ -1905,13 +1887,14 @@ export function mountReader(
   prose.onauxclick = event => { if (event.button === 1) followLink(event) }
 
   document.addEventListener('keydown', event => {
-    if (document.querySelector('dialog[open]')) return
+    if (event.defaultPrevented || event.isComposing || document.querySelector('dialog[open]')) return
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f') {
       event.preventDefault()
       toggleFindBar(true)
       return
     }
     if (event.key === 'Escape') {
+      if (releasePreview || releaseType || view.querySelector('.sel-toolbar')) return
       if (pdfStage?.cancelActiveInteraction()) {
         return
       }
@@ -1944,7 +1927,7 @@ export function mountReader(
         isWideContainer = nextWide
         syncWorkspaceLayout()
         renderReadingBar()
-      }
+      } else syncSplitter()
     })
     paneObserver.observe(paneRoot)
     lifetime.addEventListener('abort', () => paneObserver.disconnect(), { once: true })
@@ -1975,6 +1958,8 @@ export function mountReader(
     void workbench.flush()
   }, { signal: lifetime })
   lifetime.addEventListener('abort', () => {
+    releaseType?.()
+    releasePreview?.()
     abortNavigation()
     chapterLifetime?.abort()
     passage.clear()
@@ -1983,9 +1968,133 @@ export function mountReader(
     window.clearTimeout(readerStateTimer)
   }, { once: true })
 
+  function currentBoard() {
+    return {
+      docId: book.docId, groups: readerState.groups,
+      cards: Array.from(allBookCardsById.values()).filter(c => c.docId === book.docId),
+    }
+  }
+
+  function readWorkspace(offset = 0) {
+    const { cards, groups } = currentBoard()
+    return {
+      href: chapter.chapterHref, drawer: view.querySelector<HTMLElementTagNameMap['ui-tabs']>('ui-tabs.drawer-sheet')?.value ?? 'closed',
+      shownQuery: view.querySelector<HTMLInputElement>('[aria-label="搜索正文"]')?.value,
+      pdf: hasPDFPage() ? { mode: effectivePDFMode(readerState.pdfMode), zoom: isPdfPageMode() ? pdfZoom : undefined } : undefined,
+      workbench: { ...workbench.readFilter(), open: isWorkbenchOpen(),
+        size: isWorkbenchOpen() ? Number(workbenchSplitter.getAttribute('aria-valuenow')) : undefined },
+      cards: orderWorkbenchCards(cards).slice(offset, offset + 24).map(({ id, title, groupId, role, color, sortOrder, sourceOrigin, pin }) =>
+        ({ id, title: title?.slice(0, 80), groupId, role, color, sortOrder, sourceOrigin, pinned: pin.pinned })),
+      groups: groups.slice(offset, offset + 24).map(group => ({ ...group, title: group.title.slice(0, 80) })),
+      nextOffset: Math.max(cards.length, groups.length) > offset + 24 ? offset + 24 : undefined,
+    }
+  }
+
+  function ensureReader() {
+    lifetime.throwIfAborted()
+    if (view.getAttribute('aria-busy') === 'true' || refreshButton?.disabled || document.hidden) {
+      throw new Error('阅读面板正在切换或不可见')
+    }
+    if (!fullBookCardsLoaded) throw new Error('卡片尚未完整载入')
+  }
+
+  async function execute(cmd: WorkspaceCommand, history: History) {
+    await loadingCards
+    ensureReader()
+    if (cmd.action === 'snapshot') return readWorkspace(cmd.offset)
+    if (cmd.action === 'drawer' || cmd.action === 'search') {
+      const tab = cmd.action === 'search' ? 'search' : cmd.tab
+      if (tab === 'closed') closeDrawer?.()
+      else {
+        if (!closeDrawer) drawer('toc')
+        await selectControl('阅读导航', tab)
+        if (cmd.action === 'search') {
+          const field = view.querySelector<HTMLInputElement>('[aria-label="搜索正文"]')
+          if (!field) throw new Error('未能打开搜索')
+          field.value = cmd.query
+          field.dispatchEvent(new Event('input', { bubbles: true }))
+        }
+      }
+      const result = readWorkspace()
+      if (result.drawer !== tab) throw new Error('抽屉状态未确认')
+      return result
+    }
+    closeDrawer?.()
+    if (cmd.action === 'workbench') {
+      workbenchPref = cmd.open ? 'open' : 'closed'
+      syncWorkspaceLayout()
+      if (cmd.size && cmd.open) syncSplitter.setSize(cmd.size)
+      if (cmd.role || cmd.color) workbench.setFilter(cmd.role ?? workbench.readFilter().role, cmd.color ?? 'all')
+      renderReadingBar()
+    } else if (cmd.action === 'navigate') {
+      await go({ href: cmd.href, blockId: cmd.blockId, pulse: true })
+      if (chapter.chapterHref !== cmd.href || (cmd.blockId && !blockAt(activeContentRoot(), cmd.blockId))) {
+        throw new Error('目标章节或段落未定位')
+      }
+    } else if (cmd.action === 'pdf') {
+      if (!hasPDFPage() || (cmd.zoom && cmd.mode !== 'page')) throw new Error('当前视图不支持该 PDF 操作')
+      if (effectivePDFMode(readerState.pdfMode) !== cmd.mode) {
+        await selectControl('PDF 视图模式', cmd.mode === 'page' ? '0' : '1')
+      }
+      if (cmd.zoom && cmd.zoom !== pdfZoom) await selectControl('PDF 页面缩放', String(pdfZoomLevels.indexOf(cmd.zoom)))
+      if (effectivePDFMode(readerState.pdfMode) !== cmd.mode || (cmd.zoom && cmd.zoom !== pdfZoom)) {
+        throw new Error('PDF 视图未确认')
+      }
+      await flushReaderState()
+    } else {
+      const focus = document.activeElement
+      view.inert = true
+      try {
+        await workbench.flushStrict()
+        await pinLayer.flushStrict()
+        await flushReaderState()
+        const saved = await mutate(async () => {
+          ensureReader()
+          return history.execute(currentBoard(), cmd, async batch => {
+            if (cmd.action === 'dissolve') {
+              await confirmRemoval(readerState.groups.find(group => group.id === cmd.groupId)!.title, lifetime, true)
+            }
+            for (const change of batch.changes) {
+              if (change.after || !change.before) continue
+              const { title, bodyMarkdown, anchors, id } = change.before
+              const anchor = anchors[0]
+              const where = anchor?.pageLabel ? '第 ' + anchor.pageLabel + ' 页' : anchor?.chapterHref
+              const label = title || bodyMarkdown || anchor?.quote.exact || '未命名卡片'
+              await confirmRemoval([label.slice(0, 120), where, '#' + id.slice(-8)].filter(Boolean).join(' · '), lifetime)
+            }
+            ensureReader()
+            const result = await call('workspace_batch', batch)
+            if (batch.afterGroups) {
+              readerState.groups = orderCardGroups(batch.afterGroups)
+              workbench.refreshGroups(readerState.groups)
+            }
+            for (const card of result.cards) {
+              applyCardUpdateLocally(card)
+              pinLayer.upsertExternal(card)
+            }
+            for (const id of result.deleted) {
+              deletedCardIds.add(id)
+              removeCardLocally(id)
+            }
+            refreshAllCardSurfaces()
+            return result
+          })
+        })
+        return { ...readWorkspace(), changed: saved.cards.map(c => c.id), deleted: saved.deleted }
+      } finally {
+        if (!lifetime.aborted && view.getAttribute('aria-busy') !== 'true') {
+          view.inert = false
+          if (focus instanceof HTMLElement && focus.isConnected) focus.focus({ preventScroll: true })
+        }
+      }
+    }
+    ensureReader()
+    return readWorkspace()
+  }
+
   render(initialJump)
   return {
-    drawer,
+    docId: book.docId, execute, drawer,
     async finish() {
       abortNavigation()
       await Promise.all([flush(), flushReaderState(), pinLayer.flush(), workbench.flush(), mutations, contextWrites])

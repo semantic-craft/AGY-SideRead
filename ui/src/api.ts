@@ -8,7 +8,14 @@ import type {
   SaveReaderStateInput, SearchResult, SearchScope, UpsertCardInput,
 } from './state.ts'
 
+import type { Batch, Receipt } from './workspace-edits.ts'
+
 type Tools = {
+  workspace_batch: [Batch, Receipt]
+  workspace_channel: [
+    { panelId: string; docId: string; op: 'poll' | 'ack' | 'close'; commandId?: string; result?: string },
+    { commandId?: string; command?: string },
+  ]
   bootstrap: [Record<string, never>, Bootstrap]
   clear_recommendations: [Record<string, never>, { ok: boolean }]
   list_books: [BookListInput, { items: Book[]; total: number }]
@@ -28,7 +35,7 @@ type Tools = {
   search_book: [{ docId: string; query: string; scope: SearchScope; chapterHref?: string }, SearchResult]
   build_context: [ContextInput, { pillLabel: string; markdownText: string }]
 }
-const app = new App({ name: 'SideRead', version: '0.2.0' }, {})
+export const app = new App({ name: 'SideRead', version: '0.2.0' }, { tools: { listChanged: true } })
 const queue = new ToolQueue()
 const scheme = typeof matchMedia === 'function' ? matchMedia('(prefers-color-scheme: dark)') : undefined
 let hostTheme: Appearance | undefined
@@ -142,8 +149,23 @@ export function call<K extends keyof Tools>(name: K, args: Tools[K][0], signal?:
   }, signal, name === 'get_asset')
 }
 
-export async function updateContext(text?: string) {
-  await app.updateModelContext({ content: text === undefined ? [] : [{ type: 'text', text }] })
+let attached: string | undefined
+let pairing: string | undefined
+let contextUpdates = Promise.resolve()
+function pushContext() {
+  contextUpdates = contextUpdates.catch(() => {}).then(async () => {
+    const content = [attached, pairing].flatMap(text => text ? [{ type: 'text' as const, text }] : [])
+    await app.updateModelContext({ content })
+  })
+  return contextUpdates
+}
+export function updateContext(text?: string) {
+  attached = text
+  return pushContext()
+}
+export function updatePairing(text?: string) {
+  pairing = text
+  return pushContext()
 }
 
 export async function sendQuestion(text: string) {
