@@ -97,6 +97,10 @@ WHERE (att.contentType IN ('application/epub+zip','application/pdf')
 	AND NOT EXISTS(SELECT 1 FROM deletedItems d WHERE d.itemID IN (a.itemID,p.itemID))
 ORDER BY a.key, a.itemID`
 
+func isPDF(contentType, path string) bool {
+	return strings.EqualFold(contentType, "application/pdf") || strings.HasSuffix(strings.ToLower(path), ".pdf")
+}
+
 func readBooks(ctx context.Context, db *sql.DB, dir string) ([]bookRow, error) {
 	rows, err := db.QueryContext(ctx, booksQuery)
 	if err != nil {
@@ -117,7 +121,7 @@ func readBooks(ctx context.Context, db *sql.DB, dir string) ([]bookRow, error) {
 			linkedDir = &base
 		}
 		kind := "epub"
-		if strings.EqualFold(contentType, "application/pdf") || strings.HasSuffix(strings.ToLower(attachedPath), ".pdf") {
+		if isPDF(contentType, attachedPath) {
 			kind = "pdf"
 		}
 		b.DocID, b.Kind = "zotero:"+b.AttachmentKey, kind

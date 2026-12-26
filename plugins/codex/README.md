@@ -42,7 +42,57 @@ Open SideRead from the panel menu or ask Codex to open a local PDF or Markdown f
 1. 在对话的面板菜单选择 SideRead，或让 Codex “打开 SideRead 书架”。在书架搜索书名，选择对应 PDF。没有 Zotero 时仍可用本地 PDF 或 Markdown。
 2. 选择放大镜，输入原文关键词，按“查原文”。配置检索程序后，在有版本标识的 Zotero PDF 中也可输入问题。混合检索只在提交时请求语义服务。手动切到“全书查词”或“本页”可离线逐字搜索。混合检索只返回原文候选，相关性和署名需要对照原书判断。
 3. 点原文跳转，短暂高亮不会创建笔记。原版页可以直接选文，点击“笔记”保存摘录和感想，点“复制”即可粘回对话。缺少可信行坐标的段落会停用原版划选，此时可切到流式重排选文。点击书架返回按钮可另开一本书，点击书名标签切回。侧栏在当前实例记住近期搜索，卡片与阅读进度保存在本机。
-4. 在对话中通过 `sideread_reference` 为已核对的段落生成本机链接。已授权的桌面端可经 [OpenAI 深度链接及标签复用协议](https://github.com/openai/mcp-extensions/blob/main/docs/spec.md#deep-link-entrypoint) 将同书的后续链接交给已有标签。若未接管链接，可将链接粘贴进书架搜索框。链接使用保留域名，不提供公网网页。换设备或换版本需重新核对。“复制”只把摘录、出处和感想写入剪贴板。支持消息功能的宿主还会提供单独的“提问”操作。
+4. 在对话中通过 `sideread_reference` 为已核对的段落生成本机链接。已授权的桌面端可经 [OpenAI 深度链接及标签复用协议](https://github.com/openai/mcp-extensions/blob/main/docs/spec.md#deep-link-entrypoint) 将同书的后续链接交给已有标签。若未接管链接，可将链接粘贴进书架搜索框。链接使用保留域名，不提供公网网页。换设备可按下文交接同一版 Zotero PDF 的引文。换版需重新核对。“复制”只把摘录、出处和感想写入剪贴板。支持消息功能的宿主还会提供单独的“提问”操作。
+
+## 在另一台 Mac 继续用论文里的原链接
+
+两台 Mac 都需要有同一 Zotero 附件的完整 PDF，文件名和路径可以不同。先让 Zotero 完成自己的同步，再退出 Zotero。交接命令只读已落盘的条目，遇到非空 WAL 或事务日志会停止。不要手动删除日志。
+
+以下命令在各自的仓库根目录执行。可以用包含交接功能的 Codex 插件目录中的 `reader` 替代 `./bin/agy-sideread`。直接调用二进制即可。
+
+```sh
+go build -o ./bin/agy-sideread ./cmd/agy-sideread
+```
+
+**在原机上**，选择一篇稿件，或用可重复的 `--url` 逐条指定。下面两种方式选一种，输出文件必须尚不存在。
+
+```sh
+./bin/agy-sideread query export-references --markdown paper.md --output paper.refs.json --json
+
+# URL 是稿件里的完整链接
+./bin/agy-sideread query export-references --url "$URL" --output paper.refs.json --json
+```
+
+命令只检查选中的本机引文。Markdown 支持行内链接、引用式链接和自动链接，忽略图片、代码和其他网站。逐条查看终端的 JSON 报告。清单只保留核验成功的唯一记录。没有可导出的记录时退出码为 `3`，不生成文件。清单上限为 2 MiB。
+
+**在目标机上**，按自己的方式带过去 `paper.refs.json`。稿件保持原样，数据库、笔记和 PDF 都不随清单传输。先预检。
+
+```sh
+./bin/agy-sideread act import-references --input - --json < paper.refs.json
+```
+
+有可导入记录时，预检返回 `confirmation_required` 和 `confirmToken`，退出码为 `4`。核对 `results` 后，把这次返回的完整确认值填入 `TOKEN`。
+
+```sh
+TOKEN='替换为本次的完整确认值'
+./bin/agy-sideread act import-references --input - --json \
+  --confirm-token "$TOKEN" < paper.refs.json
+```
+
+| 每条记录的状态 | 含义与处理 |
+| --- | --- |
+| `exported` / `importable` / `imported` | 已导出、可导入、已写入本机。导入后直接在 Codex 点击稿件原链接。 |
+| `exists` / `duplicate` | 本机已核对过且映射相同，或本次选择重复。无需再写。 |
+| `missing_attachment` | 缺少对应附件或文件。先在本机取得原附件。 |
+| `wrong_edition` | 父条目键或文件摘要不一致。核对原版 PDF，不按标题替代。 |
+| `passage_changed` | 同一文件中无法复现原段。核对两端的排版或文字识别结果。 |
+| `invalid` / `unsupported` | 记录无效、已有映射冲突，或并非可唯一核验的 Zotero PDF。不会覆盖或导入。 |
+
+预检不写盘。确认时重新核验，只写入仍获确认的记录。清单、目录或预检结果改变时，如仍有可导入项，需要重新确认。无可导入项时退出码为 `0`，仍须看逐条结果。可安全重复执行。解析链接时 SideRead 还会再次核验原文件和段落。
+
+两个命令均按 `AGY_SIDEREAD_DATA_DIR`、`--data-dir`、`${XDG_DATA_HOME:-$HOME/.local/share}/codex-sideread` 的顺序找引文。Zotero 路径按 `AGY_SIDEREAD_ZOTERO_DIR`、`--zotero-dir`、`~/Zotero` 的顺序选择。若使用自定义目录，务必与本机 Codex 启动配置一致。
+
+v1 清单仅含原链接、Zotero 条目键和附件文档 ID、PDF 页与块 ID、文件和段落摘要。链接中的两个标识分别核对文档 ID 和原始映射。摘要用于检查一致性，无法证明发送者身份，只接收可信来源的清单。
 
 ## Interface
 

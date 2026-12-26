@@ -17,9 +17,11 @@ import (
 	"agy-sideread/internal/store"
 
 	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/extension"
 	"github.com/yuin/goldmark/parser"
 	goldhtml "github.com/yuin/goldmark/renderer/html"
+	"github.com/yuin/goldmark/text"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -67,6 +69,64 @@ func CheckPathWithRoots(filename string, allowedRoots []string) (string, error) 
 	return path, nil
 }
 
+// LinkDestinations parses links without rendering images or registering the manuscript.
+func LinkDestinations(filename string, roots []string) ([]string, error) {
+	path, err := CheckPathWithRoots(filename, roots)
+	if err != nil {
+		return nil, err
+	}
+	body, _, _, err := readMarkdown(path)
+	if err != nil {
+		return nil, err
+	}
+	doc := goldmark.New(goldmark.WithExtensions(extension.GFM)).Parser().Parse(text.NewReader(body))
+	var links []string
+	err = ast.Walk(doc, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
+		if entering {
+			switch link := n.(type) {
+			case *ast.Image:
+				return ast.WalkSkipChildren, nil
+			case *ast.Link:
+				links = append(links, string(link.Destination))
+			case *ast.AutoLink:
+				links = append(links, string(link.URL(body)))
+			}
+		}
+		return ast.WalkContinue, nil
+	})
+	return links, err
+}
+
+func readMarkdown(path string) ([]byte, string, store.SourceStamp, error) {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".md", ".markdown":
+	default:
+		return nil, "", store.SourceStamp{}, fmt.Errorf("%w: expected a .md or .markdown file", ErrInvalidInput)
+	}
+	stamp, err := store.Stamp(path)
+	if err != nil {
+		return nil, "", store.SourceStamp{}, err
+	}
+	if stamp.Size > maxDocumentBytes {
+		return nil, "", store.SourceStamp{}, fmt.Errorf("%w: Markdown file exceeds reading limit", ErrInvalidInput)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, "", store.SourceStamp{}, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxDocumentBytes+1))
+	if err != nil {
+		return nil, "", store.SourceStamp{}, err
+	}
+	if len(data) > maxDocumentBytes {
+		return nil, "", store.SourceStamp{}, fmt.Errorf("%w: Markdown file exceeds reading limit", ErrInvalidInput)
+	}
+
+	body, title := frontmatter(bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf}))
+	return body, title, stamp, nil
+}
+
 func OpenWithRoots(filename string, allowedRoots []string) (*Document, error) {
 	path, err := CheckPathWithRoots(filename, allowedRoots)
 	if err != nil {
@@ -77,32 +137,10 @@ func OpenWithRoots(filename string, allowedRoots []string) (*Document, error) {
 	if enforceRoots {
 		canonicalRoots = resolveCanonicalRoots(allowedRoots)
 	}
-	switch strings.ToLower(filepath.Ext(path)) {
-	case ".md", ".markdown":
-	default:
-		return nil, fmt.Errorf("%w: expected a .md or .markdown file", ErrInvalidInput)
-	}
-	stamp, err := store.Stamp(path)
+	body, title, stamp, err := readMarkdown(path)
 	if err != nil {
 		return nil, err
 	}
-	if stamp.Size > maxDocumentBytes {
-		return nil, fmt.Errorf("%w: Markdown file exceeds reading limit", ErrInvalidInput)
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, maxDocumentBytes+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(data) > maxDocumentBytes {
-		return nil, fmt.Errorf("%w: Markdown file exceeds reading limit", ErrInvalidInput)
-	}
-
-	body, title := frontmatter(bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf}))
 	var rendered bytes.Buffer
 	md := goldmark.New(goldmark.WithExtensions(extension.GFM), goldmark.WithParserOptions(parser.WithAutoHeadingID()),
 		goldmark.WithRendererOptions(goldhtml.WithUnsafe()))

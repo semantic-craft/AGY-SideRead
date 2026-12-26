@@ -7,8 +7,8 @@
 ## Interface
 
 - 不带子命令时启动 MCP stdio 服务。用 `agy-sideread help` 查看用法，或用 `agy-sideread schema --json` 获取参数、模型可见工具和退出码。读取 schema 无须打开数据库。[cli.go:runMain] [cli.go:runSchemaCmd] [cli.go:buildCLISchema]
-- `library` 列出文献，`snapshot` 读取当前或指定文档的快照。`query` 接受一个动作，取值为 `toc`、`chapter`、`search`、`cards` 或 `outline`。[cli.go:runLibraryCmd] [cli.go:runSnapshotCmd] [cli.go:runQueryCmd]
-- `act` 支持 `upsert-card`、`delete-card`、`save-progress` 和 `update-state`。通过 `--input` 传入 JSON，或用 `--input -` 从标准输入读取。[cli.go:runActCmd] [cli.go:readCLIInput]
+- `library` 列出文献，`snapshot` 读取当前或指定文档的快照。`query` 接受一个动作，取值为 `toc`、`chapter`、`search`、`cards`、`outline` 或 `export-references`。[cli.go:runLibraryCmd] [cli.go:runSnapshotCmd] [cli.go:runQueryCmd]
+- `act` 支持 `upsert-card`、`delete-card`、`save-progress`、`update-state` 和 `import-references`。通过 `--input` 传入 JSON，或用 `--input -` 从标准输入读取。[cli.go:runActCmd] [cli.go:readCLIInput]
 
 ## Invariants
 
@@ -20,7 +20,8 @@
 ## Side Effects
 
 - 打开应用时会检查常用工具目录，必要时追加到当前进程的 `PATH`。[cli.go:augmentToolPath] [cli.go:openApp]
-- MCP 服务、`act`、`query search` 和指定本地路径的 `snapshot` 以可写模式打开应用。路径快照先打开文件再查询，`act` 可修改卡片、进度或阅读器状态。其余查询、无路径快照和 `library` 请求只读模式。[cli.go:runMCPServer] [cli.go:runActCmd] [cli.go:runQueryCmd] [cli.go:runSnapshotCmd] [cli.go:runLibraryCmd]
+- [Codex 引文交接](../../plugins/codex/README.md#在另一台-mac-继续用论文里的原链接)仅在 CLI 提供。两个动作直接使用 Codex 数据目录，不初始化 SideRead 数据库。`query export-references` 只新建指定清单。`act import-references` 默认只读，携带与预检一致的 `--confirm-token` 后才添加映射。[references.go:referenceOptions] [references.go:exportReferences] [references.go:importReferences]
+- 除上述两个动作外，MCP 服务、`act`、`query search` 和指定本地路径的 `snapshot` 以可写模式打开应用。路径快照先打开文件再查询，`act` 可修改卡片、进度或阅读器状态。其余查询、无路径快照和 `library` 请求只读模式。[cli.go:runMCPServer] [cli.go:runActCmd] [cli.go:runQueryCmd] [cli.go:runSnapshotCmd] [cli.go:runLibraryCmd]
 
 ## Verification
 
