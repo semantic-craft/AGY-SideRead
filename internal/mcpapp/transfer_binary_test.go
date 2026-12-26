@@ -39,7 +39,7 @@ func testReferenceCLI(t *testing.T, binary string) {
 	if err := os.WriteFile(manuscript, []byte(paper), 0600); err != nil {
 		t.Fatal(err)
 	}
-	run := func(cmd *exec.Cmd, input []byte, want int) ReferenceReport {
+	run := func(t *testing.T, cmd *exec.Cmd, input []byte, want int) ReferenceReport {
 		t.Helper()
 		cmd.Stdin = bytes.NewReader(input)
 		var stderr bytes.Buffer
@@ -56,7 +56,7 @@ func testReferenceCLI(t *testing.T, binary string) {
 		return report
 	}
 	manifest := filepath.Join(src, "paper.refs.json")
-	exported := run(command(src, z1, "query", "export-references", "--markdown", manuscript, "--output", manifest, "--json"), nil, 0)
+	exported := run(t, command(src, z1, "query", "export-references", "--markdown", manuscript, "--output", manifest, "--json"), nil, 0)
 	checkStatuses(t, exported, "exported", "duplicate", "duplicate")
 	data, err := os.ReadFile(manifest)
 	if err != nil {
@@ -71,14 +71,67 @@ func testReferenceCLI(t *testing.T, binary string) {
 		t.Fatal("manuscript changed", err)
 	}
 	args := []string{"act", "import-references", "--input", "-", "--json"}
-	preview := run(command(dst, z2, args...), data, 4)
+	t.Run("second write fails", func(t *testing.T) {
+		root := t.TempDir()
+		third := callTool(t, ctx, source, "sideread_reference", map[string]any{"docId": doc, "chapterHref": "page:1", "blockId": "b0"})["url"].(string)
+		out := filepath.Join(root, "batch.json")
+		export := command(src, z1, "query", "export-references", "--url", url, "--url", unused, "--url", third, "--output", out, "--json")
+		checkStatuses(t, run(t, export, nil, 0), "exported", "exported", "exported")
+		batch, err := os.ReadFile(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		apply := func(token string, code int) ReferenceReport {
+			t.Helper()
+			return run(t, command(root, z2, append(args, "--confirm-token", token)...), batch, code)
+		}
+		preview := run(t, command(root, z2, args...), batch, 4)
+		checkStatuses(t, preview, "importable", "importable", "importable")
+		dir := filepath.Join(root, "codex-sideread", "references")
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		// A dangling symlink is unreadable as a mapping, but prevents publication
+		// by os.Link. No timing dependency or production fault injection.
+		second := filepath.Join(dir, filepath.Base(unused))
+		if err := os.Symlink("absent", second); err != nil {
+			t.Fatal(err)
+		}
+		partial := apply(preview.ConfirmToken, 5)
+		checkStatuses(t, partial, "imported", "write_failed", "not_attempted")
+		if partial.Status != "incomplete" || partial.ConfirmToken != "" {
+			t.Fatal(partial)
+		}
+		first := filepath.Join(dir, filepath.Base(url))
+		before, err := os.Stat(first)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if names, err := os.ReadDir(dir); err != nil || len(names) != 2 {
+			t.Fatal("unexpected files after failure", names, err)
+		}
+		if link, err := os.Readlink(second); err != nil || link != "absent" {
+			t.Fatal("overwrote existing entry", err)
+		}
+		if err := os.Remove(second); err != nil {
+			t.Fatal(err)
+		}
+		retry := apply(preview.ConfirmToken, 4)
+		checkStatuses(t, retry, "exists", "importable", "importable")
+		checkStatuses(t, apply(retry.ConfirmToken, 0), "exists", "imported", "imported")
+		checkStatuses(t, apply(retry.ConfirmToken, 0), "exists", "exists", "exists")
+		if after, err := os.Stat(first); err != nil || !os.SameFile(before, after) || before.ModTime() != after.ModTime() {
+			t.Fatal("rewrote first mapping", err)
+		}
+	})
+	preview := run(t, command(dst, z2, args...), data, 4)
 	checkStatuses(t, preview, "importable")
 	if _, err := os.Stat(filepath.Join(dst, "codex-sideread")); !os.IsNotExist(err) {
 		t.Fatal("created destination during preflight", err)
 	}
 	args = append(args, "--confirm-token", preview.ConfirmToken)
-	checkStatuses(t, run(command(dst, z2, args...), data, 0), "imported")
-	checkStatuses(t, run(command(dst, z2, args...), data, 0), "exists")
+	checkStatuses(t, run(t, command(dst, z2, args...), data, 0), "imported")
+	checkStatuses(t, run(t, command(dst, z2, args...), data, 0), "exists")
 	ctx, target := stdioSession(t, command(dst, z2))
 	result := callTool(t, ctx, target, "sideread_app_resolve_link", map[string]any{"url": url})
 	if result["targetDocId"] != doc || result["targetChapterHref"] != "page:2" || result["reference"] != true {

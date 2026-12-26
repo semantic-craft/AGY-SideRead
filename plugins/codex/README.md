@@ -48,6 +48,8 @@ Open SideRead from the panel menu or ask Codex to open a local PDF or Markdown f
 
 两台 Mac 都需要有同一 Zotero 附件的完整 PDF，文件名和路径可以不同。先让 Zotero 完成自己的同步，再退出 Zotero。交接命令只读已落盘的条目，遇到非空 WAL 或事务日志会停止。不要手动删除日志。
 
+扫描件请先在两端的 Codex SideRead 中打开引文所在页，核对识别出的文字。交接命令会读取各自数据目录里与本地 PDF 路径、修改时间、大小和页码匹配的 OCR 缓存。设置 `AGY_SIDEREAD_DISABLE_OCR=1` 仍可读取已有结果。缓存未命中时，CLI 可用本机 Darkline 识别，不会编译 Vision 辅助程序或写入识别缓存。清单不携带识别文字。
+
 以下命令在各自的仓库根目录执行。可以用包含交接功能的 Codex 插件目录中的 `reader` 替代 `./bin/agy-sideread`。直接调用二进制即可。
 
 ```sh
@@ -85,10 +87,14 @@ TOKEN='替换为本次的完整确认值'
 | `exists` / `duplicate` | 本机已核对过且映射相同，或本次选择重复。无需再写。 |
 | `missing_attachment` | 缺少对应附件或文件。先在本机取得原附件。 |
 | `wrong_edition` | 父条目键或文件摘要不一致。核对原版 PDF，不按标题替代。 |
-| `passage_changed` | 同一文件中无法复现原段。核对两端的排版或文字识别结果。 |
+| `ocr_unavailable` | 扫描页没有可供核验的文字。请在本机 SideRead 中完成该页识别后重试。 |
+| `passage_changed` | 文件摘要相同，但页、段落位置或文字摘要不符。核对两端的排版和识别结果。 |
+| `write_failed` / `not_attempted` | 此条写入失败，或因前面中断而尚未尝试写入。 |
 | `invalid` / `unsupported` | 记录无效、已有映射冲突，或并非可唯一核验的 Zotero PDF。不会覆盖或导入。 |
 
 预检不写盘。确认时重新核验，只写入仍获确认的记录。清单、目录或预检结果改变时，如仍有可导入项，需要重新确认。无可导入项时退出码为 `0`，仍须看逐条结果。可安全重复执行。解析链接时 SideRead 还会再次核验原文件和段落。
+
+写入中断时，命令以非零状态退出。标准输出仍有 `incomplete` 回执，标准错误给出原因。已标为 `imported` 的映射会保留。解决故障后，用同一份清单重新预检，已写入的项会显示 `exists`。使用新的确认值补写剩余项。
 
 两个命令均按 `AGY_SIDEREAD_DATA_DIR`、`--data-dir`、`${XDG_DATA_HOME:-$HOME/.local/share}/codex-sideread` 的顺序找引文。Zotero 路径按 `AGY_SIDEREAD_ZOTERO_DIR`、`--zotero-dir`、`~/Zotero` 的顺序选择。若使用自定义目录，务必与本机 Codex 启动配置一致。
 

@@ -69,6 +69,9 @@ func importReferences(ctx context.Context, g globalFlags, raw []byte, confirm st
 	}
 	report, err := mcpapp.ImportReferences(ctx, opts, raw, confirm)
 	if err != nil {
+		if report.Status == "incomplete" {
+			err = errors.Join(err, writeJSON(stdout, report))
+		}
 		return classifyExitCode(err), err
 	}
 	code := exitOK

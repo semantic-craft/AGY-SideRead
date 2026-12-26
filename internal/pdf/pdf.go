@@ -690,6 +690,7 @@ func (d *document) extractPageContent(ctx context.Context, c *Cache, inst pdfium
 		return "", nil, nil, fmt.Errorf("extract PDF page %d text: %w", meta.Index+1, err)
 	}
 	lines := coalesceLines(collectRuns(structured))
+	var ocrUnavailable bool
 	if len(lines) == 0 && c != nil {
 		if cnt, cntErr := inst.FPDFPage_CountObjects(&requests.FPDFPage_CountObjects{Page: page}); cntErr == nil && cnt != nil && cnt.Count > 0 {
 			ocrRuns, ocrErr := c.ExtractOCRRuns(ctx, d.path, d.stamp, meta, func() (image.Image, error) {
@@ -707,6 +708,7 @@ func (d *document) extractPageContent(ctx context.Context, c *Cache, inst pdfium
 			if ocrErr == nil && len(ocrRuns) > 0 {
 				lines = coalesceLines(ocrRuns)
 			}
+			ocrUnavailable = len(lines) == 0
 		}
 	}
 	figures := pageFigures(inst, page, meta, lines)
@@ -725,6 +727,7 @@ func (d *document) extractPageContent(ctx context.Context, c *Cache, inst pdfium
 		return flow, fitPhysicalLayout(flow, physLayout), blocks, nil
 	}
 	flow, layout, blocks := buildPageContent(paras, meta)
+	layout.OCRUnavailable = ocrUnavailable
 	if flowPage != nil {
 		flow = flowPage.linkFixedNotes(flow, layout)
 	}

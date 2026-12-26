@@ -16,6 +16,7 @@ import (
 
 	"agy-sideread/internal/markdown"
 	"agy-sideread/internal/pdf"
+	"agy-sideread/internal/store"
 	"agy-sideread/internal/zotero"
 )
 
@@ -52,9 +53,10 @@ var (
 	fileDigest = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
-// No store, index, persisted confirmation tokens, or writable catalog.
+// Reuse local OCR without initializing the store or building Vision helpers.
 func referenceReader(opts Options) *App {
 	a := &App{pdfs: pdf.NewCache(2)}
+	a.pdfs.ConfigureOCR(store.ReadOnlyOCRCache(opts.DataDir), "")
 	a.configureCodex(opts.DataDir)
 	return a
 }
@@ -101,6 +103,8 @@ func (a *App) verifyPDF(ctx context.Context, dir string, r *portableReference, e
 		return "missing_attachment", nil
 	case errors.Is(err, errEditionChanged):
 		return "wrong_edition", nil
+	case errors.Is(err, errOCRUnavailable):
+		return "ocr_unavailable", nil
 	case errors.Is(err, ErrNotFound), errors.Is(err, ErrInvalidInput):
 		return "passage_changed", nil
 	case err != nil:
@@ -232,6 +236,11 @@ func ImportReferences(ctx context.Context, opts Options, data []byte, confirm st
 		report.ConfirmToken = expected
 		return report, nil
 	}
+	// A successful link is durable even if a later publication fails.
+	report.Status = "incomplete"
+	for i := range ready {
+		report.Results[i].Status = "not_attempted"
+	}
 	for i, res := range report.Results {
 		ref, ok := ready[i]
 		if !ok {
@@ -242,10 +251,12 @@ func ImportReferences(ctx context.Context, opts Options, data []byte, confirm st
 		}
 		_, id, _ := parseLink(res.URL)
 		if err := installReference(a.links, id, ref); err != nil {
+			report.Results[i].Status = "write_failed"
 			return report, err
 		}
 		report.Results[i].Status = "imported"
 	}
+	report.Status = "complete"
 	return report, nil
 }
 

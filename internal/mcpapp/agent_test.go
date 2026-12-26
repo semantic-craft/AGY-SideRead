@@ -44,10 +44,8 @@ func TestSearchRecoversAfterEnablingOCR(t *testing.T) {
 	t.Run("figureOnly", func(t *testing.T) { testSearchOCR(t, "50 50 100 100 re f") })
 }
 
-func testSearchOCR(t *testing.T, graphic string) {
-	ctx := t.Context()
-	app := newTestApp(t, "")
-	path := filepath.Join(t.TempDir(), "scan.pdf")
+func writeGraphicPDF(t *testing.T, path, graphic string) {
+	t.Helper()
 	writeMinimalPDF(t, path)
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -60,6 +58,13 @@ func testSearchOCR(t *testing.T, graphic string) {
 	if err := os.WriteFile(path, data, 0600); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func testSearchOCR(t *testing.T, graphic string) {
+	ctx := t.Context()
+	app := newTestApp(t, "")
+	path := filepath.Join(t.TempDir(), "scan.pdf")
+	writeGraphicPDF(t, path, graphic)
 	t.Setenv("AGY_SIDEREAD_DISABLE_OCR", "1")
 	app.pdfs.SetOCREngineForTest(func(_ context.Context, _ string, page int, _ func() ([]byte, error)) ([]store.PDFOCRLine, string, error) {
 		return []store.PDFOCRLine{{Text: fmt.Sprintf("Recognized page %d", page+1), Rect: [4]float64{.1, .3, .5, .32}}}, "test", nil

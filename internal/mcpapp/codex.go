@@ -78,6 +78,7 @@ func (a *App) checkedReference(ctx context.Context, in referenceInput) (referenc
 }
 
 var errEditionChanged = errors.New("PDF digest changed")
+var errOCRUnavailable = errors.New("本机未能识别该页文字，请在 SideRead 中识别该页后重试")
 
 func (a *App) checkPassage(ctx context.Context, b zotero.BookItem, in referenceInput, expectedDigest string) (reference, error) {
 	var ref reference
@@ -101,6 +102,9 @@ func (a *App) checkPassage(ctx context.Context, b zotero.BookItem, in referenceI
 	}
 	if chapter.ChapterHref != in.ChapterHref {
 		return ref, ErrInvalidInput
+	}
+	if chapter.PDFPage != nil && chapter.PDFPage.OCRUnavailable {
+		return ref, errOCRUnavailable
 	}
 	for _, block := range blocks {
 		if block.BlockID == in.BlockID && strings.TrimSpace(block.Text) != "" {
@@ -168,6 +172,9 @@ func (a *App) resolveLink(ctx context.Context, in linkInput) (OpenSideReadOutput
 		return out, err
 	}
 	current, err := a.checkedReference(ctx, ref.Target)
+	if errors.Is(err, errOCRUnavailable) {
+		return out, err
+	}
 	if err != nil || current != ref {
 		return out, errors.New("原文件或段落已变化，请重新核对原文")
 	}

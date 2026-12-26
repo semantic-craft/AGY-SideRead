@@ -5,6 +5,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -25,6 +28,41 @@ type PDFOCRLine struct {
 	Text       string     `json:"text"`
 	Rect       [4]float64 `json:"rect"` // Normalized x0, y0, x1, y1 from the top left.
 	Confidence float64    `json:"confidence,omitempty"`
+}
+
+// ReadOnlyOCRCache looks up just the requested page in an existing host store.
+// A normal mode=ro connection can create -wal and -shm on a closed WAL database.
+type ReadOnlyOCRCache string
+
+func (dir ReadOnlyOCRCache) GetPDFOCRPage(ctx context.Context, key string, stamp SourceStamp, page int) ([]PDFOCRLine, string, bool, error) {
+	path, err := filepath.Abs(filepath.Join(string(dir), "sideread.sqlite"))
+	if err != nil || dir == "" {
+		return nil, "", false, err
+	}
+	query := "mode=ro"
+	if _, err := os.Stat(path + "-wal"); err == nil {
+		// A running host may have just recognized this page. Read its committed
+		// WAL, never an immutable view that would ignore those rows.
+		if _, err := os.Stat(path + "-shm"); err != nil {
+			return nil, "", false, err
+		}
+	} else if errors.Is(err, os.ErrNotExist) {
+		query += "&immutable=1"
+	} else {
+		return nil, "", false, err
+	}
+	uri := url.URL{Scheme: "file", Path: path, RawQuery: query}
+	db, err := sql.Open("sqlite", uri.String())
+	if err != nil {
+		return nil, "", false, err
+	}
+	defer db.Close()
+	s := Store{db: db, readOnly: true}
+	return s.GetPDFOCRPage(ctx, key, stamp, page)
+}
+
+func (ReadOnlyOCRCache) PutPDFOCRPage(context.Context, string, SourceStamp, int, string, []PDFOCRLine) error {
+	return nil
 }
 
 func (s *Store) GetPDFOCRPage(ctx context.Context, sourceKey string, stamp SourceStamp, pageIndex int) ([]PDFOCRLine, string, bool, error) {

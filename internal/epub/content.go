@@ -33,6 +33,8 @@ type PDFPageLayout struct {
 	HeightPt  float64        `json:"heightPt"`
 	AssetHref string         `json:"assetHref"`
 	Blocks    []PDFTextBlock `json:"blocks"`
+
+	OCRUnavailable bool `json:"-"` // No usable text on an OCR candidate page.
 }
 
 type ChapterContent struct {

@@ -2,6 +2,7 @@ package mcpapp
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -10,7 +11,84 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"agy-sideread/internal/store"
 )
+
+func TestScannedReferenceTransfer(t *testing.T) {
+	t.Setenv("AGY_SIDEREAD_DISABLE_DARKLINE", "1")
+	ctx := t.Context()
+	fixture := func() Options {
+		root, z, _ := pdfLibraryFixture(t)
+		writeGraphicPDF(t, filepath.Join(z, "storage", "ZPDF1", "paper.pdf"), "50 50 100 100 re f")
+		return Options{ZoteroDir: z, DataDir: filepath.Join(root, "codex"), Codex: true}
+	}
+	src, dst := fixture(), fixture()
+	warm := func(opts Options, second string) *App {
+		t.Helper()
+		t.Setenv("AGY_SIDEREAD_DISABLE_OCR", "0")
+		a, err := NewWithOptions(opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.pdfs.SetOCREngineForTest(func(_ context.Context, _ string, page int, _ func() ([]byte, error)) ([]store.PDFOCRLine, string, error) {
+			text := []string{"Tide-47", second}[page]
+			return []store.PDFOCRLine{{Text: text, Rect: [4]float64{.1, .3, .5, .32}}}, "test", nil
+		})
+		return a
+	}
+	targets := []referenceInput{{"zotero:ZPDF1", "page:1", "b0"}, {"zotero:ZPDF1", "page:2", "b0"}}
+	a := warm(src, "Second passage")
+	defer a.Close()
+	var urls []string
+	for _, target := range targets {
+		link, err := a.makeReference(ctx, target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		urls = append(urls, link.URL)
+	}
+	t.Setenv("AGY_SIDEREAD_DISABLE_OCR", "1")
+	data, report, err := ExportReferences(ctx, src, urls, "")
+	if err != nil || bytes.Contains(data, []byte("Tide-47")) {
+		t.Fatal("export error or leaked OCR text", err)
+	}
+	checkStatuses(t, report, "exported", "exported")
+	a.pdfs.ConfigureOCR(nil, "")
+	if _, err := a.resolveLink(ctx, linkInput{urls[0]}); !errors.Is(err, errOCRUnavailable) {
+		t.Fatal("missing OCR misreported on resolution", err)
+	}
+	cold, err := ImportReferences(ctx, dst, data, "")
+	if err != nil || cold.ConfirmToken != "" {
+		t.Fatal(cold, err)
+	}
+	checkStatuses(t, cold, "ocr_unavailable", "ocr_unavailable")
+	if _, err := os.Stat(dst.DataDir); !os.IsNotExist(err) {
+		t.Fatal("created data on a cache miss", err)
+	}
+	b := warm(dst, "Different reading")
+	for _, target := range targets {
+		if _, err := b.checkedReference(ctx, target); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := b.Close(); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGY_SIDEREAD_DISABLE_OCR", "1")
+	before, err := os.ReadDir(dst.DataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview, err := ImportReferences(ctx, dst, data, "")
+	if err != nil || preview.ConfirmToken == "" {
+		t.Fatal(preview, err)
+	}
+	checkStatuses(t, preview, "importable", "passage_changed")
+	if after, err := os.ReadDir(dst.DataDir); err != nil || len(after) != len(before) {
+		t.Fatal("preview left SQLite sidecars or mappings", after, err)
+	}
+}
 
 func TestPortableZoteroReference(t *testing.T) {
 	t.Setenv("AGY_SIDEREAD_DISABLE_DARKLINE", "1")
