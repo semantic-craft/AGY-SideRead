@@ -1,6 +1,7 @@
 import { pairWorkspace } from './workspace-pair.ts'
 import { installWorkspace } from './workspace.ts'
 import { bookTabs } from './books.ts'
+import './books.css'
 import { advertiseBooks, applyPrefs, call, clearError, connect, prefsSaved, reportError } from './api.ts'
 import { mountReader } from './reader.ts'
 import { openingJump } from './reading-progress.ts'
@@ -89,7 +90,7 @@ async function open(input: BookInput, signal: AbortSignal, target?: OpenTarget) 
       rememberProgress()
       await open({ docId: nextTarget.targetDocId! }, signal, nextTarget)
     })
-  })
+  }, boot.deepLinks ? followLink : undefined)
   const current = reader
   pairWorkspace(view, book.docId, (id, commandId, command) => executePaired(current, id, commandId, command), screen.signal)
   tabs.open(book, opening.reusePattern)

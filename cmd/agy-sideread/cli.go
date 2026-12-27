@@ -442,6 +442,14 @@ func runQueryCmd(ctx context.Context, args []string, g *globalFlags, stdout io.W
 	var in mcpapp.AgentQueryInput
 	var spine optionalIntFlag
 	var cardIDs stringListFlag
+	var urls []string
+	var manuscript, output string
+	fs.Func("url", "SideRead URL to export (repeatable)", func(url string) error {
+		urls = append(urls, url)
+		return nil
+	})
+	fs.StringVar(&manuscript, "markdown", "", "Markdown manuscript to read for SideRead links")
+	fs.StringVar(&output, "output", "", "New reference manifest file")
 	fs.StringVar(&in.DocID, "doc", "", "Target document ID")
 	fs.StringVar(&in.ChapterHref, "chapter", "", "Chapter or PDF page href")
 	fs.Var(&spine, "spine", "Zero-based chapter or PDF page index")
@@ -469,13 +477,19 @@ func runQueryCmd(ctx context.Context, args []string, g *globalFlags, stdout io.W
 		return exitInvalidInput, fmt.Errorf("%w: %v", errUsage, err)
 	}
 	if len(pos) != 1 {
-		return exitInvalidInput, fmt.Errorf("%w: query requires exactly one action (toc, chapter, search, cards, or outline)", errUsage)
+		return exitInvalidInput, fmt.Errorf("%w: query requires exactly one action (toc, chapter, search, cards, outline, or export-references)", errUsage)
 	}
 	action := pos[0]
+	if action == "export-references" {
+		return exportReferences(ctx, *g, urls, manuscript, output, stdout)
+	}
+	if len(urls) != 0 || manuscript != "" || output != "" {
+		return exitInvalidInput, fmt.Errorf("%w: reference flags require export-references", errUsage)
+	}
 	switch action {
 	case "toc", "chapter", "search", "cards", "outline":
 	default:
-		return exitInvalidInput, fmt.Errorf("%w: unsupported query action %q (expected toc, chapter, search, cards, or outline)", errUsage, action)
+		return exitInvalidInput, fmt.Errorf("%w: unsupported query action %q (expected toc, chapter, search, cards, outline, or export-references)", errUsage, action)
 	}
 	in.Action = action
 	in.SpineIndex = spine.Ptr()
@@ -507,7 +521,7 @@ func runActCmd(ctx context.Context, args []string, g *globalFlags, stdin io.Read
 	fs.StringVar(&inputArg, "input", "", "JSON payload string or '-' to read from stdin")
 	fs.StringVar(&docID, "doc", "", "Target document ID")
 	fs.StringVar(&cardID, "card-id", "", "Target card ID for delete-card")
-	fs.StringVar(&confirmToken, "confirm-token", "", "Single-use confirmation token for delete-card")
+	fs.StringVar(&confirmToken, "confirm-token", "", "Confirmation for delete-card or import-references")
 
 	pos, err := parseInterspersed(fs, args)
 	if err != nil {
@@ -517,9 +531,19 @@ func runActCmd(ctx context.Context, args []string, g *globalFlags, stdin io.Read
 		return exitInvalidInput, fmt.Errorf("%w: %v", errUsage, err)
 	}
 	if len(pos) != 1 {
-		return exitInvalidInput, fmt.Errorf("%w: act requires exactly one action (upsert-card, delete-card, save-progress, or update-state)", errUsage)
+		return exitInvalidInput, fmt.Errorf("%w: act requires exactly one action (upsert-card, delete-card, save-progress, update-state, or import-references)", errUsage)
 	}
 
+	if pos[0] == "import-references" {
+		if docID != "" || cardID != "" {
+			return exitInvalidInput, fmt.Errorf("%w: import-references does not take --doc or --card-id", errUsage)
+		}
+		raw, err := readCLIInput(inputArg, stdin)
+		if err != nil {
+			return classifyExitCode(err), err
+		}
+		return importReferences(ctx, *g, raw, confirmToken, stdout)
+	}
 	actionMap := map[string]string{
 		"upsert-card":   "upsert_card",
 		"delete-card":   "delete_card",
@@ -528,7 +552,7 @@ func runActCmd(ctx context.Context, args []string, g *globalFlags, stdin io.Read
 	}
 	action, ok := actionMap[pos[0]]
 	if !ok {
-		return exitInvalidInput, fmt.Errorf("%w: unsupported act action %q (expected upsert-card, delete-card, save-progress, or update-state)", errUsage, pos[0])
+		return exitInvalidInput, fmt.Errorf("%w: unsupported act action %q (expected upsert-card, delete-card, save-progress, update-state, or import-references)", errUsage, pos[0])
 	}
 
 	rawInput, err := readCLIInput(inputArg, stdin)
@@ -747,10 +771,13 @@ func buildCLISchema() cliSchemaOutput {
 			},
 			{
 				Name:        "query",
-				Description: "Query document TOC, plain-text chapter blocks, full-text search, filtered cards, or fenced Markdown outline",
-				Actions:     []string{"toc", "chapter", "search", "cards", "outline"},
+				Description: "Query document TOC, plain-text chapter blocks, full-text search, filtered cards, fenced Markdown outline, or export selected Codex references",
+				Actions:     []string{"toc", "chapter", "search", "cards", "outline", "export-references"},
 				Flags: []cliFlagSpec{
 					{Name: "--doc", Type: "string", Description: "Target document ID (defaults to active document)"},
+					{Name: "--url", Type: "string[]", Description: "Explicit SideRead links for export-references (repeatable)"},
+					{Name: "--markdown", Type: "string", Description: "Read SideRead links only from this manuscript instead of --url"},
+					{Name: "--output", Type: "string", Description: "New file for the versioned Zotero PDF manifest"},
 					{Name: "--chapter", Type: "string", Description: "Chapter or PDF page href"},
 					{Name: "--spine", Type: "int", Description: "Zero-based chapter or PDF page index"},
 					{Name: "--block-start", Type: "int", Description: "Starting block offset for chapter"},
@@ -772,13 +799,13 @@ func buildCLISchema() cliSchemaOutput {
 			},
 			{
 				Name:        "act",
-				Description: "Mutate SideRead state: upsert-card, two-step confirm-token delete-card, save-progress, or targeted update-state",
-				Actions:     []string{"upsert-card", "delete-card", "save-progress", "update-state"},
+				Description: "Mutate SideRead state: upsert-card, two-step confirm-token delete-card, save-progress, targeted update-state, or preview and confirm Codex reference imports",
+				Actions:     []string{"upsert-card", "delete-card", "save-progress", "update-state", "import-references"},
 				Flags: []cliFlagSpec{
 					{Name: "--input", Type: "string", Description: "JSON payload string or '-' to read JSON from stdin"},
 					{Name: "--doc", Type: "string", Description: "Target document ID"},
 					{Name: "--card-id", Type: "string", Description: "Target card ID for delete-card"},
-					{Name: "--confirm-token", Type: "string", Description: "Single-use 120s cfm1 token for step 2 of delete-card"},
+					{Name: "--confirm-token", Type: "string", Description: "Confirmation from import-references preview, or single-use 120s cfm1 token for delete-card"},
 				},
 			},
 		},
@@ -787,7 +814,7 @@ func buildCLISchema() cliSchemaOutput {
 			{Code: exitOK, Name: "ok", Description: "Success"},
 			{Code: exitInvalidInput, Name: "invalid_input", Description: "Invalid usage, unknown subcommand, malformed JSON, or invalid input"},
 			{Code: exitNotFound, Name: "not_found", Description: "Document, card, or file not found"},
-			{Code: exitPolicyOrConfirm, Name: "policy_or_confirmation", Description: "Policy denied (allowed-roots or read-only annotation) or delete confirmation required"},
+			{Code: exitPolicyOrConfirm, Name: "policy_or_confirmation", Description: "Policy denied (allowed-roots or read-only annotation) or confirmation required"},
 			{Code: exitInternal, Name: "internal_io", Description: "Storage, SQLite, Zotero, or unexpected I/O error"},
 		},
 	}
@@ -799,8 +826,8 @@ func printRootUsage(w io.Writer) {
 	fmt.Fprintln(w, "  agy-sideread schema [--json]                          Print CLI & MCP schema")
 	fmt.Fprintln(w, "  agy-sideread library [flags] [--json]                 List library documents")
 	fmt.Fprintln(w, "  agy-sideread snapshot [flags] [--json]                Compact document snapshot")
-	fmt.Fprintln(w, "  agy-sideread query <action> [flags] [--json]          Query toc|chapter|search|cards|outline")
-	fmt.Fprintln(w, "  agy-sideread act <action> [flags] [--json]            Mutate upsert-card|delete-card|save-progress|update-state")
+	fmt.Fprintln(w, "  agy-sideread query <action> [flags] [--json]          Query toc|chapter|search|cards|outline|export-references")
+	fmt.Fprintln(w, "  agy-sideread act <action> [flags] [--json]            Mutate upsert-card|delete-card|save-progress|update-state|import-references")
 }
 
 func printSubcommandUsage(w io.Writer, subcmd string) {

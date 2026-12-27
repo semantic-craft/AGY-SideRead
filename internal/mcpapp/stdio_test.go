@@ -389,6 +389,7 @@ func TestStdioBinarySmoke(t *testing.T) {
 		t.Fatalf("expected one inline script and style, got %d scripts and %d styles", scripts, styles)
 	}
 	t.Logf("initialize, tools/list (25), resources/read (single-file MCP App HTML, %d bytes) passed", len(page))
+	t.Run("reference CLI", func(t *testing.T) { testReferenceCLI(t, binary) })
 }
 
 func stdioSession(t *testing.T, cmd *exec.Cmd) (context.Context, *mcp.ClientSession) {

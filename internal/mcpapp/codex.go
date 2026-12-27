@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"agy-sideread/internal/store"
+	"agy-sideread/internal/zotero"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -73,9 +74,27 @@ func (a *App) checkedReference(ctx context.Context, in referenceInput) (referenc
 	if err != nil {
 		return ref, err
 	}
+	return a.checkPassage(ctx, b, in, "")
+}
+
+var errEditionChanged = errors.New("PDF digest changed")
+var errOCRUnavailable = errors.New("本机未能识别该页文字，请在 SideRead 中识别该页后重试")
+
+func (a *App) checkPassage(ctx context.Context, b zotero.BookItem, in referenceInput, expectedDigest string) (reference, error) {
+	var ref reference
 	stamp, err := store.Stamp(b.SourcePath)
 	if err != nil {
 		return ref, err
+	}
+	digest := expectedDigest
+	if expectedDigest != "" {
+		digest, err = fingerprint(b.SourcePath)
+		if err != nil {
+			return ref, err
+		}
+		if digest != expectedDigest {
+			return ref, errEditionChanged
+		}
 	}
 	chapter, blocks, err := a.chapter(ctx, b, in.ChapterHref, nil)
 	if err != nil {
@@ -84,11 +103,16 @@ func (a *App) checkedReference(ctx context.Context, in referenceInput) (referenc
 	if chapter.ChapterHref != in.ChapterHref {
 		return ref, ErrInvalidInput
 	}
+	if chapter.PDFPage != nil && chapter.PDFPage.OCRUnavailable {
+		return ref, errOCRUnavailable
+	}
 	for _, block := range blocks {
 		if block.BlockID == in.BlockID && strings.TrimSpace(block.Text) != "" {
-			digest, err := fingerprint(b.SourcePath)
-			if err != nil {
-				return ref, err
+			if digest == "" {
+				digest, err = fingerprint(b.SourcePath)
+				if err != nil {
+					return ref, err
+				}
 			}
 			return reference{in, digest, token(block.Text)}, checkStamp(b.SourcePath, stamp)
 		}
@@ -122,19 +146,35 @@ type linkInput struct {
 	URL string `json:"url"`
 }
 
-func (a *App) resolveLink(ctx context.Context, in linkInput) (OpenSideReadOutput, error) {
-	var out OpenSideReadOutput
-	rest, ok := strings.CutPrefix(in.URL, linkRoot)
+func parseLink(url string) (string, string, bool) {
+	rest, ok := strings.CutPrefix(url, linkRoot)
 	doc, id, split := strings.Cut(rest, "/")
-	if !ok || !split || !linkID.MatchString(doc) || !linkID.MatchString(id) {
-		return out, ErrInvalidInput
+	return doc, id, ok && split && linkID.MatchString(doc) && linkID.MatchString(id)
+}
+
+func (a *App) readReference(url string) (reference, error) {
+	doc, id, ok := parseLink(url)
+	if !ok {
+		return reference{}, ErrInvalidInput
 	}
 	raw, err := os.ReadFile(filepath.Join(a.links, id))
 	var ref reference
 	if err != nil || token(string(raw)) != id || json.Unmarshal(raw, &ref) != nil || token(ref.Target.DocID) != doc {
-		return out, fmt.Errorf("%w: 本机没有此引文，请在书内搜索原文", ErrNotFound)
+		return reference{}, fmt.Errorf("%w: 本机没有此引文，请在书内搜索原文", ErrNotFound)
+	}
+	return ref, nil
+}
+
+func (a *App) resolveLink(ctx context.Context, in linkInput) (OpenSideReadOutput, error) {
+	var out OpenSideReadOutput
+	ref, err := a.readReference(in.URL)
+	if err != nil {
+		return out, err
 	}
 	current, err := a.checkedReference(ctx, ref.Target)
+	if errors.Is(err, errOCRUnavailable) {
+		return out, err
+	}
 	if err != nil || current != ref {
 		return out, errors.New("原文件或段落已变化，请重新核对原文")
 	}

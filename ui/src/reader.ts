@@ -1,3 +1,4 @@
+import { referencePrefix } from './books.ts'
 import { bindLayer } from '@ui-sdk/core'
 import { bindWorkspaceSplitter } from './workspace-splitter.ts'
 import { wrapToolbarButtons } from './toolbar.ts'
@@ -83,6 +84,7 @@ export function mountReader(
   back: () => void,
   lifetime: AbortSignal,
   openExternalTarget?: (target: OpenTarget) => void,
+  resolveReference?: (url: string) => void,
 ) {
   let { book, toc } = opening
   let title = bookTitle(book)
@@ -1223,6 +1225,7 @@ export function mountReader(
       blockPositions = Array.from(prose.querySelectorAll<HTMLElement>('[data-block-id]'))
       if (!canOpenLinks()) {
         for (const link of prose.querySelectorAll('a[href^="http"]')) {
+          if (resolveReference && link.getAttribute('href')?.startsWith(referencePrefix)) continue
           link.removeAttribute('href')
           link.setAttribute('aria-disabled', 'true')
           link.setAttribute('tabindex', '-1')
@@ -1870,6 +1873,7 @@ export function mountReader(
       } else {
         dismissPreview()
         if (a.dataset.srHref) void go({ href: a.dataset.srHref })
+        else if (resolveReference && href?.startsWith(referencePrefix)) resolveReference(href)
         else if (href && /^https?:\/\//i.test(href)) void openLink(href).catch(reportError)
       }
       return
