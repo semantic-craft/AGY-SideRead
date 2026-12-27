@@ -1,5 +1,6 @@
 import type { Book } from './state.ts'
-import './books.css'
+
+export const referencePrefix = 'https://sideread.invalid/read/'
 
 // One instance per host iframe. Keep only navigation metadata here. The
 // reading position is flushed by the reader before another book is mounted.
@@ -50,7 +51,7 @@ export function bookTabs(view: HTMLElement, select: (docId: string) => void, res
       if (input) input.placeholder = '搜索书名、作者或粘贴 SideRead 引文链接'
       input?.addEventListener('paste', e => {
         const link = e.clipboardData?.getData('text/plain').trim()
-        if (link?.startsWith('https://sideread.invalid/read/')) {
+        if (link?.startsWith(referencePrefix)) {
           e.preventDefault()
           resolve(link)
         }

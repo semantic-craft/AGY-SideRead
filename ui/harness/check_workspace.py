@@ -10,8 +10,10 @@ from playwright.sync_api import expect, sync_playwright
 
 
 @contextmanager
-def host(*args):
+def host(*args, codex=False):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("AGY_SIDEREAD_", "SIDEREAD_"))}
+    if codex:
+        env["SIDEREAD_HOST"] = "codex"
     proc = subprocess.Popen(
         ["node", "ui/harness/host-server.mjs", *args], stdout=subprocess.PIPE, text=True, env=env
     )
@@ -100,6 +102,28 @@ def keyboard(page, pane):
     expect(title).to_have_value("一条草稿")
 
 
+def manuscript_links(page, folder):
+    # An unmapped citation must stay inside the reader even when the host can open URLs.
+    url = f"https://sideread.invalid/read/{'a' * 32}/{'b' * 32}"
+    book = Path(folder) / "draft.md"
+    book.write_text(f"[Citation]({url}) and [Website](https://example.org/)", encoding="utf8")
+    with host(codex=True) as origin:
+        page.goto(origin)
+        page.evaluate("""async path => {
+          const h = window.__sidereadHarness
+          await h.ready
+          await h.openTarget({markdownPath: path})
+        }""", str(book))
+        pane = page.frame_locator("#sideread-frame")
+        pane.get_by_role("link", name="Citation").click()
+        expect(pane.locator(".error-banner")).to_contain_text("本机没有此引文")
+        pane.get_by_role("link", name="Website").click()
+        page.wait_for_function("window.__sidereadHarness.events.some(e => e.type === 'ui/open-link')")
+        opened = page.evaluate("""window.__sidereadHarness.events
+            .filter(e => e.type === 'ui/open-link').map(e => e.params.url)""")
+        assert opened == ["https://example.org/"], opened
+
+
 def main():
     with TemporaryDirectory() as folder, host() as url, sync_playwright() as pw:
         book = Path(folder) / "reader.md"
@@ -116,6 +140,7 @@ def main():
         pane = page.frame_locator("#sideread-frame")
         keyboard(page, pane)
         expect(pane.locator(".error-banner")).to_be_hidden()
+        manuscript_links(page, folder)
         assert not errors, errors
         browser.close()
         print("SideRead browser checks passed")
