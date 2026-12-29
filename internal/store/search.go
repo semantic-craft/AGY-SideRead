@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -28,38 +29,99 @@ type SearchMatch struct {
 	Snippet      string `json:"snippet"`
 }
 
-func (s *Store) BookIndexed(ctx context.Context, id string, stamp SourceStamp) (bool, error) {
-	var found bool
-	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM chapter_index_meta
-	WHERE doc_id=? AND source_mtime=? AND source_size=? AND indexed_at > 0)`,
-		id, stamp.MTime, stamp.Size).Scan(&found)
-	return found, err
+// Keep v2 index rows intact. Only aliases need a persistent source mapping.
+const pdfIndexSchema = `
+CREATE TABLE IF NOT EXISTS pdf_index_sources (
+	doc_id TEXT PRIMARY KEY REFERENCES chapter_index_meta(doc_id) ON DELETE CASCADE,
+	source_key TEXT NOT NULL
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS pdf_indexes_by_source ON pdf_index_sources(source_key);`
+
+// Local PDFs use their OCR key as the document ID. A legacy attachment
+// without a verified mapping will miss once, then rebuild under its own ID.
+const indexSource = `COALESCE((SELECT source_key FROM pdf_index_sources WHERE doc_id=m.doc_id),m.doc_id)`
+
+func invalidatePDFIndexes(ctx context.Context, tx *sql.Tx, key string, stamp SourceStamp) error {
+	query := `UPDATE chapter_index_meta AS m SET indexed_at=0
+		WHERE indexed_at>0 AND source_mtime=?1 AND source_size IN (?2,?3)
+		AND ` + indexSource + `=?4`
+	// Limit the update to candidate IDs. The scan fallback keeps the same
+	// source and version checks, even for files with identical timestamps.
+	if os.Getenv("SIDEREAD_NO_OCR_INDEX_LOOKUP") != "1" {
+		query += `
+		AND m.doc_id IN (SELECT ?4 UNION ALL SELECT doc_id FROM pdf_index_sources WHERE source_key=?4)`
+	}
+	_, err := tx.ExecContext(ctx, query, stamp.MTime, stamp.Size, -stamp.Size, key)
+	return err
 }
 
-func (s *Store) IndexChapter(ctx context.Context, id string, stamp SourceStamp, chapter IndexedChapter) error {
-	return s.index(ctx, id, stamp, []IndexedChapter{chapter}, false)
+// BookIndex binds the document that owns the search results to the file
+// they came from. Document IDs still scope progress, highlights and cards.
+type BookIndex struct {
+	store     *Store
+	id        string
+	sourceKey string
+	stamp     SourceStamp
 }
 
-func (s *Store) IndexBook(ctx context.Context, id string, stamp SourceStamp, chapters []IndexedChapter) error {
-	return s.index(ctx, id, stamp, chapters, true)
+func (s *Store) Index(id string, stamp SourceStamp) BookIndex {
+	return BookIndex{store: s, id: id, sourceKey: id, stamp: stamp}
 }
 
-func (s *Store) index(ctx context.Context, id string, stamp SourceStamp, chapters []IndexedChapter, full bool) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+// PDFIndex uses the same source key as the per-page OCR cache. Preserve the
+// existing engine marker in SQLite without changing the file's actual stamp.
+func (s *Store) PDFIndex(id, sourceKey string, stamp SourceStamp, engine string) BookIndex {
+	if engine == "darkline" && stamp.Size > 0 {
+		stamp.Size = -stamp.Size
+	}
+	return BookIndex{store: s, id: id, sourceKey: sourceKey, stamp: stamp}
+}
+
+type indexQuerier interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func (idx BookIndex) state(ctx context.Context, q indexQuerier) (same, ready bool, err error) {
+	source := indexSource
+	if idx.store.legacyIndex {
+		// A v1/v2 reader can verify direct IDs without creating any tables.
+		source = "m.doc_id"
+	}
+	var indexedAt int64
+	err = q.QueryRowContext(ctx, `SELECT indexed_at FROM chapter_index_meta AS m
+		WHERE doc_id=? AND source_mtime=? AND source_size=? AND `+source+`=?`,
+		idx.id, idx.stamp.MTime, idx.stamp.Size, idx.sourceKey).Scan(&indexedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, false, nil
+	}
+	return err == nil, indexedAt > 0, err
+}
+
+func (idx BookIndex) Ready(ctx context.Context) (bool, error) {
+	_, ready, err := idx.state(ctx, idx.store.db)
+	return ready, err
+}
+
+func (idx BookIndex) IndexChapter(ctx context.Context, chapter IndexedChapter) error {
+	return idx.index(ctx, []IndexedChapter{chapter}, false)
+}
+
+func (idx BookIndex) IndexBook(ctx context.Context, chapters []IndexedChapter) error {
+	return idx.index(ctx, chapters, true)
+}
+
+func (idx BookIndex) index(ctx context.Context, chapters []IndexedChapter, full bool) error {
+	id, stamp := idx.id, idx.stamp
+	tx, err := idx.store.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-
-	var existing SourceStamp
-	var indexedAt int64
-	err = tx.QueryRowContext(ctx, "SELECT source_mtime,source_size,indexed_at FROM chapter_index_meta WHERE doc_id=?", id).
-		Scan(&existing.MTime, &existing.Size, &indexedAt)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	sameSource, ready, err := idx.state(ctx, tx)
+	if err != nil {
 		return err
 	}
-	sameSource := err == nil && existing == stamp
-	if sameSource && indexedAt > 0 {
+	if ready {
 		if full || len(chapters) != 1 || !slices.ContainsFunc(chapters[0].Blocks, func(b BlockText) bool { return b.Text != "" }) {
 			return nil
 		}
@@ -106,7 +168,7 @@ func (s *Store) index(ctx context.Context, id string, stamp SourceStamp, chapter
 	}
 
 	// A zero timestamp records the fingerprint of a partial chapter index.
-	indexedAt = 0
+	var indexedAt int64
 	if full {
 		indexedAt = time.Now().UnixMilli()
 	}
@@ -114,6 +176,17 @@ func (s *Store) index(ctx context.Context, id string, stamp SourceStamp, chapter
 	DO UPDATE SET source_mtime=excluded.source_mtime,source_size=excluded.source_size,indexed_at=excluded.indexed_at`,
 		id, stamp.MTime, stamp.Size, indexedAt); err != nil {
 		return err
+	}
+	if !sameSource {
+		if idx.sourceKey != id {
+			_, err = tx.ExecContext(ctx, `INSERT INTO pdf_index_sources(doc_id,source_key) VALUES(?,?)
+				ON CONFLICT(doc_id) DO UPDATE SET source_key=excluded.source_key`, id, idx.sourceKey)
+		} else {
+			_, err = tx.ExecContext(ctx, "DELETE FROM pdf_index_sources WHERE doc_id=?", id)
+		}
+		if err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }

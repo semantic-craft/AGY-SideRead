@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -195,11 +196,15 @@ func checkStamp(path string, expected store.SourceStamp) error {
 	return nil
 }
 
-func pdfIndexStamp(b zotero.BookItem, raw store.SourceStamp) store.SourceStamp {
-	if b.Kind == "pdf" && pdf.ActiveEngine() == "darkline" && raw.Size > 0 {
-		raw.Size = -raw.Size
+func (a *App) bookIndex(b zotero.BookItem, stamp store.SourceStamp) (store.BookIndex, error) {
+	if b.Kind != "pdf" {
+		return a.store.Index(b.DocID, stamp), nil
 	}
-	return raw
+	path, err := filepath.Abs(b.SourcePath)
+	if err != nil {
+		return store.BookIndex{}, err
+	}
+	return a.store.PDFIndex(b.DocID, pdf.DocID(path), stamp, pdf.ActiveEngine()), nil
 }
 
 func (a *App) indexChapter(ctx context.Context, b zotero.BookItem, stamp store.SourceStamp, chapter epub.ChapterContent, blocks []epub.BlockText) error {
@@ -208,7 +213,11 @@ func (a *App) indexChapter(ctx context.Context, b zotero.BookItem, stamp store.S
 	if err := checkStamp(b.SourcePath, stamp); err != nil {
 		return err
 	}
-	return a.store.IndexChapter(ctx, b.DocID, pdfIndexStamp(b, stamp), chapterEntry(chapter, blocks))
+	index, err := a.bookIndex(b, stamp)
+	if err != nil {
+		return err
+	}
+	return index.IndexChapter(ctx, chapterEntry(chapter, blocks))
 }
 
 func (a *App) searchBook(ctx context.Context, in SearchInput) (SearchOutput, error) {
@@ -229,8 +238,11 @@ func (a *App) searchBook(ctx context.Context, in SearchInput) (SearchOutput, err
 	if err != nil {
 		return out, err
 	}
-	idxStamp := pdfIndexStamp(book, stamp)
-	out.Indexed, err = a.store.BookIndexed(ctx, book.DocID, idxStamp)
+	index, err := a.bookIndex(book, stamp)
+	if err != nil {
+		return out, err
+	}
+	out.Indexed, err = index.Ready(ctx)
 	if err != nil {
 		return out, err
 	}
@@ -246,7 +258,7 @@ func (a *App) searchBook(ctx context.Context, in SearchInput) (SearchOutput, err
 			if err := checkStamp(book.SourcePath, stamp); err != nil {
 				return out, err
 			}
-			if err := a.store.IndexBook(ctx, book.DocID, idxStamp, entries); err != nil {
+			if err := index.IndexBook(ctx, entries); err != nil {
 				return out, err
 			}
 			out.Indexed = true
@@ -261,11 +273,11 @@ func (a *App) searchBook(ctx context.Context, in SearchInput) (SearchOutput, err
 			if err := checkStamp(book.SourcePath, stamp); err != nil {
 				return out, err
 			}
-			if err := a.store.IndexChapter(ctx, book.DocID, idxStamp, entry); err != nil {
+			if err := index.IndexChapter(ctx, entry); err != nil {
 				return out, err
 			}
 			if out.Indexed {
-				if out.Indexed, err = a.store.BookIndexed(ctx, book.DocID, idxStamp); err != nil {
+				if out.Indexed, err = index.Ready(ctx); err != nil {
 					return out, err
 				}
 			}

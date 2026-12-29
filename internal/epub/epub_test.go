@@ -97,7 +97,7 @@ func TestDefinitionListBlocks(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err := db.IndexChapter(ctx, "zotero:definitions", store.SourceStamp{}, store.IndexedChapter{Href: href, Blocks: cleaned.Blocks}); err != nil {
+	if err := db.Index("zotero:definitions", store.SourceStamp{}).IndexChapter(ctx, store.IndexedChapter{Href: href, Blocks: cleaned.Blocks}); err != nil {
 		t.Fatal(err)
 	}
 	for _, c := range []struct{ query, id string }{{"Definition term", "b1"}, {"Bare description", "b2"}} {
@@ -359,7 +359,7 @@ func TestRealZoteroEPUBCorpus(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := db.IndexBook(ctx, book.DocID, stamp, indexed); err != nil {
+			if err := db.Index(book.DocID, stamp).IndexBook(ctx, indexed); err != nil {
 				t.Fatal(err)
 			}
 			matches, _, err := db.Search(ctx, book.DocID, "", sampleQuery)
