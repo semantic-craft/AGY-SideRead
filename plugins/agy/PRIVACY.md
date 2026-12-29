@@ -6,6 +6,8 @@ Unsaved inline notes in EPUBs, Markdown and reflowed PDFs live in the current pa
 
 The host agent can request document contents, notes and reading context through tools. The host and model provider handle this data under their own settings. Check tool approvals and restrict file access with `AGY_SIDEREAD_ALLOWED_ROOTS`. Treat text copied into a conversation as shared with that conversation. Codex links point to records held on this device.
 
+The optional [reference transfer CLI](plugins/codex/README.md) exports only selected, verified Zotero PDF links, item and attachment identifiers, page and block identifiers, and file and passage digests. Keep the manifest private. You choose how to move it. Import checks local attachments and requires confirmation before adding mappings. SideRead never syncs the manuscript, library or notes through this feature.
+
 Workspace commands can share card titles, group names, identifiers, filters and reading location with the host. Pair only in the intended conversation. The pairing code grants access to the active book through this reader process. Keep it private. Pairing polls while visible and ends on disconnect or book switch. A local in-memory mailbox holds commands and replies for deduplication until disconnect or expiry. It is never written to the reading database. The host may retain its own conversation history.
 
 Undo records and deleted-card recovery copies live only in the open panel's memory, separately per book. Closing or reloading the panel discards them. Saved changes persist. Deleting a card or dissolving a group through the workspace requires confirmation in the reader.

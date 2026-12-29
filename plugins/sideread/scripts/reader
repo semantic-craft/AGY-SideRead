@@ -9,4 +9,6 @@ case "$(uname -s)/$(uname -m)" in
   Linux/x86_64) target=linux-amd64 ;;
   *) echo 'Unsupported platform. See SideRead source build instructions.' >&2; exit 1 ;;
 esac
+# Direct clients use standard MCP Apps metadata. Plugin launchers set their host.
+export SIDEREAD_HOST="${SIDEREAD_HOST:-mcp}"
 exec "$root/$target" "$@"

@@ -3,6 +3,7 @@
     "sideread": {
       "command": "/usr/bin/env",
       "args": [
+        "SIDEREAD_HOST=agy",
         "${PLUGIN_ROOT}/scripts/reader",
         "--data-dir=${PLUGIN_DATA}"
       ]
