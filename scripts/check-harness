@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if (( $# > 1 )); then
+  echo "Usage: $0 [script-name-substring]" >&2
+  exit 2
+fi
+
+passed=0
+failed=0
+for script in ui/harness/check_*.py; do
+  [[ ${script##*/} == *"${1:-}"* ]] || continue
+  echo "==> $script"
+  if python3 -B "$script"; then
+    echo "PASS $script"
+    passed=$((passed + 1))
+  else
+    echo "FAIL $script" >&2
+    failed=$((failed + 1))
+  fi
+done
+if (( passed + failed == 0 )); then
+  echo "No matching harness scripts: ${1:-}" >&2
+  exit 2
+fi
+echo "Harness: $passed passed, $failed failed"
+(( failed == 0 ))

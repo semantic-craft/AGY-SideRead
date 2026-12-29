@@ -1,6 +1,7 @@
+import { call } from './api.ts'
 import { icon, swatches } from './icons.ts'
-import { NoteDrafts, locateDraft, matchingNoteCard } from './note-drafts.ts'
-import type { NoteDraft, NoteTarget } from './note-drafts.ts'
+import { NoteDrafts, draftKey, fitsDraft, locateDraft, matchingNoteCard, serializeDraft } from './note-drafts.ts'
+import type { DraftRecord, NoteDraft, NoteTarget } from './note-drafts.ts'
 import { isColor, safeColor } from './state.ts'
 import type { Color, FlowCardAnchorInput, ReadingCard } from './state.ts'
 
@@ -26,20 +27,112 @@ export type InlineNoteActions = {
   onError: (error: unknown) => void
 }
 
-// Each host pane loads its own module. Only the draft data survives a chapter unmount.
-const drafts = new NoteDrafts()
+// This optional tool isn't in api.ts's shared Tools map yet.
+type DraftRequest = { op: 'list'; docId: string; offset?: number } |
+  ({ op: 'upsert' } & DraftRecord) | { op: 'delete'; docId: string; draftKey: string }
+type DraftResult = { ok: boolean; drafts?: DraftRecord[]; nextOffset?: number }
+const callDrafts = call as unknown as (name: 'note_drafts', args: DraftRequest, signal?: AbortSignal) => Promise<DraftResult>
+let unavailable = false
+
+async function request(args: DraftRequest, signal?: AbortSignal) {
+  if (unavailable) return
+  try {
+    return await callDrafts('note_drafts', args, signal)
+  } catch (error) {
+    if (/unknown tool|tool .*not found|no such tool|unsupported tool/i.test(String(error))) {
+      unavailable = true
+      deferred.clear()
+      origins.clear()
+    }
+  }
+}
+
+const loadedDocs = new Set<string>()
+// Before a complete scan we know the edited target, but not which row it owns.
+const deferred = new Map<string, { draft: NoteDraft; op: 'upsert' | 'delete'; updatedAt: number }>()
+type Blocks = readonly { blockId: string; text: string }[]
+// A later scan may run in another chapter, or without a mounted editor.
+const origins = new Map<string, Map<string, { blocks: Blocks; cards: readonly ReadingCard[] }>>()
+// Keep the entire offset scan in the same queue as writes so rows cannot move between pages.
+let io = Promise.resolve()
+async function load(docId: string, signal?: AbortSignal) {
+  if (signal?.aborted || unavailable || loadedDocs.has(docId)) return
+  const rows: DraftRecord[] = []
+  let offset = 0
+  for (;;) {
+    const page = await request({ op: 'list', docId, ...(offset && { offset }) }, signal)
+    if (signal?.aborted || !Array.isArray(page?.drafts)) return
+    rows.push(...page.drafts)
+    if (!page.nextOffset) break
+    if (!Number.isSafeInteger(page.nextOffset) || page.nextOffset <= offset) return
+    offset = page.nextOffset
+  }
+  loadedDocs.add(docId)
+  const changes = [...deferred].filter(([, change]) => change.draft.anchor.docId === docId)
+  const deleted = changes.flatMap(([, change]) => change.op === 'delete' ? [change.draft] : [])
+  const chapters = origins.get(docId)
+  origins.delete(docId)
+  drafts.hydrate(docId, rows, deleted, draft => {
+    const origin = chapters?.get(draft.anchor.chapterHref)
+    if (origin && locateDraft(draft, origin.blocks)) return matchingNoteCard(draft, origin.cards, origin.blocks)
+  })
+  for (const [key, { draft, op, updatedAt }] of changes) {
+    deferred.delete(key)
+    if (op === 'upsert') upsert(docId, draft, updatedAt)
+  }
+}
+
+// A pane has one editor.
+let pending: { draft: NoteDraft; timer: number; send: () => void } | undefined
+function flush() {
+  pending?.send()
+}
+
+function upsert(docId: string, draft: NoteDraft, updatedAt: number) {
+  io = io.then(async () => {
+    const key = drafts.keyFor(draft)
+    if (!key) return
+    const { chapterHref } = draft.anchor
+    const payloadJson = serializeDraft(draft)
+    if (fitsDraft(payloadJson)) await request({ op: 'upsert', docId, draftKey: key, chapterHref, updatedAt, payloadJson })
+  })
+}
+
+const drafts: NoteDrafts = new NoteDrafts((op, draft, key) => {
+  const { docId } = draft.anchor
+  if (!docId || unavailable) return
+  if (pending) {
+    if (drafts.keyFor(pending.draft)) flush()
+    else clearTimeout(pending.timer)
+    pending = undefined
+  }
+  const updatedAt = Date.now()
+  const send = () => {
+    if (pending) clearTimeout(pending.timer)
+    pending = undefined
+    if (unavailable) return
+    if (!loadedDocs.has(docId)) {
+      deferred.set(draftKey(draft), { op, draft, updatedAt })
+      // Retry behind the initial scan, independent of the chapter's abort signal.
+      io = io.then(() => load(docId))
+    } else if (op === 'upsert') upsert(docId, draft, updatedAt)
+    else io = io.then(async () => { await request({ op, docId, draftKey: key }) })
+  }
+  if (op === 'delete') send()
+  else pending = { draft, send, timer: setTimeout(send, 400) }
+})
 
 function targetFor({ anchor, matchedCard, startOffset }: SelectedAnchorDraft): NoteTarget {
-  return { anchor, cardId: matchedCard?.id, startOffset: matchedCard ? undefined : startOffset }
+  return { anchor, cardId: matchedCard?.id, startOffset }
 }
 
 export function mountInlineNotes(
   prose: HTMLElement, viewport: HTMLElement, actions: InlineNoteActions, signal: AbortSignal,
 ) {
-  let blocks: readonly { blockId: string; text: string }[] = []
+  let blocks: Blocks = []
   let elements: ReadonlyMap<string, HTMLElement> = new Map()
   let cards: readonly ReadingCard[] = []
-  let editor: { el: HTMLElement; target: NoteTarget } | undefined
+  let editor: { el: HTMLElement; target: NoteTarget; restore: (draft: NoteDraft) => void } | undefined
   const indicators: HTMLElement[] = []
   let canResume = true
 
@@ -49,10 +142,18 @@ export function mountInlineNotes(
   }
 
   function close() {
+    flush()
     editor?.el.remove()
     editor = undefined
   }
 
+  globalThis.window?.addEventListener('pagehide', flush, { signal })
+  if (!loadedDocs.has(actions.docId)) {
+    io = io.then(() => load(actions.docId, signal))
+    void io.then(() => {
+      if (loadedDocs.has(actions.docId) && !signal.aborted && blocks.length) sync(blocks, elements, cards)
+    })
+  }
   signal.addEventListener('abort', () => {
     close()
     clearIndicators()
@@ -90,9 +191,15 @@ export function mountInlineNotes(
   function render() {
     clearIndicators()
     for (const draft of drafts.chapter(actions.docId, actions.chapterHref)) {
-      if (editor && drafts.find(editor.target) === draft) continue
       const { anchor } = draft
-      const selection = drafts.resolve(draft, cards, blocks)
+      // Keep an open selection's target stable if its highlight arrives later.
+      const activeSelection = editor && !editor.target.cardId && drafts.find(editor.target) === draft
+      const selection = drafts.resolve(draft, activeSelection ? [] : cards, blocks)
+      if (drafts.find(draft) !== draft) continue // resolve may have merged duplicate entries
+      if (selection && editor && drafts.find(editor.target) === draft) {
+        editor.restore(draft)
+        continue
+      }
       const block = elements.get(anchor.startBlockId)
       if (!selection || !block) {
         unlocated(draft)
@@ -167,7 +274,6 @@ export function mountInlineNotes(
     close()
     const el = document.createElement('div')
     el.className = 'note-card'
-    editor = { el, target }
     let color = previous?.color ?? safeColor(card?.color)
     el.innerHTML = `<div class="note-card-head"><span>边注 · ${icon('note', 12)} <span data-note-block></span></span>
       <div class="swatches">${swatches(color)}
@@ -195,10 +301,33 @@ export function mountInlineNotes(
     }
     status(Boolean(previous))
 
+    function selectColor(next: Color) {
+      color = next
+      for (const dot of el.querySelectorAll<HTMLButtonElement>('[data-color]')) {
+        dot.classList.toggle('is-selected', dot.dataset.color === color)
+        dot.setAttribute('aria-pressed', String(dot.dataset.color === color))
+      }
+    }
+    let touched = Boolean(previous)
+    editor = { el, target, restore(draft) {
+      if (touched) return
+      touched = true
+      text.value = draft.text
+      selectColor(draft.color)
+      status(true)
+    } }
     function edit() {
+      touched = true
       const dirty = text.value !== (card?.bodyMarkdown ?? '') || color !== safeColor(card?.color)
-      if (dirty) drafts.edit(target, text.value, color)
-      else {
+      if (dirty) {
+        const { docId, chapterHref } = anchor
+        if (docId && !unavailable && !loadedDocs.has(docId)) {
+          let chapters = origins.get(docId)
+          if (!chapters) origins.set(docId, chapters = new Map())
+          chapters.set(chapterHref, { blocks, cards })
+        }
+        drafts.edit(target, text.value, color)
+      } else {
         const draft = drafts.find(target)
         if (draft) drafts.discard(draft)
       }
@@ -217,11 +346,7 @@ export function mountInlineNotes(
         return
       }
       if (isColor(button.dataset.color)) {
-        color = button.dataset.color
-        for (const dot of el.querySelectorAll<HTMLButtonElement>('[data-color]')) {
-          dot.classList.toggle('is-selected', dot.dataset.color === color)
-          dot.setAttribute('aria-pressed', String(dot.dataset.color === color))
-        }
+        selectColor(button.dataset.color)
         edit()
         return
       }
