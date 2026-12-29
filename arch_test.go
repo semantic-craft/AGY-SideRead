@@ -33,17 +33,11 @@ func TestPluginManifestAndMCPConfig(t *testing.T) {
 	if !ok {
 		t.Fatal("mcp_config.json missing mcpServers.sideread")
 	}
-	if strings.Contains(srv.Command, "${") {
-		t.Fatalf("mcpServers.sideread.command %q must not contain variable expansion", srv.Command)
-	}
-	if srv.Command != "/usr/bin/env" && !filepath.IsAbs(srv.Command) {
-		t.Fatalf("mcpServers.sideread.command %q must be /usr/bin/env or an absolute path", srv.Command)
-	}
-	if len(srv.Args) == 0 || srv.Args[0] != "${PLUGIN_ROOT}/bin/agy-sideread" {
-		t.Fatalf("mcpServers.sideread.args[0] = %q, want ${PLUGIN_ROOT}/bin/agy-sideread", srv.Args)
-	}
-	if !slices.Contains(srv.Args, "--data-dir=${PLUGIN_DATA}") {
-		t.Fatalf("mcpServers.sideread.args %q missing --data-dir=${PLUGIN_DATA}", srv.Args)
+	// /usr/bin/env sets the host before starting the reader. Keep both
+	// placeholders in args so AGY can expand them at launch time.
+	want := []string{"SIDEREAD_HOST=agy", "${PLUGIN_ROOT}/bin/agy-sideread", "--data-dir=${PLUGIN_DATA}"}
+	if srv.Command != "/usr/bin/env" || !slices.Equal(srv.Args, want) {
+		t.Fatalf("AGY launch = %q %q, want /usr/bin/env %q", srv.Command, srv.Args, want)
 	}
 
 	var manifest struct {

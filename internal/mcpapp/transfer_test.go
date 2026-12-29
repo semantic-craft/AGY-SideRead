@@ -18,16 +18,16 @@ import (
 func TestScannedReferenceTransfer(t *testing.T) {
 	t.Setenv("AGY_SIDEREAD_DISABLE_DARKLINE", "1")
 	ctx := t.Context()
-	fixture := func() Options {
+	fixture := func() ReferenceOptions {
 		root, z, _ := pdfLibraryFixture(t)
 		writeGraphicPDF(t, filepath.Join(z, "storage", "ZPDF1", "paper.pdf"), "50 50 100 100 re f")
-		return Options{ZoteroDir: z, DataDir: filepath.Join(root, "codex"), Codex: true}
+		return ReferenceOptions{ZoteroDir: z, DataDir: filepath.Join(root, "codex")}
 	}
 	src, dst := fixture(), fixture()
-	warm := func(opts Options, second string) *App {
+	warm := func(opts ReferenceOptions, second string) *App {
 		t.Helper()
 		t.Setenv("AGY_SIDEREAD_DISABLE_OCR", "0")
-		a, err := NewWithOptions(opts)
+		a, err := NewWithOptions(Options{Host: HostCodex, DataDir: opts.DataDir, ZoteroDir: opts.ZoteroDir})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -93,10 +93,10 @@ func TestScannedReferenceTransfer(t *testing.T) {
 func TestPortableZoteroReference(t *testing.T) {
 	t.Setenv("AGY_SIDEREAD_DISABLE_DARKLINE", "1")
 	ctx := t.Context()
-	open := func() (*App, Options) {
+	open := func() (*App, ReferenceOptions) {
 		dir, z, _ := pdfLibraryFixture(t)
-		opts := Options{DataDir: filepath.Join(dir, "codex"), ZoteroDir: z, Codex: true}
-		app, err := NewWithOptions(opts)
+		opts := ReferenceOptions{DataDir: filepath.Join(dir, "codex"), ZoteroDir: z}
+		app, err := NewWithOptions(Options{Host: HostCodex, DataDir: opts.DataDir, ZoteroDir: opts.ZoteroDir})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -210,7 +210,7 @@ func TestPortableZoteroReference(t *testing.T) {
 			t.Fatal(err)
 		}
 		writeMinimalPDF(t, filepath.Join(z, "storage", "OTHER", "paper.pdf"))
-		report, err := ImportReferences(ctx, Options{DataDir: filepath.Join(dir, "unused"), ZoteroDir: z}, data, "")
+		report, err := ImportReferences(ctx, ReferenceOptions{DataDir: filepath.Join(dir, "unused"), ZoteroDir: z}, data, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -237,7 +237,7 @@ func TestPortableZoteroReference(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkStatuses(t, changed, "wrong_edition")
-	if _, err = os.Stat(b.links); !os.IsNotExist(err) {
+	if _, err = os.Stat(filepath.Join(dst.DataDir, "references")); !os.IsNotExist(err) {
 		t.Fatal("wrote stale mapping", err)
 	}
 	if err = os.WriteFile(other.SourcePath, original, 0600); err != nil {
@@ -257,7 +257,7 @@ func TestPortableZoteroReference(t *testing.T) {
 	}
 	checkStatuses(t, again, "exists")
 	_, id, _ := parseLink(link.URL)
-	path := filepath.Join(b.links, id)
+	path := filepath.Join(dst.DataDir, "references", id)
 	if err := os.WriteFile(path, []byte("conflict"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -284,7 +284,7 @@ func checkStatuses(t *testing.T, report ReferenceReport, want ...string) {
 
 func TestReferenceManifestEnvelope(t *testing.T) {
 	for _, raw := range []string{`{"version":2,"references":[{}]}`, `{"version":1,"references":[]}`, `{"version":1,"references":[{}],"extra":1}`, `{"version":1,"version":1,"references":[{}]}`, `{}`, `null`, `[]`, `{bad`} {
-		if _, err := ImportReferences(t.Context(), Options{}, []byte(raw), ""); !errors.Is(err, ErrInvalidInput) {
+		if _, err := ImportReferences(t.Context(), ReferenceOptions{}, []byte(raw), ""); !errors.Is(err, ErrInvalidInput) {
 			t.Fatal(raw, err)
 		}
 	}

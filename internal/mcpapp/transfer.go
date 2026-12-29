@@ -1,7 +1,6 @@
 package mcpapp
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -10,10 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 
+	"agy-sideread/internal/epub"
 	"agy-sideread/internal/markdown"
 	"agy-sideread/internal/pdf"
 	"agy-sideread/internal/store"
@@ -41,6 +40,14 @@ type referenceResult struct {
 	Status string `json:"status"`
 }
 
+// ReferenceOptions describes the local files used for a transfer. A host
+// selection or a running MCP session is never needed.
+type ReferenceOptions struct {
+	DataDir      string
+	ZoteroDir    string
+	AllowedRoots []string
+}
+
 type ReferenceReport struct {
 	Status       string            `json:"status"`
 	Results      []referenceResult `json:"results"`
@@ -53,18 +60,22 @@ var (
 	fileDigest = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
-// Reuse local OCR without initializing the store or building Vision helpers.
-func referenceReader(opts Options) *App {
-	a := &App{pdfs: pdf.NewCache(2)}
-	a.pdfs.ConfigureOCR(store.ReadOnlyOCRCache(opts.DataDir), "")
-	a.configureCodex(opts.DataDir)
-	return a
+// Transfers need only the mapping store and a read-only PDF cache. They
+// do not start an MCP server, initialize the database or build OCR helpers.
+type referenceTransfer struct {
+	refs referenceStore
+	pdfs *pdf.Cache
 }
 
-func (a *App) verifyPDF(ctx context.Context, dir string, r *portableReference, export bool) (string, error) {
-	doc, id, ok := parseLink(r.URL)
-	raw, _ := json.Marshal(r.local())
-	if !ok || token(r.DocID) != doc || token(string(raw)) != id || !fileDigest.MatchString(r.Digest) || !linkID.MatchString(r.BlockDigest) {
+func newReferenceTransfer(dataDir string) referenceTransfer {
+	pdfs := pdf.NewCache(2)
+	pdfs.ConfigureOCR(store.ReadOnlyOCRCache(dataDir), "")
+	return referenceTransfer{refs: newReferenceStore(dataDir), pdfs: pdfs}
+}
+
+func (transfer referenceTransfer) verifyPDF(ctx context.Context, dir string, r *portableReference, export bool) (string, error) {
+	record, err := encodeReference(r.local())
+	if err != nil || record.url != r.URL || !fileDigest.MatchString(r.Digest) || !linkID.MatchString(r.BlockDigest) {
 		return "invalid", nil
 	}
 	key, ok := strings.CutPrefix(r.DocID, "zotero:")
@@ -97,7 +108,10 @@ func (a *App) verifyPDF(ctx context.Context, dir string, r *portableReference, e
 	if b.SourcePath == "" {
 		return "missing_attachment", nil
 	}
-	current, err := a.checkPassage(ctx, b, r.referenceInput, r.Digest)
+	current, err := checkPassage(b.SourcePath, r.referenceInput, r.Digest, func() (epub.ChapterContent, []epub.BlockText, error) {
+		chapter, blocks, err := transfer.pdfs.Chapter(ctx, b.SourcePath, b.DocID, r.ChapterHref, nil)
+		return chapter, blocks, mapErr(err)
+	})
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 		return "missing_attachment", nil
@@ -115,20 +129,10 @@ func (a *App) verifyPDF(ctx context.Context, dir string, r *portableReference, e
 	if export {
 		return "exported", nil
 	}
-	existing, err := os.ReadFile(filepath.Join(a.links, id))
-	switch {
-	case errors.Is(err, os.ErrNotExist):
-		return "importable", nil
-	case err != nil:
-		return "", err
-	case !bytes.Equal(existing, raw):
-		return "invalid", nil
-	default:
-		return "exists", nil
-	}
+	return transfer.refs.importStatus(record)
 }
 
-func ExportReferences(ctx context.Context, opts Options, urls []string, manuscript string) ([]byte, ReferenceReport, error) {
+func ExportReferences(ctx context.Context, opts ReferenceOptions, urls []string, manuscript string) ([]byte, ReferenceReport, error) {
 	report := ReferenceReport{Status: "complete"}
 	if manuscript != "" {
 		links, err := markdown.LinkDestinations(manuscript, opts.AllowedRoots)
@@ -141,8 +145,8 @@ func ExportReferences(ctx context.Context, opts Options, urls []string, manuscri
 			}
 		}
 	}
-	a := referenceReader(opts)
-	defer a.pdfs.Close()
+	transfer := newReferenceTransfer(opts.DataDir)
+	defer transfer.pdfs.Close()
 	seen := map[string]bool{}
 	var records []portableReference
 	report.Results = make([]referenceResult, len(urls))
@@ -158,12 +162,12 @@ func ExportReferences(ctx context.Context, opts Options, urls []string, manuscri
 			continue
 		}
 		seen[url] = true
-		ref, err := a.readReference(url)
+		ref, err := transfer.refs.read(url)
 		if err != nil {
 			continue
 		}
 		r := portableReference{URL: url, referenceInput: ref.Target, Digest: ref.Digest, BlockDigest: ref.BlockDigest}
-		result.Status, err = a.verifyPDF(ctx, opts.ZoteroDir, &r, true)
+		result.Status, err = transfer.verifyPDF(ctx, opts.ZoteroDir, &r, true)
 		if err != nil {
 			return nil, report, err
 		}
@@ -184,7 +188,7 @@ func ExportReferences(ctx context.Context, opts Options, urls []string, manuscri
 // ImportReferences computes the preview again even when a confirmation was
 // supplied. The token commits to this file, destination and exact preview
 // without persisting any state on the receiving machine.
-func ImportReferences(ctx context.Context, opts Options, data []byte, confirm string) (ReferenceReport, error) {
+func ImportReferences(ctx context.Context, opts ReferenceOptions, data []byte, confirm string) (ReferenceReport, error) {
 	report := ReferenceReport{Status: "complete"}
 	var manifest struct {
 		Version    int              `json:"version"`
@@ -194,8 +198,8 @@ func ImportReferences(ctx context.Context, opts Options, data []byte, confirm st
 	if jsonv2.Unmarshal(data, &manifest, strict) != nil || manifest.Version != manifestVersion || len(manifest.References) == 0 {
 		return report, fmt.Errorf("%w: expected a non-empty SideRead v1 reference manifest", ErrInvalidInput)
 	}
-	a := referenceReader(opts)
-	defer a.pdfs.Close()
+	transfer := newReferenceTransfer(opts.DataDir)
+	defer transfer.pdfs.Close()
 	seen := map[portableReference]bool{}
 	ready := map[int]reference{}
 	report.Results = make([]referenceResult, len(manifest.References))
@@ -214,7 +218,7 @@ func ImportReferences(ctx context.Context, opts Options, data []byte, confirm st
 			result.Status = "duplicate"
 			continue
 		}
-		status, err := a.verifyPDF(ctx, opts.ZoteroDir, &r, false)
+		status, err := transfer.verifyPDF(ctx, opts.ZoteroDir, &r, false)
 		if err != nil {
 			return report, err
 		}
@@ -230,7 +234,7 @@ func ImportReferences(ctx context.Context, opts Options, data []byte, confirm st
 		return report, nil
 	}
 	preview, _ := json.Marshal(report.Results)
-	expected := "refs1." + token(a.links+"\x00"+opts.ZoteroDir+"\x00"+token(string(data))+string(preview))
+	expected := transfer.refs.importToken(opts.ZoteroDir, data, preview)
 	if confirm != expected {
 		report.Status = "confirmation_required"
 		report.ConfirmToken = expected
@@ -241,7 +245,7 @@ func ImportReferences(ctx context.Context, opts Options, data []byte, confirm st
 	for i := range ready {
 		report.Results[i].Status = "not_attempted"
 	}
-	for i, res := range report.Results {
+	for i := range report.Results {
 		ref, ok := ready[i]
 		if !ok {
 			continue
@@ -249,8 +253,7 @@ func ImportReferences(ctx context.Context, opts Options, data []byte, confirm st
 		if err := ctx.Err(); err != nil {
 			return report, err
 		}
-		_, id, _ := parseLink(res.URL)
-		if err := installReference(a.links, id, ref); err != nil {
+		if err := transfer.refs.install(ref); err != nil {
 			report.Results[i].Status = "write_failed"
 			return report, err
 		}
@@ -258,25 +261,4 @@ func ImportReferences(ctx context.Context, opts Options, data []byte, confirm st
 	}
 	report.Status = "complete"
 	return report, nil
-}
-
-// Publish complete bytes without replacing a concurrently created mapping.
-func installReference(dir, id string, ref reference) error {
-	raw, err := json.Marshal(ref)
-	if err != nil {
-		return err
-	}
-	if err = os.MkdirAll(dir, 0700); err != nil {
-		return err
-	}
-	f, err := os.CreateTemp(dir, ".reference-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	_, err = f.Write(raw)
-	if err = errors.Join(err, f.Close()); err != nil {
-		return err
-	}
-	return os.Link(f.Name(), filepath.Join(dir, id))
 }

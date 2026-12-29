@@ -12,7 +12,7 @@ import (
 func TestCodexReferenceRoundTrip(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()
-	opts := Options{DataDir: filepath.Join(dir, "prefs"), ZoteroDir: filepath.Join(dir, "none"), Codex: true}
+	opts := Options{DataDir: filepath.Join(dir, "prefs"), ZoteroDir: filepath.Join(dir, "none"), Host: HostCodex}
 	app, err := NewWithOptions(opts)
 	if err != nil {
 		t.Fatal(err)
@@ -63,7 +63,7 @@ func TestCodexReferenceRoundTrip(t *testing.T) {
 func TestCodexPaneRefresh(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()
-	app, err := NewWithOptions(Options{DataDir: dir, ZoteroDir: filepath.Join(dir, "none"), Codex: true})
+	app, err := NewWithOptions(Options{DataDir: dir, ZoteroDir: filepath.Join(dir, "none"), Host: HostCodex})
 	if err != nil {
 		t.Fatal(err)
 	}

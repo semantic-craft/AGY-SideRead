@@ -232,7 +232,9 @@ flowchart LR
 
 ## 结构化 CLI（`--json`）
 
-直接运行 `agy-sideread` 启动 MCP stdio 服务。`./scripts/install --link-cli` 可以把 AGY 程序链接到 `~/.local/bin`。独立 CLI 默认使用系统配置目录下的 `agy-sideread`。要访问某个插件的笔记，请用 `--data-dir` 指向该插件的数据目录，并检查是否设置了优先级更高的 `AGY_SIDEREAD_DATA_DIR`。详见[命令行约定](./cmd/agy-sideread/README.md)。
+直接运行 `agy-sideread` 启动 MCP stdio 服务，保留原有的 AGY 入口。通用客户端可用 `SIDEREAD_HOST=mcp agy-sideread`，也可直接使用插件包内的 `scripts/reader`，只声明标准 MCP Apps 入口。AGY 和 Codex 插件各自指定宿主模式。
+
+`./scripts/install --link-cli` 可以把 AGY 程序链接到 `~/.local/bin`。独立 CLI 默认使用系统配置目录下的 `agy-sideread`。要访问某个插件的笔记，请用 `--data-dir` 指向该插件的数据目录，并检查是否设置了优先级更高的 `AGY_SIDEREAD_DATA_DIR`。详见[命令行约定](./cmd/agy-sideread/README.md)。
 
 ```bash
 agy-sideread schema --json

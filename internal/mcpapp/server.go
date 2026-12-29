@@ -35,7 +35,7 @@ const (
 var embeddedPane string
 
 type Options struct {
-	Codex          bool
+	Host           Host
 	PassageCommand string
 	ZoteroDir      string
 	DataDir        string
@@ -101,7 +101,8 @@ func ModelVisibleTools() []ModelToolSummary {
 
 type App struct {
 	workspace    workspaceBroker
-	links        string
+	host         Host
+	refs         referenceStore
 	discovery    discovery.Searcher
 	server       *mcp.Server
 	inputs       map[string]*jsonschema.Schema
@@ -137,13 +138,11 @@ func NewWithOptions(opts Options) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
-	version := Version
-	if opts.Codex && os.Getenv("SIDEREAD_PLUGIN_VERSION") != "" {
-		version = os.Getenv("SIDEREAD_PLUGIN_VERSION")
-	}
 	a := &App{
+		host:    opts.Host,
+		refs:    newReferenceStore(opts.DataDir),
 		inputs:  make(map[string]*jsonschema.Schema),
-		server:  mcp.NewServer(&mcp.Implementation{Name: "agy-sideread", Version: version}, nil),
+		server:  mcp.NewServer(&mcp.Implementation{Name: "agy-sideread", Version: opts.Host.version()}, nil),
 		store:   db,
 		library: zotero.New(opts.ZoteroDir, opts.DataDir),
 		epubs:   epub.NewCache(4),
@@ -152,36 +151,28 @@ func NewWithOptions(opts Options) (*App, error) {
 	}
 	a.SetAllowedRoots(opts.AllowedRoots)
 	a.pdfs.ConfigureOCR(a.store, opts.DataDir)
-	meta := mcp.Meta{"ui": map[string]any{"prefersBorder": false}}
 	if opts.PassageCommand != "" {
 		a.discovery.Provider = discovery.Command(opts.PassageCommand)
 	}
-	if opts.Codex {
-		a.configureCodex(opts.DataDir)
-		meta["ui"].(map[string]any)["permissions"] = map[string]any{"clipboardWrite": map[string]any{}}
-	}
-	// Keep the original URL readable for previously opened desktop tabs.
-	uris := []string{PaneURI}
-	if opts.Codex {
-		uris = append(uris, codexPaneURI)
-	}
-	for _, uri := range uris {
-		a.server.AddResource(&mcp.Resource{URI: uri, Name: "SideRead", MIMEType: paneMIME, Meta: meta},
-			func(_ context.Context, _ *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
-				page := embeddedPane
-				if opts.HTMLPath != "" {
-					data, err := os.ReadFile(opts.HTMLPath)
-					if err != nil {
-						return nil, fmt.Errorf("read pane HTML override: %w", err)
-					}
-					page = string(data)
-				}
-				return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{{URI: uri, MIMEType: paneMIME, Meta: meta, Text: page}}}, nil
-			})
-	}
+	a.host.register(a, opts.HTMLPath)
 	a.registerTools()
 	a.server.AddReceivingMiddleware(a.normalizeToolArguments)
 	return a, nil
+}
+
+func (a *App) addPane(uri, htmlPath string, meta mcp.Meta) {
+	a.server.AddResource(&mcp.Resource{URI: uri, Name: "SideRead", MIMEType: paneMIME, Meta: meta},
+		func(_ context.Context, _ *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
+			page := embeddedPane
+			if htmlPath != "" {
+				data, err := os.ReadFile(htmlPath)
+				if err != nil {
+					return nil, fmt.Errorf("read pane HTML override: %w", err)
+				}
+				page = string(data)
+			}
+			return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{{URI: uri, MIMEType: paneMIME, Meta: meta, Text: page}}}, nil
+		})
 }
 
 func (a *App) Connect(ctx context.Context, transport mcp.Transport) (*mcp.ServerSession, error) {
@@ -388,23 +379,12 @@ func addAppTool[In, Out any](a *App, suffix, description string, annotations *mc
 }
 
 func (a *App) registerTools() {
-	openMeta := mcp.Meta{
-		"ui": map[string]any{"resourceUri": PaneURI, "visibility": []string{"model", "app"}},
-		"com.google.antigravity/ui": map[string]any{"entrypoints": []map[string]string{
-			{"type": "aux_pane", "title": "SideRead"}, {"type": "global", "title": "SideRead"},
-		}},
-	}
 	modelMeta := mcp.Meta{"ui": map[string]any{"visibility": []string{"model"}}}
 	readOnly := toolAnnotations(true, false, true)
 	writeIdempotent := toolAnnotations(false, false, true)
 	writeAdditive := toolAnnotations(false, false, false)
 	deleteIdempotent := toolAnnotations(false, true, true)
 
-	if a.links != "" {
-		a.registerCodex()
-	} else {
-		addTool(a, "open_sideread", "Open the SideRead shelf or resume a Zotero EPUB/PDF or local PDF/Markdown document.", openMeta, writeIdempotent, (16<<10)-128, a.openSideRead)
-	}
 	a.registerPassages()
 	addTool(a, "sideread_list_library", "Find Zotero EPUBs/PDFs and recently opened local PDF or Markdown documents.", nil, readOnly, maxPayload, a.listLibrary)
 	addTool(a, "sideread_get_reading_context", "Read the active book, reading position, chapter excerpt and optional highlights.", modelMeta, readOnly, maxPayload, a.readingContext)

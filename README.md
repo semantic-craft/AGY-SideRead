@@ -232,7 +232,9 @@ Results flagged as untrusted carry `UntrustedDocumentBanner` and `_meta.untruste
 
 ## Structured CLI (`--json`)
 
-Running `agy-sideread` without a subcommand starts the MCP stdio server. `./scripts/install --link-cli` links the AGY binary into `~/.local/bin`. The standalone CLI defaults to `agy-sideread` under the OS configuration directory. To access a plugin’s notes, point `--data-dir` at that plugin’s data directory and check for an overriding `AGY_SIDEREAD_DATA_DIR`. See the [CLI contract](./cmd/agy-sideread/README.md).
+Running `agy-sideread` without a subcommand starts the MCP stdio server with the original AGY entry points. For standard MCP Apps metadata, run `SIDEREAD_HOST=mcp agy-sideread` or use the packaged `scripts/reader` directly. The AGY and Codex launchers select their own host modes.
+
+`./scripts/install --link-cli` links the AGY binary into `~/.local/bin`. The standalone CLI defaults to `agy-sideread` under the OS configuration directory. To access a plugin’s notes, point `--data-dir` at that plugin’s data directory and check for an overriding `AGY_SIDEREAD_DATA_DIR`. See the [CLI contract](./cmd/agy-sideread/README.md).
 
 ```bash
 agy-sideread schema --json
