@@ -39,7 +39,7 @@ func Stamp(path string) (SourceStamp, error) {
 }
 
 const (
-	schemaVersion       = 3
+	schemaVersion       = 4
 	readOnlyInitTimeout = 2 * time.Second
 )
 
@@ -312,6 +312,11 @@ func ensureSchema(db *sql.DB) error {
 	if version < 3 {
 		if _, err := conn.ExecContext(ctx, pdfIndexSchema); err != nil {
 			return fmt.Errorf("create PDF index source links: %w", err)
+		}
+	}
+	if version < 4 {
+		if _, err := conn.ExecContext(ctx, noteDraftSchema); err != nil {
+			return fmt.Errorf("create note drafts: %w", err)
 		}
 	}
 	if version < schemaVersion {
