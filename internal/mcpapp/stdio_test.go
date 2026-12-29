@@ -388,7 +388,7 @@ func TestStdioBinarySmoke(t *testing.T) {
 	if scripts != 1 || styles != 1 {
 		t.Fatalf("expected one inline script and style, got %d scripts and %d styles", scripts, styles)
 	}
-	t.Logf("initialize, tools/list (25), resources/read (single-file MCP App HTML, %d bytes) passed", len(page))
+	t.Logf("initialize, tools/list (26), resources/read (single-file MCP App HTML, %d bytes) passed", len(page))
 	t.Run("host modes", func(t *testing.T) { testStdioHostModes(t, binary) })
 	t.Run("reference CLI", func(t *testing.T) { testReferenceCLI(t, binary) })
 }
@@ -413,11 +413,11 @@ func stdioSession(t *testing.T, cmd *exec.Cmd) (context.Context, *mcp.ClientSess
 func assertToolContract(t *testing.T, ctx context.Context, session *mcp.ClientSession) {
 	t.Helper()
 	got, err := session.ListTools(ctx, nil)
-	if err != nil || len(got.Tools) != 25 {
+	if err != nil || len(got.Tools) != 26 {
 		t.Fatalf("tools/list: %+v %v", got, err)
 	}
 	appNames := map[string]bool{
-		"workspace_batch": true, "workspace_channel": true,
+		"workspace_batch": true, "workspace_channel": true, "note_drafts": true,
 		"passages": true, "citation": true, "bootstrap": true, "clear_recommendations": true, "list_books": true, "open_book": true, "get_chapter": true, "get_asset": true,
 		"save_progress": true, "save_prefs": true, "list_highlights": true, "upsert_card": true,
 		"delete_card": true, "list_cards": true, "save_reader_state": true, "search_book": true, "build_context": true,
@@ -494,7 +494,7 @@ func assertToolContract(t *testing.T, ctx context.Context, session *mcp.ClientSe
 		}
 	}
 	if appCount != len(appNames) || modelCount != 6 {
-		t.Fatalf("tool counts: app=%d model=%d, want 19 and 6", appCount, modelCount)
+		t.Fatalf("tool counts: app=%d model=%d, want 20 and 6", appCount, modelCount)
 	}
 	for name := range modelNames {
 		if !seen[name] {

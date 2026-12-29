@@ -410,6 +410,7 @@ func (a *App) registerTools() {
 	addAppTool(a, "delete_card", "Remove a local active-reading card by ID.", deleteIdempotent, a.deleteCard)
 	addAppTool(a, "list_cards", "List active-reading cards for a document, chapter or board.", readOnly, a.listCards)
 	addAppTool(a, "save_reader_state", "Persist document reader mode, folds, dog-ears and card groups.", writeIdempotent, a.saveReaderState)
+	addAppTool(a, "note_drafts", "List, upsert or delete note drafts for a document.", deleteIdempotent, a.noteDrafts)
 	addAppTool(a, "search_book", "Search a chapter or all chapters of a document.", readOnly, a.searchBook)
 	addAppTool(a, "build_context", "Build a Markdown citation with a selected quote, chapter excerpt or card outline.", readOnly, a.buildContext)
 }
