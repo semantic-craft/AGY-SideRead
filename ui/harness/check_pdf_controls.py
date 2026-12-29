@@ -101,14 +101,18 @@ def exercise(page, path):
     capture(page, "zoom")
     line = stage.locator(".pdf-text-line").filter(has_text="Evidence").first
     expect(line).to_be_visible()
-    glyphs = line.locator(".pdf-glyph")
-    first = glyphs.first.bounding_box()
-    last = glyphs.nth(len("Evidence") - 1).bounding_box()
-    y = first["y"] + first["height"] / 2
-    page.mouse.move(first["x"] + 1, y)
+    # Drag across the printed word, independent of the invisible text layer.
+    # The fixture draws "Evidence" in 14 pt Helvetica at x=36, baseline y=374.
+    # Its advance is 4.113 em. Drag inside the visible ink.
+    box = stage.bounding_box()
+    scale = box["width"] / 408
+    y = box["y"] + (520 - 374 - 5) * box["height"] / 520
+    page.mouse.move(box["x"] + 38 * scale, y)
     page.mouse.down()
-    page.mouse.move(last["x"] + last["width"] - 1, y, steps=10)
+    page.mouse.move(box["x"] + (36 + 4.113 * 14 - 1) * scale, y, steps=10)
     page.mouse.up()
+    selected = stage.evaluate("s => s.ownerDocument.getSelection().toString()")
+    assert selected.strip() == "Evidence", selected
     toolbar = pane.locator(".sel-toolbar")
     expect(toolbar).to_be_visible()
     capture(page, "selection")

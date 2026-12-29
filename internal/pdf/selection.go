@@ -8,11 +8,22 @@ import (
 	"github.com/klippa-app/go-pdfium/responses"
 )
 
+// Keep the original rows only for display. Full-text indexing needs just runs.
+func pageTextRuns(chars *responses.GetPageTextStructured, needLayout bool) ([]pdfRun, [][]glyph) {
+	if !needLayout {
+		return collectRuns(chars), nil
+	}
+	var rows [][]glyph
+	runs := collectRows(chars, func(row []glyph) { rows = append(rows, append([]glyph(nil), row...)) })
+	return runs, rows
+}
+
 // Match by physical location and then by text. A repeated sentence in a
 // different paragraph must never lend this paragraph its coordinates.
-func attachFlowGeometry(flow string, layout *epub.PDFPageLayout, chars *responses.GetPageTextStructured, meta PageMeta) {
-	var rows [][]glyph
-	collectRows(chars, func(row []glyph) { rows = append(rows, append([]glyph(nil), row...)) })
+func attachSelectionGeometry(flow string, layout *epub.PDFPageLayout, rows [][]glyph, meta PageMeta) {
+	if len(rows) == 0 {
+		return
+	}
 	remaining := maxPageHTMLBytes - jsonSize(flow) - jsonSize(layout.Blocks)
 	for i := range layout.Blocks {
 		b := &layout.Blocks[i]
@@ -23,7 +34,15 @@ func attachFlowGeometry(flow string, layout *epub.PDFPageLayout, chars *response
 		if len(lines) == 0 {
 			continue
 		}
-		if cost := len(`,"lines":`) + jsonSize(lines); cost <= remaining {
+		// For built-in text, line rectangles already count toward the budget.
+		// Leave those lines intact if the additional coordinates do not fit.
+		cost := jsonSize(lines)
+		if len(b.Lines) == 0 {
+			cost += len(`,"lines":`)
+		} else {
+			cost -= jsonSize(b.Lines)
+		}
+		if cost <= remaining {
 			b.Lines = lines
 			remaining -= cost
 		}

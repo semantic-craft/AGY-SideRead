@@ -6,7 +6,7 @@ market="${XDG_DATA_HOME:-$HOME/.local/share}/sideread-marketplace"
 plugin="$market/plugins/sideread"
 mkdir -p "$market/.agents/plugins" "$plugin"
 cp -R "$src/.codex-plugin" "$src/skills" "$plugin/"
-cp "$src/launch" assets/logo.svg "$plugin/"
+cp "$src/launch" assets/logo.svg LICENSE UI-SDK-LICENSE PRIVACY.md "$plugin/"
 # Desktop and CLI may run from any project. Resolve the stable local launcher
 # at install time; the MCP command is not expanded like a hook command.
 python3 - "$plugin" <<'PYTHON'

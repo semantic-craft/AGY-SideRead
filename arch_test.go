@@ -54,8 +54,8 @@ func TestPluginManifestAndMCPConfig(t *testing.T) {
 	if strings.TrimSpace(manifest.DisplayName) == "" {
 		t.Error("plugin.json missing displayName")
 	}
-	if strings.TrimSpace(manifest.Version) == "" {
-		t.Error("plugin.json missing version")
+	if strings.TrimSpace(manifest.Version) == "" || manifest.Version != mcpapp.Version {
+		t.Errorf("AGY manifest version %q does not match reader %q", manifest.Version, mcpapp.Version)
 	}
 	if strings.TrimSpace(manifest.Logo) == "" {
 		t.Fatal("plugin.json missing logo")

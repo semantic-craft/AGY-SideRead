@@ -306,6 +306,6 @@ AGY_SIDEREAD_REAL_ZOTERO_TEST=1 go test -race -count=1 ./internal/zotero ./inter
 - 服务端章节解析管线受 [cynicalight/NeoRead](https://github.com/cynicalight/NeoRead) 启发；双擎 `reader.flow/1` 结构化 PDF 流式重排、Oklab 语义级 PDF 夜间渲染、高分缩放视口瓦片与离线 OCR 管线吸收并协同了 [anomalyco/darkline](https://github.com/anomalyco/darkline) 的设计；主动阅读卡片、悬浮摘录、折角书签与段落压缩机制参考了 LiquidText 等活跃阅读与超文本文献系统研究。
 - 核心依赖包括 [klippa-app/go-pdfium](https://github.com/klippa-app/go-pdfium)、[readium/go-toolkit](https://github.com/readium/go-toolkit)、[yuin/goldmark](https://github.com/yuin/goldmark)、[modernc.org/sqlite](https://pkg.go.dev/modernc.org/sqlite)、[modelcontextprotocol/go-sdk](https://github.com/modelcontextprotocol/go-sdk) 与 [@modelcontextprotocol/ext-apps](https://github.com/modelcontextprotocol/ext-apps)。
 
-## 开源协议
+## 许可协议
 
 [Semantic Craft No-Claude License 1.0 (Claude / Anthropic Prohibited)](./LICENSE)

@@ -13,7 +13,7 @@
 ## Invariants
 
 - 文件必须非空且不超过 128 MiB。章节地址优先于索引，首章为 `page:1`，对应索引 0 和整页资源 `pdf:page:0`。用 `PageHref` 和 `ParsePageHref` 转换。[pdf.go:Cache.get] [pdf.go:resolvePageIndex] [pdf.go:PageHref] [pdf.go:ParsePageHref] [render.go:parseAsset]
-- 裁切图和瓦片使用 0 到 1 的坐标，矩形必须有正面积，瓦片分辨率为 144 至 360 DPI。给重排文本补选区坐标时，先限制在块范围内，再核对完整文本。[render.go:parseAsset] [selection.go:matchFlowRows]
+- 裁切图和瓦片使用 0 到 1 的坐标，矩形必须有正面积，瓦片分辨率为 144 至 360 DPI。内置 PDFium 与 Darkline 都用 PDF 原页的字符位置对齐选区，按块范围和完整文本核对，匹配失败时保留原有行信息。全文索引不保留选区坐标。[render.go:parseAsset] [selection.go:matchFlowRows]
 - 内置重排按阅读顺序组织文字与插图，过滤与文字重叠的候选插图。生成 HTML、版面和索引块时优先为文字留出空间，页面内容预算为 380 KiB。[flow.go:structurePage] [figures.go:validFigure] [layout.go:maxPageHTMLBytes] [output.go:buildPageContent]
 - Darkline 的跨页段落只索引一次。仅含上页续文的页面可用物理页文本补足显示，同时返回空的索引块列表，避免全书搜索重复命中。[pdf.go:document.extractPageContent]
 
