@@ -8,7 +8,7 @@ Antigravity 和 Codex 共用一份 TypeScript 阅读面板。Vite 将面板打�
 
 - [阅读面板](./src/README.md) 从 `pane.html` 中的 `/src/main.ts` 启动。页面用 `.view` 承载书架和阅读器，用 `.error-banner` 显示错误。[pane.html:app] [src/main.ts:view] [src/api.ts:reportError]
 - [开发宿主](./harness/README.md) 在浏览器中加载面板，通过本机 HTTP 服务把工具调用转给 MCP 子进程。[harness/host-server.mjs:main] [harness/host.html:__sidereadHarness]
-- Antigravity 的 `open_sideread` 提供 `aux_pane` 和 `global` 入口。Codex 提供 `thread` 和 `deepLink` 入口，另注册 `resolve_link`、`citation`、`passages` 三个面板工具。[internal/mcpapp/server.go:registerTools] [internal/mcpapp/codex.go:registerCodex]
+- Antigravity 的 `open_sideread` 提供 `aux_pane` 和 `global` 入口。Codex 提供 `thread` 和 `deepLink` 入口与 `resolve_link` 面板工具。通用 MCP 使用标准 MCP Apps 元数据。三种模式共享 `citation` 和 `passages`。[../internal/mcpapp/host.go:Host.register] [../internal/mcpapp/codex.go:registerCodex] [../internal/mcpapp/passages.go:registerPassages]
 
 ## Invariants
 

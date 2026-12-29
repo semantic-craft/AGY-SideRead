@@ -13,14 +13,14 @@ import (
 
 // The standalone CLI does not run through plugins/codex/launch. Keep the
 // launcher's default here while respecting the normal CLI env > flag order.
-func referenceOptions(g globalFlags) (mcpapp.Options, error) {
+func referenceOptions(g globalFlags) (mcpapp.ReferenceOptions, error) {
 	data := envOrFlag("AGY_SIDEREAD_DATA_DIR", g.dataDir)
 	if data == "" {
 		base := os.Getenv("XDG_DATA_HOME")
 		if base == "" {
 			home, err := os.UserHomeDir()
 			if err != nil {
-				return mcpapp.Options{}, err
+				return mcpapp.ReferenceOptions{}, err
 			}
 			base = filepath.Join(home, ".local", "share")
 		}
@@ -28,7 +28,7 @@ func referenceOptions(g globalFlags) (mcpapp.Options, error) {
 	}
 	z, d, _, err := resolveConfig(g.zoteroDir, data, "")
 	augmentToolPath()
-	return mcpapp.Options{DataDir: d, ZoteroDir: z, AllowedRoots: resolveAllowedRoots(g.allowedRoots)}, err
+	return mcpapp.ReferenceOptions{DataDir: d, ZoteroDir: z, AllowedRoots: resolveAllowedRoots(g.allowedRoots)}, err
 }
 
 func exportReferences(ctx context.Context, g globalFlags, urls []string, markdownPath, output string, stdout io.Writer) (int, error) {

@@ -6,7 +6,7 @@
 
 ## 验收 AGY 插件
 
-运行 `./scripts/check` 会临时安装插件，通过本地宿主启动阅读器，并逐字节核对返回的面板与本次构建。要交互检查已有安装或发布包，可任选一条命令，在浏览器打开输出的 `HARNESS_URL`，完成后按 Ctrl+C。
+运行 `./scripts/check` 会临时安装插件，通过本地宿主启动阅读器，检查 AGY 的 `aux_pane` 和 `global` 入口，并逐字节核对返回的面板与本次构建。要交互检查已有安装或发布包，可任选一条命令，在浏览器打开输出的 `HARNESS_URL`，完成后按 Ctrl+C。
 
 ```sh
 node ui/harness/host-server.mjs --agy-plugin "$HOME/.gemini/config/plugins/agy-sideread"

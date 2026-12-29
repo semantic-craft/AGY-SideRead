@@ -43,7 +43,8 @@ for host, plugin, skill in [("agy", agy, "sideread-recommend"), ("codex", codex,
 copy("plugins/agy/plugin.json", agy / "plugin.json")
 copy("assets/logo.svg", agy / "assets/logo.svg")
 config = json.loads((root / "plugins/agy/mcp_config.json").read_text())
-config["mcpServers"]["sideread"]["args"][0] = "${PLUGIN_ROOT}/scripts/reader"
+args = config["mcpServers"]["sideread"]["args"]
+args[args.index("${PLUGIN_ROOT}/bin/agy-sideread")] = "${PLUGIN_ROOT}/scripts/reader"
 write_json(agy / "mcp_config.json", config)
 
 manifest = ".codex-plugin/plugin.json"

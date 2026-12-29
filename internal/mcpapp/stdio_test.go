@@ -389,6 +389,7 @@ func TestStdioBinarySmoke(t *testing.T) {
 		t.Fatalf("expected one inline script and style, got %d scripts and %d styles", scripts, styles)
 	}
 	t.Logf("initialize, tools/list (25), resources/read (single-file MCP App HTML, %d bytes) passed", len(page))
+	t.Run("host modes", func(t *testing.T) { testStdioHostModes(t, binary) })
 	t.Run("reference CLI", func(t *testing.T) { testReferenceCLI(t, binary) })
 }
 
@@ -636,8 +637,8 @@ func pdfLibraryFixture(t *testing.T) (string, string, string) {
 
 func TestOptionalPassageChannels(t *testing.T) {
 	_, zoteroDir, _ := pdfLibraryFixture(t)
-	for _, codex := range []bool{false, true} {
-		app, err := NewWithOptions(Options{DataDir: t.TempDir(), ZoteroDir: zoteroDir, Codex: codex})
+	for _, host := range []Host{HostAGY, HostCodex, HostMCP} {
+		app, err := NewWithOptions(Options{DataDir: t.TempDir(), ZoteroDir: zoteroDir, Host: host})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -645,7 +646,7 @@ func TestOptionalPassageChannels(t *testing.T) {
 		result, err := app.passages(t.Context(), passageInput{DocID: "zotero:ZPDF1", Query: "ideas"})
 		app.Close()
 		if err != nil || result.Mode != "hybrid" || len(result.Matches) != 1 || result.Matches[0].Channels == nil {
-			t.Fatalf("codex=%v: omitted channels must serialize as an array: %+v %v", codex, result, err)
+			t.Fatalf("host=%v: omitted channels must serialize as an array: %+v %v", host, result, err)
 		}
 	}
 }

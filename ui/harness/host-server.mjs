@@ -18,12 +18,16 @@ function agyReader(root) {
   const config = JSON.parse(readFileSync(path.join(root, 'mcp_config.json'), 'utf8'))
   const server = config.mcpServers?.sideread
   const readers = ['bin/agy-sideread', 'scripts/reader']
-  const reader = readers.find(file => server?.args?.[0] === '${PLUGIN_ROOT}/' + file)
-  if (!reader || server.command !== '/usr/bin/env' || server.args.length !== 2 ||
-      server.args[1] !== '--data-dir=${PLUGIN_DATA}') {
+  // Older packages launched the original AGY reader without a host argument.
+  const args = Array.isArray(server?.args) ? server.args : []
+  const host = args[0] === 'SIDEREAD_HOST=agy' ? 'agy' : ''
+  const launch = host ? args.slice(1) : args
+  const reader = readers.find(file => launch[0] === '${PLUGIN_ROOT}/' + file)
+  if (!reader || server.command !== '/usr/bin/env' || launch.length !== 2 ||
+      launch[1] !== '--data-dir=${PLUGIN_DATA}') {
     throw new Error('unsupported SideRead AGY launch configuration')
   }
-  return path.resolve(root, reader)
+  return { binary: path.resolve(root, reader), host }
 }
 
 function parseCli(argv) {
@@ -45,14 +49,15 @@ function parseCli(argv) {
   if (installed && ['binary', 'html', 'data-dir', 'zotero-dir'].some(key => values[key] !== undefined)) {
     throw new Error('--agy-plugin uses its own reader, embedded pane and temporary data directories')
   }
-  values.binary ??= installed ? agyReader(values['agy-plugin']) : './bin/agy-sideread'
+  const plugin = installed ? agyReader(values['agy-plugin']) : undefined
   const port = Number(values.port)
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
     throw new Error(`invalid --port: ${values.port}`)
   }
   return {
     workspaceTest: values['workspace-test'],
-    binary: path.resolve(values.binary),
+    binary: plugin?.binary ?? path.resolve(values.binary ?? './bin/agy-sideread'),
+    host: plugin?.host,
     dataDir: values['data-dir'] ? path.resolve(values['data-dir']) : undefined,
     zoteroDir: values['zotero-dir'] ? path.resolve(values['zotero-dir']) : undefined,
     port,
@@ -211,7 +216,7 @@ async function main() {
   }
 
   const env = opts.installed
-    ? { PATH: '/usr/bin:/bin', HOME: dataDir, SIDEREAD_PASSAGES: '' }
+    ? { PATH: '/usr/bin:/bin', HOME: dataDir, SIDEREAD_HOST: opts.host, SIDEREAD_PASSAGES: '' }
     : process.env
   const mcp = new StdioMcpClient(opts.binary, childArgs, env)
   let server
@@ -222,6 +227,15 @@ async function main() {
       clientInfo: { name: 'agy-sideread-harness', version: '0.2.0' },
     })
     mcp.notify('notifications/initialized')
+    if (opts.installed) {
+      const { tools } = await mcp.request('tools/list')
+      const open = tools.find(tool => tool.name === 'open_sideread')
+      const entries = open?._meta?.['com.google.antigravity/ui']?.entrypoints ?? []
+      if (!['aux_pane', 'global'].every(type => entries.some(entry => entry.type === type)) ||
+          open?._meta?.['openai/ui'] || tools.some(tool => tool.name === 'sideread_reference')) {
+        throw new Error('installed reader did not register the AGY entry points')
+      }
+    }
 
     let paneHtml
     try {

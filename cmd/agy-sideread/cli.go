@@ -277,7 +277,7 @@ func openApp(g globalFlags, readOnly bool) (*mcpapp.App, error) {
 		return nil, err
 	}
 	return mcpapp.NewWithOptions(mcpapp.Options{
-		Codex:          os.Getenv("SIDEREAD_HOST") == "codex",
+		Host:           mcpapp.Host(os.Getenv("SIDEREAD_HOST")),
 		PassageCommand: passageCommand(),
 		ZoteroDir:      zoteroDir,
 		DataDir:        dataDir,

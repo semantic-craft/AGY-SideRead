@@ -31,13 +31,13 @@ Read local PDFs and Markdown, search passages, and save notes without an account
 ## Interface
 
 - [插件清单](./plugin.json) 定义插件名、版本、图标和建议提示词。[plugin.json:name]
-- [MCP 配置](./mcp_config.json) 以 `sideread` 注册服务。阅读器提供 `aux_pane` 和 `global` 两个入口。[mcp_config.json:mcpServers] [../../internal/mcpapp/server.go:registerTools]
+- [MCP 配置](./mcp_config.json) 以 `sideread` 注册服务。阅读器提供 `aux_pane` 和 `global` 两个入口。[mcp_config.json:mcpServers] [../../internal/mcpapp/host.go:Host.register]
 - [文献推荐技能](./skills/sideread-recommend/SKILL.md) 根据项目主题查找文献，并把选出的条目放到书架。[skills/sideread-recommend/SKILL.md:sideread_set_recommendations]
 
 ## Invariants
 
 - `command` 使用 `/usr/bin/env`，宿主在参数中展开 `${PLUGIN_ROOT}` 和 `${PLUGIN_DATA}`。图标和二进制由安装器补齐。[mcp_config.json:--data-dir] [../../scripts/install:PLUGIN_SRC]
-- AGY 使用共享服务的默认入口。启用 Codex 模式需要 `SIDEREAD_HOST=codex`，由另一套插件的启动器设置。[../../cmd/agy-sideread/cli.go:openApp] [../codex/launch:SIDEREAD_HOST]
+- `mcp_config.json` 通过 `/usr/bin/env` 设置 `SIDEREAD_HOST=agy`。发布包的 `scripts/reader` 单独启动时默认提供通用 MCP 入口。[mcp_config.json:SIDEREAD_HOST] [../../scripts/reader:SIDEREAD_HOST]
 
 ## Side Effects
 

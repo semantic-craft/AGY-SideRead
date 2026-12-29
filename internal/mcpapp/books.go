@@ -275,7 +275,7 @@ func firstAvailable(recent []zotero.BookItem) zotero.BookItem {
 }
 
 func (a *App) bootstrap(ctx context.Context, _ struct{}) (BootstrapOutput, error) {
-	out := BootstrapOutput{Passages: true, DeepLinks: a.links != "", PassageProvider: a.discovery.Provider != nil, Collections: []zotero.CollectionNode{}}
+	out := BootstrapOutput{Passages: true, DeepLinks: a.host.deepLinks(), PassageProvider: a.discovery.Provider != nil, Collections: []zotero.CollectionNode{}}
 	var err error
 	out.Prefs, err = a.store.Prefs(ctx)
 	if err != nil {
@@ -562,9 +562,7 @@ func (a *App) openBook(ctx context.Context, in OpenBookInput) (OpenBookOutput, e
 	if err != nil {
 		return out, err
 	}
-	if a.links != "" {
-		out.ReusePattern = bookPattern(book.DocID)
-	}
+	out.ReusePattern = a.host.reusePattern(book.DocID)
 	out.Book.LastOpenedAt = recent.LastOpenedAt
 	out.Book.HasProgress, out.Book.ProgressPct = out.Progress.UpdatedAt != 0, out.Progress.Percent
 	return out, nil
