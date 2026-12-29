@@ -108,16 +108,16 @@ func TestSearchLiteralAndScoped(t *testing.T) {
 	stamp := SourceStamp{1, 100}
 	first := IndexedChapter{"a.xhtml", "First", []BlockText{{"b0", "混合：法理学与Pragmatic Programmer 100% \"quoted\" and foo_bar"}}}
 	second := IndexedChapter{"b.xhtml", "Second", []BlockText{{"b0", "Pragmatic again"}}}
-	if err := s.IndexChapter(ctx, "zotero:a", stamp, first); err != nil {
+	if err := s.Index("zotero:a", stamp).IndexChapter(ctx, first); err != nil {
 		t.Fatal(err)
 	}
-	if indexed, err := s.BookIndexed(ctx, "zotero:a", stamp); err != nil || indexed {
+	if indexed, err := s.Index("zotero:a", stamp).Ready(ctx); err != nil || indexed {
 		t.Fatalf("partial index: %v %v", indexed, err)
 	}
-	if err := s.IndexBook(ctx, "zotero:a", stamp, []IndexedChapter{first, second}); err != nil {
+	if err := s.Index("zotero:a", stamp).IndexBook(ctx, []IndexedChapter{first, second}); err != nil {
 		t.Fatal(err)
 	}
-	if indexed, err := s.BookIndexed(ctx, "zotero:a", stamp); err != nil || !indexed {
+	if indexed, err := s.Index("zotero:a", stamp).Ready(ctx); err != nil || !indexed {
 		t.Fatalf("full index: %v %v", indexed, err)
 	}
 	for _, c := range []struct {
@@ -134,7 +134,7 @@ func TestSearchLiteralAndScoped(t *testing.T) {
 			t.Errorf("invalid search result: %+v", matches[0])
 		}
 	}
-	if err := s.IndexChapter(ctx, "zotero:a", SourceStamp{2, 100}, IndexedChapter{"a.xhtml", "First", []BlockText{{"b0", "new text"}}}); err != nil {
+	if err := s.Index("zotero:a", SourceStamp{2, 100}).IndexChapter(ctx, IndexedChapter{"a.xhtml", "First", []BlockText{{"b0", "new text"}}}); err != nil {
 		t.Fatal(err)
 	}
 	if matches, _, err := s.Search(ctx, "zotero:a", "", "Pragmatic"); err != nil || len(matches) != 0 {
@@ -855,11 +855,12 @@ func TestPDFOCRMigration(t *testing.T) {
 	}
 	stamp := SourceStamp{1, 20}
 	old := IndexedChapter{Href: "page:1", Blocks: []BlockText{{BlockID: "b1", Text: "Original paragraph"}}}
-	if err := s.IndexBook(ctx, "pdf:a", stamp, []IndexedChapter{old}); err != nil {
+	if err := s.Index("pdf:a", stamp).IndexBook(ctx, []IndexedChapter{old}); err != nil {
 		t.Fatal(err)
 	}
 	// A v1 upgrade must not re-import a highlight whose card was deleted.
 	if _, err := s.db.Exec(`DROP TABLE IF EXISTS pdf_ocr_cache;
+		DROP TABLE IF EXISTS pdf_index_sources;
 		INSERT INTO highlights VALUES('removed','doc','','page:1','b1','Quote','','','sky','',200,200);
 		PRAGMA user_version = 1`); err != nil {
 		t.Fatal(err)
@@ -873,6 +874,9 @@ func TestPDFOCRMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ro.Close()
+	if ready, err := ro.Index("pdf:a", stamp).Ready(ctx); err != nil || !ready {
+		t.Fatalf("read-only v1 index: %t %v", ready, err)
+	}
 	if lines, engine, hit, err := ro.GetPDFOCRPage(ctx, "pdf:a", stamp, 0); err != nil || hit || engine != "" || lines != nil {
 		t.Fatalf("v1 miss: %v %q %v %v", lines, engine, hit, err)
 	}
@@ -886,7 +890,7 @@ func TestPDFOCRMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer rw.Close()
-	if err := rw.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 2 {
+	if err := rw.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != schemaVersion {
 		t.Fatalf("migrated version: %d %v", version, err)
 	}
 	if cards, err := rw.Cards(ctx, CardsFilter{DocID: "doc"}); err != nil || len(cards) != 0 {
@@ -899,7 +903,7 @@ func TestPDFOCRMigration(t *testing.T) {
 		}
 	}
 	old.Blocks[0].BlockID = "b0"
-	if err := rw.IndexBook(ctx, "pdf:a", stamp, []IndexedChapter{old}); err != nil {
+	if err := rw.Index("pdf:a", stamp).IndexBook(ctx, []IndexedChapter{old}); err != nil {
 		t.Fatal(err)
 	}
 	if hits, _, err := rw.Search(ctx, "pdf:a", "", "Original"); err != nil || len(hits) != 1 || hits[0].BlockID != "b0" {

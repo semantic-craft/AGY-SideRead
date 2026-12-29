@@ -79,7 +79,7 @@ echo '{"page":3,"width":400,"height":800,"lines":[{"text":"Scanned book","bbox":
 	if len(layout.Blocks) != 1 || layout.Blocks[0].Rect != rect {
 		t.Fatalf("layout: %+v", layout)
 	}
-	if err := st.IndexChapter(t.Context(), "zotero:book", stamp, store.IndexedChapter{Href: meta.Href, Blocks: blocks}); err != nil {
+	if err := st.PDFIndex("zotero:book", DocID(path), stamp, "builtin").IndexChapter(t.Context(), store.IndexedChapter{Href: meta.Href, Blocks: blocks}); err != nil {
 		t.Fatal(err)
 	}
 	matches, _, err := st.Search(t.Context(), "zotero:book", "", "Scanned")

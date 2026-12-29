@@ -20,7 +20,7 @@
 
 ## Side Effects
 
-- 初始化会打开 SideRead 数据库。即使指定 `ReadOnly`，数据库缺失或未初始化时也会回退到可写打开。打开书籍会索引首个显示的章节并更新最近阅读。全书搜索按需建索引，PDF 的索引状态区分 Darkline 与内置引擎。[server.go:NewWithOptions] [books.go:App.openBook] [reading.go:App.searchBook] [reading.go:pdfIndexStamp]
+- 初始化会打开 SideRead 数据库。即使指定 `ReadOnly`，数据库缺失或未初始化时也会回退到可写打开。打开书籍会索引首个显示的章节并更新最近阅读。全书搜索按需建索引，PDF 索引使用与 OCR 一致的来源键。直接通过 Zotero 检索无需先将书加入最近阅读。[server.go:NewWithOptions] [books.go:App.openBook] [reading.go:App.searchBook] [reading.go:App.bookIndex]
 - `sideread_set_recommendations` 会替换书架推荐。传入 `clear: true` 或空的 `items` 都会清空推荐，调用前应先核对候选列表。[recommendations.go:App.setRecommendations]
 - 持久化确认令牌时使用进程内互斥锁和文件锁。`referenceStore` 在首次保存或导入时才创建数据目录下的 `references`。引文目录是否存在不影响工具注册。配置段落命令后，语义检索可能将问题发送给嵌入服务。[confirm.go:confirmStore.withLock] [reference_store.go:referenceStore.save] [reference_store.go:referenceStore.install]
 

@@ -17,8 +17,9 @@ import (
 )
 
 type Store struct {
-	db       *sql.DB
-	readOnly bool
+	db          *sql.DB
+	readOnly    bool
+	legacyIndex bool // opened read-only before the v3 source mapping exists
 }
 
 type SourceStamp struct {
@@ -38,7 +39,7 @@ func Stamp(path string) (SourceStamp, error) {
 }
 
 const (
-	schemaVersion       = 2
+	schemaVersion       = 3
 	readOnlyInitTimeout = 2 * time.Second
 )
 
@@ -182,7 +183,7 @@ func OpenReadOnly(dir string) (*Store, error) {
 		var version int
 		err = db.QueryRow("PRAGMA user_version").Scan(&version)
 		if err == nil && version >= 1 {
-			return &Store{db: db, readOnly: true}, nil
+			return &Store{db: db, readOnly: true, legacyIndex: version < 3}, nil
 		}
 		db.Close()
 		if err != nil {
@@ -306,6 +307,11 @@ func ensureSchema(db *sql.DB) error {
 				DELETE FROM chapter_blocks; DELETE FROM chapter_fts;`); err != nil {
 				return fmt.Errorf("invalidate v1 search index: %w", err)
 			}
+		}
+	}
+	if version < 3 {
+		if _, err := conn.ExecContext(ctx, pdfIndexSchema); err != nil {
+			return fmt.Errorf("create PDF index source links: %w", err)
 		}
 	}
 	if version < schemaVersion {

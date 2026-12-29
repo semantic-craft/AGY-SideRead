@@ -95,17 +95,25 @@ func (s *Store) PutPDFOCRPage(ctx context.Context, sourceKey string, stamp Sourc
 	if err != nil {
 		return err
 	}
-	_, err = s.db.ExecContext(ctx, `INSERT INTO pdf_ocr_cache
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	_, err = tx.ExecContext(ctx, `INSERT INTO pdf_ocr_cache
 		(source_key,page_index,source_mtime,source_size,engine,lines_json,updated_at)
 		VALUES(?,?,?,?,?,?,?)
 		ON CONFLICT(source_key,page_index) DO UPDATE SET
 		source_mtime=excluded.source_mtime, source_size=excluded.source_size,
 		engine=excluded.engine, lines_json=excluded.lines_json, updated_at=excluded.updated_at`,
 		sourceKey, pageIndex, stamp.MTime, stamp.Size, engine, string(data), time.Now().UnixMilli())
-	if err == nil && len(lines) > 0 {
-		// Newly recognized OCR text invalidates any prior pre-OCR full-book FTS index for this file stamp.
-		_, _ = s.db.ExecContext(ctx, `UPDATE chapter_index_meta SET indexed_at=0
-			WHERE source_mtime=? AND (source_size=? OR source_size=?) AND indexed_at > 0`, stamp.MTime, stamp.Size, -stamp.Size)
+	if err != nil {
+		return err
 	}
-	return err
+	if len(lines) > 0 {
+		if err := invalidatePDFIndexes(ctx, tx, sourceKey, stamp); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
