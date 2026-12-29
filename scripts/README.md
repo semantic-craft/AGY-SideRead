@@ -2,7 +2,7 @@
 
 ## Overview
 
-两套安装器都从 `cmd/agy-sideread` 构建程序，各自打包宿主需要的文件。下列命令在仓库根目录执行。改动前端后先运行 `./scripts/check`，让新界面进入 Go 嵌入资源。
+两套安装器都从 `cmd/agy-sideread` 构建程序，各自打包宿主需要的文件，均附带许可与隐私说明。下列命令在仓库根目录执行。改动前端后先运行 `./scripts/check`，让新界面进入 Go 嵌入资源。
 
 ## Interface
 
@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | Antigravity（AGY） | `./scripts/install` | [AGY 插件目录](../plugins/agy/README.md)内的清单、MCP 配置、技能，共享图标和 `bin/agy-sideread` [install:PLUGIN_DIR] |
 | Codex | `./scripts/install-codex` | [Codex 插件目录](../plugins/codex/README.md)、图标、`reader`，以及在安装目录生成的 `.mcp.json` [install-codex:plugin] |
-| 本地校验 | `./scripts/check` | Go 静态检查与竞态测试、前端类型检查与测试、打包、临时安装 AGY 插件、核对内嵌面板及 MCP stdio 冒烟测试 [check:TestStdioBinarySmoke] |
+| 本地校验 | `./scripts/check` | Go 静态检查与竞态测试、单端和双端打包测试、前端类型检查与构建、临时安装 AGY 插件、核对内嵌面板及 MCP stdio 冒烟测试 [check:TestStdioBinarySmoke] |
 
 ## Invariants
 
@@ -30,4 +30,14 @@
 
 ## 发布
 
-先运行 `./scripts/check`，再用 `./scripts/package dist/release` 写入一个不存在的目录。打包器按清单复制发布文件，生成 macOS 和 Linux 的 arm64、amd64 可执行文件。两个插件各带一个平台选择脚本和同一次构建的阅读器。独立 MCP 可直接启动其中任一份 `scripts/reader`。AGY 使用 `plugins/agy`，Codex 市场使用 `.agents/plugins/marketplace.json` 和 `plugins/sideread`。运行 `agy plugin validate dist/release/plugins/agy --strict` 并在隔离的配置目录安装市场，核对实际启动命令和数据位置。不要打包本地安装目录。
+先运行 `./scripts/check`。打包需要 Python 3 和 Go。下面三条命令任选一条，输出目录必须尚不存在。
+
+| 目标 | 命令 | 输出 |
+| --- | --- | --- |
+| 双端 | `./scripts/package dist/release` | 同时生成以下两种布局 |
+| 仅 AGY | `./scripts/package --host agy dist/agy` | `plugins/agy` |
+| 仅 Codex | `./scripts/package --host codex dist/codex` | `.agents/plugins/marketplace.json` 与 `plugins/sideread` |
+
+单端打包只需对应的插件源码和共享文件。双端打包每个平台只编译一次。打包器先按清单准备各端的技能、入口、文档和配置，再从临时构建目录分发 macOS 和 Linux 的 arm64、amd64 阅读器。独立 MCP 可直接启动任一包中的 `scripts/reader`。不要把个人安装目录作为发布源。
+
+`python3 -B scripts/test_package.py` 用记录编译调用的替身快速检查打包逻辑。发布时需实际构建，运行 `agy plugin validate dist/release/plugins/agy --strict`，并在隔离的 Codex 配置目录安装市场，核对实际启动命令和数据位置。

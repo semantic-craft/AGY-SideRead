@@ -1,68 +1,105 @@
 #!/usr/bin/env python3
 """Build relocatable, self-contained marketplace directories from an allowlist."""
+import argparse
 import json
 import os
-import re
 from pathlib import Path
+import re
 import shutil
 import subprocess
-import sys
+import tempfile
 
-root = Path(__file__).resolve().parent.parent
-if len(sys.argv) != 2:
-    sys.exit("Usage: scripts/package NEW_OUTPUT_DIRECTORY")
-out = Path(sys.argv[1]).resolve()
-out.mkdir(parents=True, exist_ok=False)
-agy = out / "plugins/agy"
-codex = out / "plugins/sideread"
+ROOT = Path(__file__).resolve().parent.parent
+TARGETS = ("darwin-arm64", "darwin-amd64", "linux-amd64", "linux-arm64")
 
 
 def copy(source, target):
     target.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(root / source, target)
-    target.chmod(0o755 if os.access(root / source, os.X_OK) else 0o644)
+    shutil.copyfile(ROOT / source, target)
+    target.chmod(0o755 if os.access(ROOT / source, os.X_OK) else 0o644)
 
 
 def write_json(path, data):
     path.write_text(json.dumps(data, indent=2) + "\n")
 
 
-for host, plugin, skill in [("agy", agy, "sideread-recommend"), ("codex", codex, "sideread")]:
-    src = Path("plugins") / host
+def common_files(src, plugin, skill):
     for name in ("LICENSE", "UI-SDK-LICENSE", "PRIVACY.md"):
         copy(name, plugin / name)
     skill_path = Path("skills") / skill / "SKILL.md"
     copy(src / skill_path, plugin / skill_path)
     copy("scripts/reader", plugin / "scripts/reader")
-    readme = (root / src / "README.md").read_text()
     # Source-tree links in the plugin guides must survive relocation.
+    readme = (ROOT / src / "README.md").read_text()
     readme = re.sub(r'\]\((\.[^)]*)\)', lambda m: '](https://github.com/semantic-craft/AGY-SideRead/blob/main/' +
-                    (root / src / m[1]).resolve().relative_to(root).as_posix() + ')', readme)
+                    (ROOT / src / m[1]).resolve().relative_to(ROOT).as_posix() + ')', readme)
     (plugin / "README.md").write_text(readme)
 
-copy("plugins/agy/plugin.json", agy / "plugin.json")
-copy("assets/logo.svg", agy / "assets/logo.svg")
-config = json.loads((root / "plugins/agy/mcp_config.json").read_text())
-args = config["mcpServers"]["sideread"]["args"]
-args[args.index("${PLUGIN_ROOT}/bin/agy-sideread")] = "${PLUGIN_ROOT}/scripts/reader"
-write_json(agy / "mcp_config.json", config)
 
-manifest = ".codex-plugin/plugin.json"
-copy("plugins/codex/" + manifest, codex / manifest)
-copy("assets/logo.svg", codex / "logo.svg")
-copy("plugins/codex/launch", codex / "launch")
-version = json.loads((codex / manifest).read_text())["version"]
-write_json(codex / ".mcp.json", {"mcpServers": {"sideread": {
-    "command": "/bin/sh", "args": ["./launch"], "cwd": ".",
-    "env": {"SIDEREAD_PLUGIN_VERSION": version},
-}}})
-copy("plugins/codex/marketplace.json", out / ".agents/plugins/marketplace.json")
+def package_agy(out):
+    src = Path("plugins/agy")
+    plugin = out / "plugins/agy"
+    common_files(src, plugin, "sideread-recommend")
+    copy(src / "plugin.json", plugin / "plugin.json")
+    copy("assets/logo.svg", plugin / "assets/logo.svg")
+    config = json.loads((ROOT / src / "mcp_config.json").read_text())
+    args = config["mcpServers"]["sideread"]["args"]
+    args[args.index("${PLUGIN_ROOT}/bin/agy-sideread")] = "${PLUGIN_ROOT}/scripts/reader"
+    write_json(plugin / "mcp_config.json", config)
+    return plugin
 
-for target in ("darwin-arm64", "darwin-amd64", "linux-amd64", "linux-arm64"):
-    system, arch = target.split("-")
-    binary = agy / "scripts" / target
-    print(f"Building {target}", flush=True)
-    subprocess.run(["go", "build", "-buildvcs=false", "-trimpath", "-ldflags=-s -w",
-                    "-o", binary, "./cmd/agy-sideread"], cwd=root, check=True,
-                   env=dict(os.environ, CGO_ENABLED="0", GOOS=system, GOARCH=arch))
-    shutil.copy(binary, codex / "scripts" / target)
+
+def package_codex(out):
+    src = Path("plugins/codex")
+    plugin = out / "plugins/sideread"
+    common_files(src, plugin, "sideread")
+    manifest = ".codex-plugin/plugin.json"
+    copy(src / manifest, plugin / manifest)
+    copy("assets/logo.svg", plugin / "logo.svg")
+    copy(src / "launch", plugin / "launch")
+    version = json.loads((plugin / manifest).read_text())["version"]
+    write_json(plugin / ".mcp.json", {"mcpServers": {"sideread": {
+        "command": "/bin/sh", "args": ["./launch"], "cwd": ".",
+        "env": {"SIDEREAD_PLUGIN_VERSION": version},
+    }}})
+    copy(src / "marketplace.json", out / ".agents/plugins/marketplace.json")
+    return plugin
+
+
+def build_readers(work, plugins):
+    for target in TARGETS:
+        system, arch = target.split("-")
+        binary = work / target
+        print(f"Building {target}", flush=True)
+        subprocess.run(["go", "build", "-buildvcs=false", "-trimpath", "-ldflags=-s -w",
+                        "-o", binary, "./cmd/agy-sideread"], cwd=ROOT, check=True,
+                       env=dict(os.environ, CGO_ENABLED="0", GOOS=system, GOARCH=arch))
+        for plugin in plugins:
+            shutil.copy(binary, plugin / "scripts" / target)
+
+
+def main():
+    packagers = {"agy": package_agy, "codex": package_codex}
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--host", choices=(*packagers, "all"), default="all",
+                        help="package one host or build both together (default)")
+    parser.add_argument("output", type=Path, metavar="NEW_OUTPUT_DIRECTORY")
+    args = parser.parse_args()
+    out = args.output.absolute()
+    if out.exists() or out.is_symlink():
+        parser.error(f"output already exists: {out}")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    hosts = packagers if args.host == "all" else [args.host]
+    with tempfile.TemporaryDirectory(dir=out.parent) as scratch:
+        work = Path(scratch)
+        layout = work / "release"
+        plugins = [packagers[host](layout) for host in hosts]
+        build_readers(work, plugins)
+        # Publish only after every selected host and platform is ready.
+        out.mkdir()
+        for entry in layout.iterdir():
+            entry.rename(out / entry.name)
+
+
+if __name__ == "__main__":
+    main()

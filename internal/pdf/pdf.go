@@ -671,7 +671,8 @@ func (d *document) extractPageContent(ctx context.Context, c *Cache, inst pdfium
 				Page: d.page(meta.Index), Mode: requests.GetPageTextStructuredModeChars, CollectFontInformation: true,
 			})
 			if err == nil {
-				attachFlowGeometry(flow, layout, chars, meta)
+				_, rows := pageTextRuns(chars, true)
+				attachSelectionGeometry(flow, layout, rows, meta)
 			}
 		}
 		return flow, layout, blocks, nil
@@ -689,7 +690,8 @@ func (d *document) extractPageContent(ctx context.Context, c *Cache, inst pdfium
 	if err != nil {
 		return "", nil, nil, fmt.Errorf("extract PDF page %d text: %w", meta.Index+1, err)
 	}
-	lines := coalesceLines(collectRuns(structured))
+	runs, rows := pageTextRuns(structured, needLayout)
+	lines := coalesceLines(runs)
 	var ocrUnavailable bool
 	if len(lines) == 0 && c != nil {
 		if cnt, cntErr := inst.FPDFPage_CountObjects(&requests.FPDFPage_CountObjects{Page: page}); cntErr == nil && cnt != nil && cnt.Count > 0 {
@@ -724,12 +726,15 @@ func (d *document) extractPageContent(ctx context.Context, c *Cache, inst pdfium
 		if len(blocks) == 0 && len(physLayout.Blocks) > 0 {
 			flow = physFlow
 		}
-		return flow, fitPhysicalLayout(flow, physLayout), blocks, nil
+		physLayout = fitPhysicalLayout(flow, physLayout)
+		attachSelectionGeometry(flow, physLayout, rows, meta)
+		return flow, physLayout, blocks, nil
 	}
 	flow, layout, blocks := buildPageContent(paras, meta)
 	layout.OCRUnavailable = ocrUnavailable
 	if flowPage != nil {
 		flow = flowPage.linkFixedNotes(flow, layout)
 	}
+	attachSelectionGeometry(flow, layout, rows, meta)
 	return flow, layout, blocks, nil
 }

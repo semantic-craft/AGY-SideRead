@@ -12,6 +12,7 @@ import (
 	_ "image/jpeg"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -118,6 +119,21 @@ func TestPDFPipelineStructuredTextBookmarksAndAssets(t *testing.T) {
 	if len(blocks1) < 2 || !strings.Contains(blocks1[0].Text, "Chapter One") ||
 		!strings.Contains(blocks1[1].Text, "Liquid workspace") || !strings.Contains(blocks1[1].Text, "Second line") {
 		t.Fatalf("expected heading + coalesced 2-line paragraph, got %+v", blocks1)
+	}
+	// A stock installation uses PDFium without an external flow provider.
+	// The transparent text layer must follow the PDF's character widths.
+	lines := ch1.PDFPage.Blocks[1].Lines
+	if len(lines) != 2 || !strings.HasPrefix(lines[0].Text, "Liquid") {
+		t.Fatalf("missing physical paragraph lines: %+v", lines)
+	}
+	for _, line := range lines {
+		if len(line.Ends) == 0 || len(line.Ends) != len([]rune(line.Text)) ||
+			!slices.IsSorted(line.Ends) || line.Ends[len(line.Ends)-1] != 10000 {
+			t.Fatalf("missing PDFium character positions for %q: %v", line.Text, line.Ends)
+		}
+	}
+	if lines[0].Text+lines[1].Text != blocks1[1].Text {
+		t.Fatalf("physical selection offsets diverged from index text: %+v", lines)
 	}
 	r0 := ch1.PDFPage.Blocks[0].Rect
 	if r0[0] <= 0 || r0[2] <= r0[0] || r0[2] > 1 || r0[1] <= 0 || r0[1] >= 0.25 || r0[3] <= r0[1] {
@@ -685,5 +701,30 @@ func TestFlowGlyphEndsBeforePageRounding(t *testing.T) {
 	lines := matchFlowRows(epub.PDFTextBlock{Text: "挑选", Rect: [4]float64{0, 0, 1, 1}}, [][]glyph{row}, PageMeta{WidthPt: 100, HeightPt: 100})
 	if len(lines) != 1 || len(lines[0].Ends) != 2 || lines[0].Ends[1] != 10000 {
 		t.Fatalf("incomplete line after rounding: %+v", lines)
+	}
+}
+
+func TestSelectionGeometryRespectsExistingLineBudget(t *testing.T) {
+	meta := PageMeta{WidthPt: 100, HeightPt: 100}
+	rows := [][]glyph{{
+		{pdfRun: pdfRun{text: "W", left: 10, right: 18, top: 90, bottom: 80}},
+		{pdfRun: pdfRun{text: "i", left: 18, right: 20, top: 90, bottom: 80}},
+	}}
+	rect := [4]float64{.1, .1, .2, .2}
+	line := epub.PDFTextLine{Text: "Wi", Rect: rect}
+	block := epub.PDFTextBlock{Text: line.Text, Rect: rect, Lines: []epub.PDFTextLine{line}}
+	layout := &epub.PDFPageLayout{Blocks: []epub.PDFTextBlock{block}}
+	withEnds := line
+	withEnds.Ends = []uint16{8000, 10000}
+	extra := jsonSize(withEnds) - jsonSize(line)
+	flow := strings.Repeat("x", maxPageHTMLBytes-jsonSize("")-jsonSize(layout.Blocks)-extra)
+
+	attachSelectionGeometry(flow+"x", layout, rows, meta)
+	if got := layout.Blocks[0].Lines; len(got) != 1 || got[0].Text != line.Text || got[0].Ends != nil {
+		t.Fatalf("expected original line when character positions do not fit: %+v", got)
+	}
+	attachSelectionGeometry(flow, layout, rows, meta)
+	if !slices.Equal(layout.Blocks[0].Lines[0].Ends, withEnds.Ends) || jsonSize(flow)+jsonSize(layout.Blocks) != maxPageHTMLBytes {
+		t.Fatalf("expected exact character widths within the page budget: %+v", layout.Blocks)
 	}
 }

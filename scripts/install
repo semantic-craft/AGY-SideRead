@@ -66,7 +66,7 @@ mkdir -p bin
 CGO_ENABLED=0 go build -trimpath -o ./bin/agy-sideread ./cmd/agy-sideread
 
 mkdir -p "$PLUGIN_DIR/bin" "$PLUGIN_DIR/assets"
-cp "$PLUGIN_SRC/plugin.json" "$PLUGIN_SRC/mcp_config.json" "$PLUGIN_DIR/"
+cp "$PLUGIN_SRC/plugin.json" "$PLUGIN_SRC/mcp_config.json" LICENSE UI-SDK-LICENSE PRIVACY.md "$PLUGIN_DIR/"
 cp ./assets/logo.svg "$PLUGIN_DIR/assets/logo.svg"
 cp ./bin/agy-sideread "$PLUGIN_DIR/bin/agy-sideread.tmp"
 chmod 755 "$PLUGIN_DIR/bin/agy-sideread.tmp"
