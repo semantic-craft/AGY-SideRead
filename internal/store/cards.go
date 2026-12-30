@@ -409,52 +409,77 @@ type cardQuerier interface {
 }
 
 func (s *Store) Cards(ctx context.Context, f CardsFilter) ([]ReadingCard, error) {
-	var clauses []string
-	var args []any
-
-	if f.DocID != "" && f.ChapterHref != "" {
-		clause := `EXISTS(SELECT 1 FROM card_anchors ca WHERE ca.card_id=c.id AND ca.doc_id=? AND ca.chapter_href=?)`
-		args = append(args, f.DocID, f.ChapterHref)
-		if f.IncludeGlobalPinned {
-			clause = "(" + clause + " OR json_extract(c.pin_json,'$.globalPin')=1)"
-		}
-		clauses = append(clauses, clause)
-	} else if f.DocID != "" {
-		clause := `(c.doc_id=? OR EXISTS(SELECT 1 FROM card_anchors ca WHERE ca.card_id=c.id AND ca.doc_id=?))`
-		args = append(args, f.DocID, f.DocID)
-		if f.IncludeGlobalPinned {
-			clause = "(" + clause + " OR json_extract(c.pin_json,'$.globalPin')=1)"
-		}
-		clauses = append(clauses, clause)
-	} else if f.ChapterHref != "" {
-		clause := `EXISTS(SELECT 1 FROM card_anchors ca WHERE ca.card_id=c.id AND ca.chapter_href=?)`
-		args = append(args, f.ChapterHref)
-		if f.IncludeGlobalPinned {
-			clause = "(" + clause + " OR json_extract(c.pin_json,'$.globalPin')=1)"
-		}
-		clauses = append(clauses, clause)
-	}
-
-	if f.BoardID != "" {
-		if f.IncludeGlobalPinned {
-			clauses = append(clauses, `(c.board_id=? OR json_extract(c.pin_json,'$.globalPin')=1)`)
-		} else {
-			clauses = append(clauses, `c.board_id=?`)
-		}
-		args = append(args, f.BoardID)
-	}
-
-	return queryCards(ctx, s.db, strings.Join(clauses, " AND "), args)
+	where, args := cardFilter(f)
+	return queryCards(ctx, s.db, where, args)
 }
 
-func queryCards(ctx context.Context, db cardQuerier, where string, args []any) ([]ReadingCard, error) {
+// Legacy stores allow malformed pin_json. Keep the partial index and query identical.
+const globalPinPredicate = `CASE WHEN json_valid(pin_json) THEN json_extract(pin_json, '$.globalPin') END = 1`
+
+func cardFilter(f CardsFilter) (string, []any) {
+	var anchor string
+	var args []any
+	switch {
+	case f.DocID != "" && f.ChapterHref != "":
+		anchor = "doc_id=? AND chapter_href=?"
+		args = append(args, f.DocID, f.ChapterHref)
+	case f.DocID != "":
+		anchor = "doc_id=?"
+		args = append(args, f.DocID, f.DocID)
+	case f.ChapterHref != "":
+		anchor = "chapter_href=?"
+		args = append(args, f.ChapterHref)
+	}
+	if f.BoardID != "" {
+		args = append(args, f.BoardID)
+	}
+	if len(args) == 0 {
+		return "", nil
+	}
+
+	var clauses []string
+	if f.IncludeGlobalPinned && sqliteTuning() {
+		if anchor != "" {
+			ids := "SELECT card_id FROM card_anchors WHERE " + anchor
+			if f.ChapterHref == "" {
+				ids = "SELECT id FROM cards WHERE doc_id=? UNION ALL " + ids
+			}
+			clauses = append(clauses, ids)
+		}
+		if f.BoardID != "" {
+			clauses = append(clauses, "SELECT id FROM cards WHERE board_id=?")
+		}
+		return "c.id IN (" + strings.Join(clauses, " INTERSECT ") + " UNION ALL SELECT id FROM cards WHERE " + globalPinPredicate + ")", args
+	}
+
+	if anchor != "" {
+		match := "EXISTS(SELECT 1 FROM card_anchors ca WHERE ca.card_id=c.id AND " + anchor + ")"
+		if f.ChapterHref == "" {
+			match = "(c.doc_id=? OR " + match + ")"
+		}
+		clauses = append(clauses, match)
+	}
+	if f.BoardID != "" {
+		clauses = append(clauses, "c.board_id=?")
+	}
+	where := strings.Join(clauses, " AND ")
+	if f.IncludeGlobalPinned {
+		where = "(" + where + ") OR " + globalPinPredicate
+	}
+	return where, args
+}
+
+func cardQuery(where string) string {
 	query := `SELECT c.id,c.doc_id,c.item_key,c.board_id,c.group_id,c.sort_order,c.role,c.color,c.title,c.body_markdown,c.source_origin,c.pin_json,c.created_at,c.updated_at FROM cards c`
 	if where != "" {
 		query += " WHERE " + where
 	}
 	query += " ORDER BY c.sort_order ASC, c.created_at ASC, c.rowid ASC"
+	return query
+}
 
-	rows, err := db.QueryContext(ctx, query, args...)
+func queryCards(ctx context.Context, db cardQuerier, where string, args []any) ([]ReadingCard, error) {
+	rows, err := db.QueryContext(ctx, cardQuery(where), args...)
 	if err != nil {
 		return nil, err
 	}

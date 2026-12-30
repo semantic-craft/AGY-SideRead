@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -99,6 +100,13 @@ func TestWALPersistence(t *testing.T) {
 }
 
 func TestSearchLiteralAndScoped(t *testing.T) {
+	for _, rollback := range []string{"0", "1"} {
+		t.Setenv("SIDEREAD_NO_SQLITE_TUNING", rollback)
+		testSearchLiteralAndScoped(t)
+	}
+}
+
+func testSearchLiteralAndScoped(t *testing.T) {
 	ctx := context.Background()
 	s, err := Open(t.TempDir())
 	if err != nil {
@@ -815,35 +823,30 @@ func BenchmarkStoreOpen(b *testing.B) {
 			b.Fatal(err)
 		}
 	}
+	b.Run("GlobalPin", func(b *testing.B) {
+		for b.Loop() {
+			if _, err := seed.Cards(ctx, CardsFilter{DocID: "other", IncludeGlobalPinned: true}); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
 	if err := seed.Close(); err != nil {
 		b.Fatal(err)
 	}
-
-	b.Run("Open", func(b *testing.B) {
-		b.ReportAllocs()
-		for b.Loop() {
-			s, err := Open(dir)
-			if err != nil {
-				b.Fatal(err)
+	for name, open := range map[string]func(string) (*Store, error){"Open": Open, "OpenReadOnly": OpenReadOnly, "Session": OpenSession} {
+		b.Run(name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				s, err := open(dir)
+				if err != nil {
+					b.Fatal(err)
+				}
+				if err := s.Close(); err != nil {
+					b.Fatal(err)
+				}
 			}
-			if err := s.Close(); err != nil {
-				b.Fatal(err)
-			}
-		}
-	})
-
-	b.Run("OpenReadOnly", func(b *testing.B) {
-		b.ReportAllocs()
-		for b.Loop() {
-			s, err := OpenReadOnly(dir)
-			if err != nil {
-				b.Fatal(err)
-			}
-			if err := s.Close(); err != nil {
-				b.Fatal(err)
-			}
-		}
-	})
+		})
+	}
 }
 
 func TestPDFOCRMigration(t *testing.T) {
@@ -956,4 +959,171 @@ func TestPDFOCRCache(t *testing.T) {
 	if got, engine, hit, err := ro.GetPDFOCRPage(ctx, "pdf:a", next, 2); err != nil || !hit || engine != "vision" || got == nil || len(got) != 0 {
 		t.Fatalf("blank upsert: %+v %q %v %v", got, engine, hit, err)
 	}
+}
+
+func TestGlobalPinPlanAndTuning(t *testing.T) {
+	dir := t.TempDir()
+	for mode, rollback := range []string{"1", ""} {
+		t.Setenv("SIDEREAD_NO_SQLITE_TUNING", rollback)
+		s, err := Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rollback == "1" {
+			anchor := CardAnchor{DocID: "d", ChapterHref: "ch", Kind: "flow", StartBlockID: "p", Quote: TextQuote{Exact: "text"}}
+			for _, c := range []ReadingCard{
+				{ID: "outside", DocID: "other", SortOrder: 5, Anchors: []CardAnchor{anchor}},
+				{ID: "global", DocID: "other", SortOrder: 4, Pin: PinGeometry{GlobalPin: true}},
+				{ID: "doc", DocID: "d", SortOrder: 3},
+				{ID: "both", DocID: "d", BoardID: "b", SortOrder: 2, Pin: PinGeometry{GlobalPin: true}, Anchors: []CardAnchor{anchor}},
+				{ID: "cross", DocID: "other", BoardID: "b", SortOrder: 1, Anchors: []CardAnchor{anchor, anchor}},
+				{ID: "board", DocID: "other", BoardID: "b"},
+				{ID: "legacy", DocID: "other"},
+			} {
+				c.Role, c.Color = "synthesis", "amber"
+				if _, err := s.UpsertCard(t.Context(), c); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// Reopen this v4 store with tuning enabled to build the index over a malformed row.
+			if _, err := s.db.Exec(`UPDATE cards SET pin_json='' WHERE id='legacy'`); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for name, want := range map[string][2]int{"synchronous": {2, 1}, "cache_size": {-2000, -1024}, "journal_size_limit": {-1, 4194304}, "temp_store": {0, 2}} {
+			var got int
+			if err := s.db.QueryRow("PRAGMA " + name).Scan(&got); err != nil || got != want[mode] {
+				t.Errorf("rollback=%q %s=%d: %v", rollback, name, got, err)
+			}
+		}
+		for _, tc := range []struct {
+			filter CardsFilter
+			want   string
+		}{
+			{CardsFilter{BoardID: "b"}, "board cross both"},
+			{CardsFilter{DocID: "d", IncludeGlobalPinned: true}, "cross both doc global outside"},
+			{CardsFilter{DocID: "d", ChapterHref: "ch", BoardID: "b", IncludeGlobalPinned: true}, "cross both global"},
+			{CardsFilter{BoardID: "b", IncludeGlobalPinned: true}, "board cross both global"},
+			{CardsFilter{ChapterHref: "ch", IncludeGlobalPinned: true}, "cross both global outside"},
+		} {
+			f := tc.filter
+			got, err := s.Cards(t.Context(), f)
+			var ids []string
+			for _, c := range got {
+				ids = append(ids, c.ID)
+			}
+			if err != nil || strings.Join(ids, " ") != tc.want {
+				t.Errorf("rollback=%q %+v: got %v, want %s: %v", rollback, f, ids, tc.want, err)
+			}
+			where, args := cardFilter(f)
+			rows, err := s.db.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+cardQuery(where), args...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var plan []string
+			for rows.Next() {
+				var detail string
+				var n int
+				if err := rows.Scan(&n, &n, &n, &detail); err != nil {
+					t.Fatal(err)
+				}
+				plan = append(plan, detail)
+			}
+			if err := rows.Err(); err != nil {
+				t.Fatal(err)
+			}
+			detail := strings.Join(plan, "\n")
+			if !f.IncludeGlobalPinned {
+				t.Logf("rollback=%q board plan: %s", rollback, detail)
+				if !strings.Contains(detail, "SEARCH c USING INDEX cards_board_sort") || strings.Contains(detail, "TEMP B-TREE") {
+					t.Errorf("rollback=%q %+v:\n%s", rollback, f, detail)
+				}
+				continue
+			}
+			indexed := strings.Contains(detail, "SEARCH c USING INDEX") && strings.Contains(detail, "cards_global_pin")
+			if indexed != (rollback == "") || strings.Contains(detail, "SCAN c\n") != (rollback == "1") ||
+				(rollback == "1" && strings.Contains(detail, "LIST SUBQUERY")) {
+				t.Errorf("rollback=%q %+v:\n%s", rollback, f, detail)
+			}
+		}
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestSessionStore(t *testing.T) {
+	for _, rollback := range []string{"", "1"} {
+		t.Setenv("SIDEREAD_NO_LAZY_STORE", rollback)
+		for _, use := range []bool{false, true} {
+			dir := filepath.Join(t.TempDir(), "data")
+			s, err := OpenSession(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) != (rollback == "") {
+				t.Fatalf("rollback=%q: %v", rollback, err)
+			}
+			if use {
+				var wg sync.WaitGroup
+				for range 4 {
+					wg.Go(func() {
+						if p, err := s.Prefs(t.Context()); err != nil || p.ThemeMode != "host" {
+							t.Errorf("prefs: %+v %v", p, err)
+						}
+					})
+				}
+				wg.Wait()
+			}
+			if err := s.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.Recent(t.Context()); err == nil {
+				t.Fatal("closed store reopened")
+			}
+			if _, err := os.Stat(filepath.Join(dir, "sideread.sqlite")); errors.Is(err, os.ErrNotExist) != (!use && rollback == "") {
+				t.Fatalf("use=%v: %v", use, err)
+			}
+		}
+	}
+}
+
+func TestSessionStoreOpenFailure(t *testing.T) {
+	t.Setenv("SIDEREAD_NO_LAZY_STORE", "")
+	dir := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(dir, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := OpenSession(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var n int
+	err = s.db.QueryRowContext(t.Context(), "SELECT 1").Scan(&n)
+	var pathErr *os.PathError
+	if !errors.As(err, &pathErr) || pathErr.Path != dir {
+		t.Fatalf("Scan: %v", err)
+	}
+	if _, err := s.db.BeginTx(t.Context(), nil); !errors.Is(err, pathErr) {
+		t.Fatalf("BeginTx: %v, want %v", err, pathErr)
+	}
+}
+
+func TestSessionProcs(t *testing.T) {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(4))
+	check := func(rollback string, want int) {
+		t.Setenv("SIDEREAD_NO_GOMAXPROCS_CAP", rollback)
+		CapSessionProcs()
+		if got := runtime.GOMAXPROCS(0); got != want {
+			t.Fatalf("rollback=%q GOMAXPROCS=%d, want %d", rollback, got, want)
+		}
+	}
+	t.Setenv("GOMAXPROCS", "4")
+	check("", 4)
+	if err := os.Unsetenv("GOMAXPROCS"); err != nil {
+		t.Fatal(err)
+	}
+	check("1", 4)
+	check("", min(runtime.NumCPU(), 2))
 }

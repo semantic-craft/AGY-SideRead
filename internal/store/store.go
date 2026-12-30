@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,17 +11,99 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	_ "modernc.org/sqlite"
 )
 
 type Store struct {
-	db          *sql.DB
+	db          database
 	readOnly    bool
 	legacyIndex bool // opened read-only before the v3 source mapping exists
 }
+
+type database interface {
+	cardQuerier
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+	BeginTx(context.Context, *sql.TxOptions) (*sql.Tx, error)
+	Exec(string, ...any) (sql.Result, error)
+	QueryRow(string, ...any) *sql.Row
+	Conn(context.Context) (*sql.Conn, error)
+	Close() error
+}
+
+// CapSessionProcs is only for a dedicated MCP process, never a batch command.
+func CapSessionProcs() {
+	if _, explicit := os.LookupEnv("GOMAXPROCS"); !explicit && os.Getenv("SIDEREAD_NO_GOMAXPROCS_CAP") != "1" {
+		runtime.GOMAXPROCS(min(runtime.NumCPU(), 2))
+	}
+}
+
+// Defer even sql.Open (and its pool goroutine) until the first SQL operation,
+// including direct app calls and OCR lookups outside MCP tool middleware.
+func OpenSession(dir string) (*Store, error) {
+	if os.Getenv("SIDEREAD_NO_LAZY_STORE") == "1" {
+		return Open(dir)
+	}
+	return &Store{db: &sessionDB{dir: dir}}, nil
+}
+
+type sessionDB struct {
+	once sync.Once
+	dir  string
+	db   database
+}
+
+func (d *sessionDB) get() database {
+	d.once.Do(func() {
+		s, err := Open(d.dir)
+		if err != nil {
+			d.db = sql.OpenDB(openFailure{err})
+		} else {
+			d.db = s.db
+		}
+	})
+	if d.db == nil {
+		// Close won the race before first use.
+		db := sql.OpenDB(openFailure{sql.ErrConnDone})
+		db.Close()
+		return db
+	}
+	return d.db
+}
+
+// Preserve the original open error even for QueryRow, which defers it to Scan.
+type openFailure struct{ err error }
+
+func (f openFailure) Connect(context.Context) (driver.Conn, error) { return nil, f.err }
+func (f openFailure) Driver() driver.Driver                        { return nil }
+
+func (d *sessionDB) Close() error {
+	d.once.Do(func() {})
+	if d.db == nil {
+		return nil
+	}
+	return d.db.Close()
+}
+
+func (d *sessionDB) QueryRowContext(ctx context.Context, q string, a ...any) *sql.Row {
+	return d.get().QueryRowContext(ctx, q, a...)
+}
+func (d *sessionDB) QueryContext(ctx context.Context, q string, a ...any) (*sql.Rows, error) {
+	return d.get().QueryContext(ctx, q, a...)
+}
+func (d *sessionDB) ExecContext(ctx context.Context, q string, a ...any) (sql.Result, error) {
+	return d.get().ExecContext(ctx, q, a...)
+}
+func (d *sessionDB) BeginTx(ctx context.Context, o *sql.TxOptions) (*sql.Tx, error) {
+	return d.get().BeginTx(ctx, o)
+}
+func (d *sessionDB) Exec(q string, a ...any) (sql.Result, error) { return d.get().Exec(q, a...) }
+func (d *sessionDB) QueryRow(q string, a ...any) *sql.Row        { return d.get().QueryRow(q, a...) }
+func (d *sessionDB) Conn(ctx context.Context) (*sql.Conn, error) { return d.get().Conn(ctx) }
 
 type SourceStamp struct {
 	MTime int64
@@ -129,6 +212,15 @@ CREATE TABLE IF NOT EXISTS doc_reader_state (
 );
 `
 
+func sqliteTuning() bool { return os.Getenv("SIDEREAD_NO_SQLITE_TUNING") != "1" }
+
+func sqliteDSN(dsn url.URL) string {
+	if sqliteTuning() {
+		dsn.RawQuery += "&_pragma=synchronous(NORMAL)&_pragma=cache_size(-1024)&_pragma=journal_size_limit(4194304)&_pragma=temp_store(MEMORY)"
+	}
+	return dsn.String()
+}
+
 func Open(dir string) (*Store, error) {
 	dir, err := filepath.Abs(dir)
 	if err != nil {
@@ -146,12 +238,17 @@ func Open(dir string) (*Store, error) {
 		return nil, err
 	}
 	dsn := url.URL{Scheme: "file", Path: path, RawQuery: "_pragma=busy_timeout(15000)&_pragma=foreign_keys(ON)"}
-	db, err := sql.Open("sqlite", dsn.String())
+	db, err := sql.Open("sqlite", sqliteDSN(dsn))
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	if err := ensureSchema(db); err != nil {
+	// Also upgrade existing v4 stores without changing the on-disk version.
+	err = ensureSchema(db)
+	if err == nil && sqliteTuning() {
+		_, err = db.Exec(`CREATE INDEX IF NOT EXISTS cards_global_pin ON cards(id) WHERE ` + globalPinPredicate)
+	}
+	if err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -175,7 +272,7 @@ func OpenReadOnly(dir string) (*Store, error) {
 	deadline := time.Now().Add(readOnlyInitTimeout)
 	var lastErr error
 	for {
-		db, err := sql.Open("sqlite", dsn.String())
+		db, err := sql.Open("sqlite", sqliteDSN(dsn))
 		if err != nil {
 			return nil, err
 		}

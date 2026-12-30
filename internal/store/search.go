@@ -141,8 +141,14 @@ func (idx BookIndex) index(ctx context.Context, chapters []IndexedChapter, full 
 		deleteFilter += " AND chapter_href=?"
 		args = append(args, chapters[0].Href)
 	}
-	for _, table := range []string{"chapter_blocks", "chapter_fts"} {
-		if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+deleteFilter, args...); err != nil {
+	// Blocks and FTS rows are written together. Avoid scanning unindexed
+	// FTS columns on a first insert into this document or chapter.
+	deleted, err := tx.ExecContext(ctx, "DELETE FROM chapter_blocks"+deleteFilter, args...)
+	if err != nil {
+		return err
+	}
+	if n, err := deleted.RowsAffected(); err != nil || n != 0 || !sqliteTuning() {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM chapter_fts"+deleteFilter, args...); err != nil {
 			return err
 		}
 	}

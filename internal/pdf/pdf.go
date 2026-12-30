@@ -68,19 +68,56 @@ type document struct {
 }
 
 type Cache struct {
-	mu       sync.Mutex
+	mu       cacheMutex
 	capacity int
 	entries  list.List
 	closed   bool
 
-	once    sync.Once
-	pool    pdfium.Pool
-	inst    pdfium.Pdfium
-	initErr error
+	idleTimeout time.Duration
+	idle        *time.Timer
+	pool        pdfium.Pool
+	inst        pdfium.Pdfium
+	initErr     error
+}
+
+// All PDFium calls, including renders, hold this lock for the entire read.
+type cacheMutex struct {
+	sync.Mutex
+	cache *Cache
+}
+
+func (m *cacheMutex) Unlock() {
+	c := m.cache
+	if c == nil {
+		m.Mutex.Unlock()
+		return
+	}
+	if c.idle != nil {
+		c.idle.Stop()
+		c.idle = nil
+	}
+	if !c.closed && c.pool != nil && os.Getenv("SIDEREAD_NO_PDF_IDLE_CLOSE") != "1" {
+		var timer *time.Timer
+		timer = time.AfterFunc(c.idleTimeout, func() {
+			m.Lock()
+			defer m.Mutex.Unlock()
+			// Stop cannot cancel a callback already waiting for the lock.
+			if c.idle == timer {
+				c.idle = nil
+				if os.Getenv("SIDEREAD_NO_PDF_IDLE_CLOSE") != "1" {
+					c.release()
+				}
+			}
+		})
+		c.idle = timer
+	}
+	m.Mutex.Unlock()
 }
 
 func NewCache(capacity int) *Cache {
-	return &Cache{capacity: max(1, capacity)}
+	c := &Cache{capacity: max(1, capacity), idleTimeout: 5 * time.Minute}
+	c.mu.cache = c
+	return c
 }
 
 func DocID(absPath string) string {
@@ -243,7 +280,7 @@ func (c *Cache) ensureInstance() (pdfium.Pdfium, error) {
 	if c.closed {
 		return nil, errors.New("PDF cache is closed")
 	}
-	c.once.Do(func() {
+	if c.inst == nil && c.initErr == nil {
 		c.pool, c.initErr = webassembly.Init(webassembly.Config{
 			MinIdle:  0,
 			MaxIdle:  2,
@@ -254,7 +291,7 @@ func (c *Cache) ensureInstance() (pdfium.Pdfium, error) {
 		if c.initErr == nil {
 			c.inst, c.initErr = c.pool.GetInstance(30 * time.Second)
 		}
-	})
+	}
 	if c.initErr != nil {
 		return nil, fmt.Errorf("initialize PDF engine: %w", c.initErr)
 	}
@@ -268,6 +305,11 @@ func (c *Cache) Close() {
 		return
 	}
 	c.closed = true
+	c.release()
+}
+
+func (c *Cache) release() {
+	c.initErr = nil
 	for c.entries.Len() > 0 {
 		c.evict(c.entries.Back())
 	}

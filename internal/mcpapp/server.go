@@ -42,6 +42,7 @@ type Options struct {
 	HTMLPath       string
 	AllowedRoots   []string
 	ReadOnly       bool
+	Batch          bool
 }
 
 type ModelToolSummary struct {
@@ -132,8 +133,10 @@ func NewWithOptions(opts Options) (*App, error) {
 		if errors.Is(err, os.ErrNotExist) || errors.Is(err, store.ErrNotInitialized) {
 			db, err = store.Open(opts.DataDir)
 		}
-	} else {
+	} else if opts.Batch {
 		db, err = store.Open(opts.DataDir)
+	} else {
+		db, err = store.OpenSession(opts.DataDir)
 	}
 	if err != nil {
 		return nil, err

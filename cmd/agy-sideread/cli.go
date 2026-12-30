@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"agy-sideread/internal/mcpapp"
+	"agy-sideread/internal/store"
 )
 
 const (
@@ -220,7 +221,8 @@ func hasJSONFlag(args []string) bool {
 }
 
 func runMCPServer(ctx context.Context, g globalFlags) (err error) {
-	app, err := openApp(g, false)
+	store.CapSessionProcs()
+	app, err := openApp(g, false, false)
 	if err != nil {
 		return err
 	}
@@ -270,7 +272,7 @@ func augmentToolPath() {
 	}
 }
 
-func openApp(g globalFlags, readOnly bool) (*mcpapp.App, error) {
+func openApp(g globalFlags, readOnly, batch bool) (*mcpapp.App, error) {
 	augmentToolPath()
 	zoteroDir, dataDir, htmlPath, err := resolveConfig(g.zoteroDir, g.dataDir, g.htmlPath)
 	if err != nil {
@@ -284,6 +286,7 @@ func openApp(g globalFlags, readOnly bool) (*mcpapp.App, error) {
 		HTMLPath:       htmlPath,
 		AllowedRoots:   resolveAllowedRoots(g.allowedRoots),
 		ReadOnly:       readOnly,
+		Batch:          batch,
 	})
 }
 
@@ -361,7 +364,7 @@ func runLibraryCmd(ctx context.Context, args []string, g *globalFlags, stdout io
 		return exitInvalidInput, fmt.Errorf("%w: library accepts no positional arguments", errUsage)
 	}
 
-	app, err := openApp(*g, true)
+	app, err := openApp(*g, true, true)
 	if err != nil {
 		return exitInternal, err
 	}
@@ -406,7 +409,7 @@ func runSnapshotCmd(ctx context.Context, args []string, g *globalFlags, stdout i
 	}
 
 	readOnly := markdownPath == "" && pdfPath == ""
-	app, err := openApp(*g, readOnly)
+	app, err := openApp(*g, readOnly, true)
 	if err != nil {
 		return exitInternal, err
 	}
@@ -498,7 +501,7 @@ func runQueryCmd(ctx context.Context, args []string, g *globalFlags, stdout io.W
 	}
 
 	readOnly := action != "search"
-	app, err := openApp(*g, readOnly)
+	app, err := openApp(*g, readOnly, true)
 	if err != nil {
 		return exitInternal, err
 	}
@@ -565,7 +568,7 @@ func runActCmd(ctx context.Context, args []string, g *globalFlags, stdin io.Read
 		return classifyExitCode(err), err
 	}
 
-	app, err := openApp(*g, false)
+	app, err := openApp(*g, false, true)
 	if err != nil {
 		return exitInternal, err
 	}

@@ -15,13 +15,15 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"agy-sideread/internal/epub"
 
 	"github.com/klippa-app/go-pdfium/responses"
 )
 
-func buildTestPDF(t *testing.T, pages ...string) []byte {
+func buildTestPDF(t testing.TB, pages ...string) []byte {
 	t.Helper()
 	var buf bytes.Buffer
 	buf.WriteString("%PDF-1.4\n")
@@ -59,6 +61,11 @@ func buildTestPDF(t *testing.T, pages ...string) []byte {
 }
 
 func TestLazyCacheCloseWithoutPDF(t *testing.T) {
+	var zero Cache
+	zero.Close()
+	if !zero.closed {
+		t.Fatal("zero-value cache did not close")
+	}
 	c := NewCache(4)
 	c.Close()
 	if c.pool != nil || c.inst != nil {
@@ -726,5 +733,66 @@ func TestSelectionGeometryRespectsExistingLineBudget(t *testing.T) {
 	attachSelectionGeometry(flow, layout, rows, meta)
 	if !slices.Equal(layout.Blocks[0].Lines[0].Ends, withEnds.Ends) || jsonSize(flow)+jsonSize(layout.Blocks) != maxPageHTMLBytes {
 		t.Fatalf("expected exact character widths within the page budget: %+v", layout.Blocks)
+	}
+}
+
+func TestPDFIdleReopen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "idle.pdf")
+	if err := os.WriteFile(path, buildTestPDF(t), 0600); err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		c := NewCache(1)
+		defer c.Close()
+		c.idleTimeout = time.Second
+		read := func() {
+			if info, err := c.Info(t.Context(), path); err != nil || info.PageCount != 3 {
+				t.Fatalf("read PDF: %+v %v", info, err)
+			}
+		}
+		t.Setenv("SIDEREAD_NO_PDF_IDLE_CLOSE", "1")
+		read()
+		file := c.entries.Front().Value.(*document).file
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		if _, err := file.Stat(); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("SIDEREAD_NO_PDF_IDLE_CLOSE", "")
+		read()
+		time.Sleep(750 * time.Millisecond)
+		read()
+		time.Sleep(750 * time.Millisecond)
+		synctest.Wait()
+		if _, err := file.Stat(); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if _, err := file.Stat(); err == nil || c.inst != nil || c.pool != nil || c.entries.Len() != 0 {
+			t.Fatal("idle PDF resources retained")
+		}
+		read()
+		c.Close()
+		if _, err := c.Info(t.Context(), path); err == nil {
+			t.Fatal("reopened closed cache")
+		}
+	})
+}
+
+func BenchmarkPDFCacheReopen(b *testing.B) {
+	path := filepath.Join(b.TempDir(), "idle.pdf")
+	if err := os.WriteFile(path, buildTestPDF(b), 0600); err != nil {
+		b.Fatal(err)
+	}
+	c := NewCache(1)
+	defer c.Close()
+	for b.Loop() {
+		if _, err := c.Info(b.Context(), path); err != nil {
+			b.Fatal(err)
+		}
+		c.mu.Lock()
+		c.release()
+		c.mu.Unlock()
 	}
 }
