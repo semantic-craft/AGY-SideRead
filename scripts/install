@@ -63,7 +63,7 @@ fi
 
 cd "$REPO_ROOT"
 mkdir -p bin
-CGO_ENABLED=0 go build -trimpath -o ./bin/agy-sideread ./cmd/agy-sideread
+CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o ./bin/agy-sideread ./cmd/agy-sideread
 
 mkdir -p "$PLUGIN_DIR/bin" "$PLUGIN_DIR/assets"
 cp "$PLUGIN_SRC/plugin.json" "$PLUGIN_SRC/mcp_config.json" LICENSE UI-SDK-LICENSE PRIVACY.md "$PLUGIN_DIR/"

@@ -24,7 +24,7 @@ tmp.write_text(json.dumps(config, indent=2) + "\n")
 tmp.chmod(0o600)
 tmp.replace(path)
 PYTHON
-CGO_ENABLED=0 go build -trimpath -o "$plugin/reader" ./cmd/agy-sideread
+CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$plugin/reader" ./cmd/agy-sideread
 cp "$src/marketplace.json" "$market/.agents/plugins/marketplace.json"
 codex plugin marketplace add "$market" --json
 codex plugin add sideread@sideread-local --json

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -12,6 +13,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -167,6 +169,130 @@ func TestEPUBChapterTOCAndAssets(t *testing.T) {
 	}
 }
 
+func TestNestedEPUBNavigationAndCover(t *testing.T) {
+	const href = "Book%20A/Text/one%20%2520.xhtml"
+	for _, tc := range []struct {
+		name, version, nav, props, title string
+		width                            int
+	}{
+		{"EPUB2", "2.0", "", "", "NCX chapter", 17},
+		{"EPUB3", "3.0", `<nav epub:type="landmarks toc"><ol><li><span>Part</span><ol>
+			<li><a href="../Text/one%20%2520.xhtml#sec%201">Nav <em>chapter</em></a></li></ol></li></ol></nav>`, "foo cover-image", "Nav chapter", 23},
+		{"NCX fallback", "3.0", `<nav epub:type="landmarks"><ol><li><a href="wrong">Wrong</a></li></ol></nav>`, "", "NCX chapter", 17},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file := filepath.Join(t.TempDir(), "nested.epub")
+			add, finish := newArchive(t, file)
+			add("META-INF/container.xml", []byte(`<container><rootfiles><rootfile full-path="Book%20A/Package/book%20data.opf"/></rootfiles></container>`))
+			var navItem string
+			if tc.nav != "" {
+				navItem = `<item id="nav" properties="scripted nav" href="../Nav/nav.xhtml" media-type="application/xhtml+xml"/>`
+				add("Book A/Nav/nav.xhtml", []byte(tc.nav))
+			}
+			add("Book A/Package/book data.opf", []byte(`<package version="`+tc.version+`"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+				<dc:title>Fixture</dc:title><dc:creator>A</dc:creator><dc:creator>B</dc:creator><dc:identifier>id</dc:identifier><dc:language>en</dc:language>
+				<meta name="cover" content="art"/></metadata><manifest>`+navItem+`
+				<item id="art" href="../old%20cover.png" media-type="image/png"/>
+				<item id="new" href="../new.png" media-type="image/png" properties="`+tc.props+`"/>
+				<item id="ncx" href="../toc.ncx" media-type="application/x-dtbncx+xml"/>
+				<item id="other" href="other.ncx" media-type="application/x-dtbncx+xml"/>
+				<item id="one" href="../Text/./one%20%2520.xhtml" media-type="application/xhtml+xml"/>
+				<item id="escape" href="../../%2e%2e/hidden.xhtml"/></manifest>
+				<spine toc="ncx"><itemref idref="missing"/><itemref idref="escape"/><itemref idref="other" linear="no"/><itemref idref="one"/></spine></package>`))
+			add("Book A/toc.ncx", []byte(`<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/"><navMap><navPoint><navLabel><text> Part </text></navLabel>
+				<navPoint><navLabel><text> NCX  chapter </text></navLabel><content src="Text/one%20%2520.xhtml#sec%201"/></navPoint></navPoint></navMap></ncx>`))
+			add("Book A/Text/one %20.xhtml", []byte(`<h1>Heading</h1><p>Text</p>`))
+			add("Book A/old cover.png", noisyPNG(t, 17, 12))
+			add("Book A/new.png", noisyPNG(t, 23, 12))
+			finish()
+			cache := NewCache(1)
+			defer cache.Close()
+			info, err := cache.Info(t.Context(), file)
+			if err != nil || len(info.Spine) != 1 || info.Spine[0] != (SpineItem{href, tc.title}) ||
+				len(info.TOC) != 1 || info.TOC[0].Title != "Part" || info.TOC[0].Href != "" || len(info.TOC[0].Children) != 1 {
+				t.Fatalf("navigation: %+v, %v", info, err)
+			}
+			p := cache.entries.Front().Value.(*publication)
+			var doc packageDocument
+			if err := p.readXML(t.Context(), "Book%20A/Package/book%20data.opf", &doc); err != nil || doc.Title != "Fixture" ||
+				doc.Language != "en" || doc.Identifier != "id" || !reflect.DeepEqual(doc.Creators, []string{"A", "B"}) {
+				t.Fatalf("metadata: %+v, %v", doc, err)
+			}
+			if child := info.TOC[0].Children[0]; child.ID != "toc-1" || child.Level != 2 || child.Fragment != "sec 1" || child.Href != href {
+				t.Fatalf("child: %+v", child)
+			}
+			ch, err := cache.IndexChapter(t.Context(), file, "/"+href+"#sec%201")
+			if err != nil || ch.Title != tc.title || len(ch.Blocks) != 2 || ch.Blocks[1].Text != "Text" {
+				t.Fatalf("chapter: %+v, %v", ch, err)
+			}
+			if _, mime, err := cache.Asset(t.Context(), file, "/Book%20A/new.png"); err != nil || mime != "image/png" {
+				t.Fatalf("root-relative asset: %s, %v", mime, err)
+			}
+			if cover, err := cache.Cover(t.Context(), file); err != nil || jpegWidth(t, cover) != tc.width {
+				t.Fatalf("wrong declared cover, err=%v", err)
+			}
+		})
+	}
+}
+
+func TestEPUBZIPIndexRollback(t *testing.T) {
+	const toggle = "SIDEREAD_NO_EPUB_ZIP_INDEX"
+	file := filepath.Join(t.TempDir(), "book.epub")
+	writeEPUB(t, file, true)
+	cache := NewCache(1)
+	defer cache.Close()
+	t.Setenv(toggle, "1")
+	want, err := cache.IndexChapter(t.Context(), file, "OPS/Text/one.xhtml")
+	if err != nil || len(want.Blocks) != 5 {
+		t.Fatalf("scan: %+v, %v", want, err)
+	}
+	p := cache.entries.Front().Value.(*publication)
+	if p.files != nil {
+		t.Fatal("scan built an index")
+	}
+	t.Setenv(toggle, "")
+	got, err := cache.IndexChapter(t.Context(), file, want.Href)
+	if err != nil || !reflect.DeepEqual(got, want) || len(p.files) != len(p.book.File) {
+		t.Fatalf("indexed: %+v, %v", got, err)
+	}
+	// A warm lookup must not scan the central directory again.
+	files := p.book.File
+	p.book.File = nil
+	if got, err = cache.IndexChapter(t.Context(), file, want.Href); err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("warm index: %+v, %v", got, err)
+	}
+	p.book.File = files
+	t.Setenv(toggle, "1")
+	delete(p.files, want.Href)
+	if got, err = cache.IndexChapter(t.Context(), file, want.Href); err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("rollback: %+v, %v", got, err)
+	}
+}
+
+func TestInvalidEPUB(t *testing.T) {
+	cache := NewCache(1)
+	defer cache.Close()
+	file := filepath.Join(t.TempDir(), "invalid.epub")
+	if err := os.WriteFile(file, []byte("bad zip"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cache.Info(t.Context(), file); !errors.Is(err, zip.ErrFormat) {
+		t.Fatalf("malformed ZIP: %v", err)
+	}
+	for _, root := range []string{"", "../book.opf", "%2e%2e/book.opf", "/book.opf", "%2Fbook.opf", "a%5Cb", "https://example.org/book.opf", "missing.opf", "bad.opf"} {
+		add, finish := newArchive(t, file)
+		if root != "" {
+			add("META-INF/container.xml", []byte(`<container><rootfiles><rootfile full-path="`+root+`"/></rootfiles></container>`))
+		}
+		add("book.opf", []byte(`<package><manifest><item id="x" href="x"/></manifest><spine><itemref idref="x"/></spine></package>`))
+		add("bad.opf", []byte(`<package>`))
+		finish()
+		if _, err := cache.Info(t.Context(), file); err == nil || cache.entries.Len() != 0 {
+			t.Fatalf("accepted or cached invalid root %q", root)
+		}
+	}
+}
+
 func TestPublicationLRUAndFileChange(t *testing.T) {
 	ctx := context.Background()
 	cache := NewCache(1)
@@ -190,7 +316,7 @@ func TestPublicationLRUAndFileChange(t *testing.T) {
 	}
 }
 
-func writeEPUB(t *testing.T, file string, nav bool) {
+func newArchive(t *testing.T, file string) (func(string, []byte), func()) {
 	t.Helper()
 	f, err := os.Create(file)
 	if err != nil {
@@ -207,6 +333,20 @@ func writeEPUB(t *testing.T, file string, nav bool) {
 			t.Fatal(err)
 		}
 	}
+	return add, func() {
+		if err := z.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func writeEPUB(t *testing.T, file string, nav bool) {
+	t.Helper()
+	add, finish := newArchive(t, file)
+	defer finish()
 	add("mimetype", []byte("application/epub+zip"))
 	add("META-INF/container.xml", []byte(`<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OPS/book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>`))
 	var navEntry string
@@ -233,12 +373,6 @@ func writeEPUB(t *testing.T, file string, nav bool) {
 	add("OPS/Text/two.xhtml", []byte(`<html><body><h2 id="part">Second</h2><p>Second chapter content.</p></body></html>`))
 	add("OPS/Images/small cover.png", noisyPNG(t, 200, 170))
 	add("OPS/Images/large.png", noisyPNG(t, 1040, 820))
-	if err := z.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.Close(); err != nil {
-		t.Fatal(err)
-	}
 }
 
 func noisyPNG(t *testing.T, w, h int) []byte {
