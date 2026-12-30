@@ -25,7 +25,7 @@ import (
 )
 
 const (
-	Version    = "0.5.0"
+	Version    = "0.6.0"
 	PaneURI    = "ui://sideread/pane.html"
 	paneMIME   = "text/html;profile=mcp-app"
 	maxPayload = (1 << 20) - 1024
