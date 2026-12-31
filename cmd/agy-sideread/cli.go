@@ -152,7 +152,7 @@ func endedWithTerminator(fs *flag.FlagSet, parsed []string) bool {
 	return false
 }
 
-func runMain(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+func runCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	var g globalFlags
 	root := newFlagSet("agy-sideread")
 	registerGlobalFlags(root, &g)

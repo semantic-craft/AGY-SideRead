@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -14,6 +15,13 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	os.Exit(runMain(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+}
+
+func runMain(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	if len(args) == 1 && args[0] == "--headless-json" {
+		return runHeadless(ctx, stdin, stdout)
+	}
+	return runCLI(ctx, args, stdin, stdout, stderr)
 }
 
 func resolveConfig(zoteroFlag, dataFlag, htmlFlag string) (zoteroDir, dataDir, htmlPath string, err error) {

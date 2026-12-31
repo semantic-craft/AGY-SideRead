@@ -143,27 +143,8 @@ func (l *Library) refresh(ctx context.Context, state sourceState) (string, *Cata
 		return "", nil, err
 	}
 	defer os.RemoveAll(stage)
-	for i, suffix := range []string{"", "-wal", "-shm"} {
-		if i == 1 && !state[1].Exists {
-			continue
-		}
-		name := dbName + suffix
-		if err := copyFile(filepath.Join(l.dir, name), filepath.Join(stage, name)); err != nil {
-			if os.IsNotExist(err) && i == 2 {
-				continue
-			}
-			if os.IsNotExist(err) && i == 1 {
-				return "", nil, errSourceChanged
-			}
-			return "", nil, err
-		}
-	}
-	after, err := l.sourceState()
-	if err != nil {
+	if err := l.copySnapshot(stage, state); err != nil {
 		return "", nil, err
-	}
-	if state != after {
-		return "", nil, errSourceChanged
 	}
 
 	// SQLite must only map and lock the private copy of the WAL index.
@@ -181,6 +162,32 @@ func (l *Library) refresh(ctx context.Context, state sourceState) (string, *Cata
 		return "", nil, err
 	}
 	return snapshot, catalog, nil
+}
+
+func (l *Library) copySnapshot(stage string, state sourceState) error {
+	for i, suffix := range []string{"", "-wal", "-shm"} {
+		if i == 1 && !state[1].Exists {
+			continue
+		}
+		name := dbName + suffix
+		if err := copyFile(filepath.Join(l.dir, name), filepath.Join(stage, name)); err != nil {
+			if os.IsNotExist(err) && i == 2 {
+				continue
+			}
+			if os.IsNotExist(err) && i == 1 {
+				return errSourceChanged
+			}
+			return err
+		}
+	}
+	after, err := l.sourceState()
+	if err != nil {
+		return err
+	}
+	if state != after {
+		return errSourceChanged
+	}
+	return nil
 }
 
 func openSnapshotDB(stage string) (*sql.DB, error) {
