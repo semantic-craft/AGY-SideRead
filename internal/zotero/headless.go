@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -201,9 +202,13 @@ func (h *Headless) files(ctx context.Context, key, attachment string, pin bool) 
 		if err := rows.Scan(&a.AttachmentKey, &a.ContentType, &raw); err != nil {
 			return nil, err
 		}
-		if raw != "" {
-			a.Filename = filepath.Base(strings.TrimPrefix(strings.TrimPrefix(raw, "storage:"), "attachments:"))
+		// Metadata can come from a different OS. Never return a directory or drive.
+		name := strings.TrimPrefix(strings.TrimPrefix(raw, "storage:"), "attachments:")
+		name = name[strings.LastIndexAny(name, `/\`)+1:]
+		if len(name) >= 2 && name[1] == ':' {
+			name = name[2:]
 		}
+		a.Filename = name
 		switch {
 		case isPDF(a.ContentType, raw):
 			a.Format = "pdf"
@@ -217,6 +222,25 @@ func (h *Headless) files(ctx context.Context, key, attachment string, pin bool) 
 		files = append(files, a)
 	}
 	return files, rows.Err()
+}
+
+// OpenRoot alone allows links to other keys within the library. Check each
+// directory before opening it and verify its identity on the opened handle.
+func openStoredDir(parent *os.Root, name string) *os.Root {
+	before, err := parent.Lstat(name)
+	if err != nil || before.Mode()&os.ModeSymlink != 0 || !before.IsDir() {
+		return nil
+	}
+	dir, err := parent.OpenRoot(name)
+	if err != nil {
+		return nil
+	}
+	opened, err := dir.Stat(".")
+	if err != nil || !os.SameFile(before, opened) {
+		dir.Close()
+		return nil
+	}
+	return dir
 }
 
 func (h *Headless) digest(key, raw string, pin bool) string {
@@ -245,16 +269,29 @@ func (h *Headless) digest(key, raw string, pin bool) string {
 		return ""
 	}
 	defer root.Close()
+	var info os.FileInfo
 	if leaf, stored := strings.CutPrefix(raw, "storage:"); stored {
-		root, err = root.OpenRoot(filepath.Join("storage", key))
-		if err != nil {
+		// Reject dot segments before walking the cleaned relative path.
+		if key == "." || leaf == "." || !fs.ValidPath(filepath.ToSlash(leaf)) {
 			return ""
 		}
-		defer root.Close()
-		rel = leaf
+		for {
+			dir, rest, ok := strings.Cut(rel, string(filepath.Separator))
+			if !ok {
+				break
+			}
+			root = openStoredDir(root, dir)
+			if root == nil {
+				return ""
+			}
+			defer root.Close()
+			rel = rest
+		}
+		info, err = root.Lstat(rel)
+	} else {
+		info, err = root.Stat(rel)
 	}
-	info, err := root.Stat(rel)
-	if err != nil || !info.Mode().IsRegular() {
+	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
 		return ""
 	}
 	f, err := root.Open(rel)
@@ -262,6 +299,10 @@ func (h *Headless) digest(key, raw string, pin bool) string {
 		return ""
 	}
 	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil || !os.SameFile(info, opened) {
+		return ""
+	}
 	hash := sha256.New()
 	var dst io.Writer = hash
 	var out *os.File
