@@ -10,6 +10,16 @@ import (
 	"strings"
 )
 
+func cleanAttachmentName(raw string) string {
+	// Metadata can come from a different OS. Never return a directory or drive.
+	name := strings.TrimPrefix(strings.TrimPrefix(raw, "storage:"), "attachments:")
+	name = name[strings.LastIndexAny(name, `/\`)+1:]
+	if len(name) >= 2 && name[1] == ':' {
+		name = name[2:]
+	}
+	return name
+}
+
 // LookupAttachment reads only a selected attachment, without creating a snapshot,
 // WAL index, or any SideRead state. SQLite immutable mode ignores journals, so
 // never use its result if there are pending writes or the source changed.

@@ -2,6 +2,7 @@ package zotero
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -126,13 +127,7 @@ func readBooks(ctx context.Context, db *sql.DB, dir string) ([]bookRow, error) {
 		}
 		b.DocID, b.Kind = "zotero:"+b.AttachmentKey, kind
 		b.SourcePath = attachmentPath(dir, b.AttachmentKey, attachedPath, linkedDir)
-		if attachedPath != "" {
-			attachedPath = strings.TrimPrefix(strings.TrimPrefix(attachedPath, "storage:"), "attachments:")
-			b.FilePath = filepath.Base(attachedPath)
-			if b.SourcePath != "" {
-				b.FilePath = filepath.Base(b.SourcePath)
-			}
-		}
+		b.FilePath = cleanAttachmentName(cmp.Or(b.SourcePath, attachedPath))
 		if strings.TrimSpace(b.Title) == "" {
 			b.Title = cleanFilename(b.FilePath)
 			if b.Title == "" {
@@ -145,14 +140,17 @@ func readBooks(ctx context.Context, db *sql.DB, dir string) ([]bookRow, error) {
 }
 
 func attachmentPath(dir, key, raw string, linkedDir *string) string {
+	if key == "." || raw == "." {
+		return ""
+	}
 	if leaf, ok := strings.CutPrefix(raw, "storage:"); ok {
-		if filepath.IsLocal(leaf) && filepath.Base(key) == key && filepath.IsLocal(key) {
+		if leaf != "." && filepath.IsLocal(leaf) && filepath.Base(key) == key && filepath.IsLocal(key) {
 			return filepath.Join(dir, "storage", key, leaf)
 		}
 		return ""
 	}
 	if leaf, ok := strings.CutPrefix(raw, "attachments:"); ok {
-		if linkedDir != nil && *linkedDir != "" && filepath.IsLocal(leaf) {
+		if leaf != "." && linkedDir != nil && *linkedDir != "" && filepath.IsLocal(leaf) {
 			return filepath.Join(*linkedDir, leaf)
 		}
 		return ""

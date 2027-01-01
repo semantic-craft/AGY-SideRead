@@ -15,6 +15,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"agy-sideread/internal/epub"
 	"agy-sideread/internal/zotero"
 )
 
@@ -33,9 +34,9 @@ func headlessFixture(t *testing.T) string {
 	for path, content := range map[string][]byte{
 		"missing.txt":   []byte("PRIVATE"),
 		"MD/test.MD":    []byte(mdSample + strings.Repeat("读", 501)),
-		"EP/book.epub":  sampleEPUB(t),
-		"PDF/book.pdf":  samplePDF(true),
-		"SCAN/scan.pdf": samplePDF(false),
+		"EP/book.epub":  sampleEPUB(t, `<h1>Opening</h1><p id="part">Eureka<a epub:type="noteref" href="notes.xhtml#n">1</a></p><p>End<a role="doc-noteref" href="#missing">2</a></p>`),
+		"PDF/book.pdf":  samplePDF(14, "BT /F1 12 Tf 72 720 Td (Printed text) Tj ET"),
+		"SCAN/scan.pdf": samplePDF(0, ""),
 	} {
 		name := filepath.Join(dir, "storage", path)
 		if err := os.MkdirAll(filepath.Dir(name), 0700); err != nil {
@@ -123,15 +124,18 @@ func headlessFixture(t *testing.T) string {
 	return dir
 }
 
-func sampleEPUB(t *testing.T) []byte {
+func sampleEPUB(t *testing.T, chapter string) []byte {
 	var buf bytes.Buffer
 	w := zip.NewWriter(&buf)
 	for file, body := range map[string]string{
 		"META-INF/container.xml": `<container><rootfiles><rootfile full-path="O/book.opf"/></rootfiles></container>`,
 		"O/book.opf":             `<package><manifest><item id="nav" properties="nav" href="nav.xhtml"/><item id="one" href="one.xhtml"/><item id="n" href="notes.xhtml"/></manifest><spine><itemref idref="one"/><itemref idref="n" linear="no"/></spine></package>`,
-		"O/nav.xhtml":            `<nav epub:type="toc"><ol><li><a href="one.xhtml">Opening</a><ol><li><a href="one.xhtml#part">Details</a></li></ol></li></ol></nav>`,
-		"O/one.xhtml":            `<h1>Opening</h1><p id="part">Eureka<a epub:type="noteref" href="notes.xhtml#n">1</a></p><p>End<a role="doc-noteref" href="#missing">2</a></p>`,
-		"O/notes.xhtml":          `<aside epub:type="footnote" id="n">Explanation</aside>`,
+		"O/nav.xhtml": `<nav epub:type="toc"><ol>
+			<li><span>Empty</span><ol><li><span>Sub</span></li></ol></li>
+			<li><span>External</span><ol><li><a href="https://example.org/">Site</a></li></ol></li>
+			<li><a href="one.xhtml">Opening</a><ol><li><a href="one.xhtml#part">Details</a></li></ol></li></ol></nav>`,
+		"O/one.xhtml":   chapter,
+		"O/notes.xhtml": `<aside epub:type="footnote" id="n">Explanation</aside>`,
 	} {
 		f, err := w.Create(file)
 		if err != nil {
@@ -147,7 +151,7 @@ func sampleEPUB(t *testing.T) []byte {
 	return buf.Bytes()
 }
 
-func samplePDF(text bool) []byte {
+func samplePDF(firstPage int, stream string) []byte {
 	var buf bytes.Buffer
 	buf.WriteString("%PDF-1.4\n")
 	offsets := []int{0}
@@ -157,7 +161,7 @@ func samplePDF(text bool) []byte {
 	}
 	labels := ""
 	count := 1
-	if text {
+	if stream != "" {
 		labels = "/PageLabels << /Nums [0 << /S /r >> 14 << /S /D /St 1 >>] >>"
 		count = 15
 	}
@@ -169,13 +173,12 @@ func samplePDF(text bool) []byte {
 	write(fmt.Sprintf("<< /Type /Pages /Count %d /Kids [%s] >>", count, kids.String()))
 	for i := range count {
 		contents := ""
-		if i == 14 {
+		if stream != "" && i >= firstPage {
 			contents = "/Contents 18 0 R"
 		}
 		write("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> " + contents + " >>")
 	}
-	if text {
-		stream := "BT /F1 12 Tf 72 720 Td (Printed text) Tj ET"
+	if stream != "" {
 		write(fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", len(stream), stream))
 	}
 	start := buf.Len()
@@ -284,6 +287,11 @@ func TestHeadlessInvalid(t *testing.T) {
 		book + `"action":"read","attachmentKey":"MD","maxChars":499,"locator":{"kind":"line","startLine":1}}`,
 		book + `"action":"read","attachmentKey":"MD","locator":{"kind":"page","pageIndex":0}}`,
 		book + `"action":"read","attachmentKey":"PDF","locator":{"kind":"page"}}`,
+		book + `"action":"read","attachmentKey":"MD","locator":{"kind":"line","startLine":1,"charOffset":0}}`,
+		book + `"action":"read","attachmentKey":"PDF","locator":{"kind":"page","pageIndex":14,"charOffset":-1}}`,
+		book + `"action":"read","attachmentKey":"PDF","locator":{"kind":"page","pageIndex":14,"charOffset":12}}`,
+		book + `"action":"read","attachmentKey":"EP","locator":{"kind":"spine","spineHref":"O/one.xhtml","charOffset":-1}}`,
+		book + `"action":"read","attachmentKey":"EP","locator":{"kind":"spine","spineHref":"O/one.xhtml","charOffset":8}}`,
 	} {
 		callHeadless(t, bad, "INVALID_ARGUMENT")
 	}
@@ -334,11 +342,16 @@ func TestHeadlessEPUB(t *testing.T) {
 	headlessFixture(t)
 	const ep = book + `"attachmentKey":"EP",`
 	toc := requestData[tocResult](t, ep+`"action":"toc"}`).TOC
-	if len(toc) != 2 || *toc[1].ParentID != toc[0].ID || toc[1].Title != "Details" || *toc[1].Locator.BlockStart != 1 || toc[1].Locator.SpineHref != "O/one.xhtml" {
+	for _, entry := range toc {
+		if entry.Locator.SpineHref == "" {
+			t.Errorf("missing spineHref: %+v", entry)
+		}
+	}
+	if len(toc) != 2 || toc[0].ParentID != nil || toc[1].ParentID == nil || *toc[1].ParentID != toc[0].ID || toc[1].Title != "Details" || *toc[1].Locator.BlockStart != 1 || toc[1].Locator.SpineHref != "O/one.xhtml" {
 		t.Fatalf("toc: %+v", toc)
 	}
 	hits := requestData[searchResult](t, ep+`"action":"search","query":"eureka"}`).Hits
-	if len(hits) != 1 || *hits[0].Block != 1 || *hits[0].SpineHref != "O/one.xhtml" {
+	if len(hits) != 1 || hits[0].SectionTitle != "Opening" || *hits[0].Block != 1 || *hits[0].SpineHref != "O/one.xhtml" {
 		t.Fatalf("hits: %+v", hits)
 	}
 	read := requestData[readResult](t, ep+`"action":"read","locator":{"kind":"spine","spineHref":"O/one.xhtml","blockStart":1,"blockLimit":1}}`)
@@ -377,4 +390,92 @@ func TestHeadlessPDF(t *testing.T) {
 		t.Fatalf("scan: %+v", empty)
 	}
 	callHeadless(t, scan+`"action":"search","query":"test"}`, "NEEDS_OCR")
+}
+
+func TestHeadlessDenseReads(t *testing.T) {
+	dir := headlessFixture(t)
+	line := strings.Repeat("0123456789", 15)
+	page := strings.TrimSuffix(strings.Repeat(line+"\n", 100), "\n")
+	stream := "BT /F1 5 Tf 20 770 Td 7 TL " + strings.Repeat("("+line+") Tj T* ", 100) + "ET"
+	block := strings.Repeat("甲📖乙", 8100) + "完"
+	for name, data := range map[string][]byte{
+		"PDF/book.pdf": samplePDF(13, stream),
+		"EP/book.epub": sampleEPUB(t, "<p>"+block+"</p>"),
+	} {
+		if err := os.WriteFile(filepath.Join(dir, "storage", name), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, tc := range []struct {
+		name, key, want string
+		start           locator
+		after           *locator
+	}{
+		{"nonfinal page", "PDF", page, locator{Kind: "page", PageIndex: new(13)}, &locator{Kind: "page", PageIndex: new(14)}},
+		{"last page", "PDF", page, locator{Kind: "page", PageIndex: new(14)}, nil},
+		{"last block", "EP", block, locator{Kind: "spine", SpineHref: "O/one.xhtml", BlockStart: new(0), BlockLimit: new(1)}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request := book + `"action":"read","maxChars":12000,"attachmentKey":"` + tc.key + `","locator":`
+			loc := &tc.start
+			var got strings.Builder
+			total := utf8.RuneCountInString(tc.want)
+			for offset := 0; offset < total; offset += 12000 {
+				raw, err := json.Marshal(loc)
+				if err != nil {
+					t.Fatal(err)
+				}
+				read := requestData[readResult](t, request+string(raw)+"}")
+				got.WriteString(read.Text)
+				if tc.key == "PDF" && (read.PageTextSHA256 == nil || *read.PageTextSHA256 != fmt.Sprintf("%x", sha256.Sum256([]byte(tc.want)))) {
+					t.Fatal("expected full-page hash on every chunk")
+				}
+				loc = read.NextLocator
+				want := tc.after
+				split := offset+12000 < total
+				if split {
+					next := tc.start
+					next.CharOffset = new(offset + 12000)
+					want = &next
+				}
+				if read.Truncated != split || !reflect.DeepEqual(loc, want) {
+					t.Fatalf("at offset %d: truncated=%t next=%+v, want truncated=%t next=%+v", offset, read.Truncated, loc, split, want)
+				}
+			}
+			if got.String() != tc.want {
+				t.Fatalf("reassembled text differs: got %d bytes, want %d", got.Len(), len(tc.want))
+			}
+		})
+	}
+}
+
+func TestHeadlessEPUBBlockBoundary(t *testing.T) {
+	dir := headlessFixture(t)
+	body := "<p>" + strings.Repeat("读", 1000) + "</p><p>End</p>"
+	if err := os.WriteFile(filepath.Join(dir, "storage/EP/book.epub"), sampleEPUB(t, body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	const request = book + `"attachmentKey":"EP","action":"read","maxChars":500,"locator":`
+	raw := callHeadless(t, request+`{"kind":"spine","spineHref":"O/one.xhtml","charOffset":500}}`, "")
+	var read readResult
+	if err := json.Unmarshal(raw, &read); err != nil {
+		t.Fatal(err)
+	}
+	if !read.Truncated || read.Text != strings.Repeat("读", 500) || read.NextLocator == nil || *read.NextLocator.BlockStart != 1 || bytes.Contains(raw, []byte("charOffset")) {
+		t.Fatalf("expected next block without offset: %s", raw)
+	}
+	callHeadless(t, request+`{"kind":"spine","spineHref":"O/one.xhtml","charOffset":1000}}`, "INVALID_ARGUMENT")
+}
+
+func TestFlattenTOCSkipsMissingTargets(t *testing.T) {
+	leaf := epub.TOCNode{ID: "leaf", Href: "chapter.xhtml"}
+	group := epub.TOCNode{ID: "group", Children: []epub.TOCNode{leaf}}
+	root := epub.TOCNode{ID: "root", Href: "intro.xhtml", Children: []epub.TOCNode{group}}
+	entries := flattenTOC(documentHeader{}, []epub.TOCNode{root}, func(n epub.TOCNode) locator {
+		return locator{Kind: "spine", SpineHref: n.Href}
+	}).TOC
+	if len(entries) != 2 || entries[1].ID != "leaf" || entries[1].ParentID == nil || *entries[1].ParentID != "root" || entries[1].Level != 2 {
+		t.Fatalf("reparented TOC: %+v", entries)
+	}
 }

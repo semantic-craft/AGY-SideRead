@@ -22,6 +22,7 @@ import (
 type Headless struct {
 	dir, stage string
 	db         *sql.DB
+	libraryID  int64
 }
 
 func OpenHeadless(ctx context.Context, dir string) (*Headless, error) {
@@ -42,7 +43,13 @@ func OpenHeadless(ctx context.Context, dir string) (*Headless, error) {
 			var db *sql.DB
 			db, err = openSnapshotDB(stage)
 			if err == nil {
-				return &Headless{dir, stage, db}, nil
+				h := &Headless{dir: dir, stage: stage, db: db}
+				h.libraryID, err = personalLibraryID(ctx, db)
+				if err != nil {
+					h.Close()
+					return nil, err
+				}
+				return h, nil
 			}
 		}
 		os.RemoveAll(stage)
@@ -78,12 +85,25 @@ type Attachment struct {
 	Available     bool   `json:"available"`
 }
 
-// A standalone attachment serves as its own bibliographic item. Library 1 is
-// Zotero's personal library. Keys are only unique within a library.
+func personalLibraryID(ctx context.Context, db *sql.DB) (int64, error) {
+	var exists bool
+	if err := db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='libraries' COLLATE NOCASE)").Scan(&exists); err != nil {
+		return 0, err
+	}
+	if !exists {
+		return 1, nil // Minimal fixtures omit the libraries table.
+	}
+	var id int64
+	err := db.QueryRowContext(ctx, "SELECT libraryID FROM libraries WHERE type='user'").Scan(&id)
+	return id, err
+}
+
+// A standalone attachment serves as its own bibliographic item.
+// Keys are only unique within a library.
 const attachmentFrom = `
  FROM itemAttachments att JOIN items a ON a.itemID=att.itemID
  JOIN items p ON p.itemID=coalesce(att.parentItemID,a.itemID)
- WHERE a.libraryID=1 AND p.libraryID=1
+ WHERE a.libraryID=?3 AND p.libraryID=?3
  AND NOT EXISTS(SELECT 1 FROM deletedItems d WHERE d.itemID IN (a.itemID,p.itemID))
  AND (?1='' OR p.key=?1) AND (?2='' OR a.key=?2)`
 
@@ -122,7 +142,7 @@ func Fold(s string) string {
 }
 
 func (h *Headless) Resolve(ctx context.Context, key, attachment, query string, limit int) ([]Item, error) {
-	rows, err := h.db.QueryContext(ctx, headlessItems, key, attachment)
+	rows, err := h.db.QueryContext(ctx, headlessItems, key, attachment, h.libraryID)
 	if err != nil {
 		return nil, err
 	}
@@ -190,7 +210,7 @@ func (h *Headless) Document(ctx context.Context, key, attachment string) (Attach
 }
 
 func (h *Headless) files(ctx context.Context, key, attachment string, pin bool) ([]Attachment, error) {
-	rows, err := h.db.QueryContext(ctx, headlessFiles, key, attachment)
+	rows, err := h.db.QueryContext(ctx, headlessFiles, key, attachment, h.libraryID)
 	if err != nil {
 		return nil, err
 	}
@@ -202,13 +222,7 @@ func (h *Headless) files(ctx context.Context, key, attachment string, pin bool) 
 		if err := rows.Scan(&a.AttachmentKey, &a.ContentType, &raw); err != nil {
 			return nil, err
 		}
-		// Metadata can come from a different OS. Never return a directory or drive.
-		name := strings.TrimPrefix(strings.TrimPrefix(raw, "storage:"), "attachments:")
-		name = name[strings.LastIndexAny(name, `/\`)+1:]
-		if len(name) >= 2 && name[1] == ':' {
-			name = name[2:]
-		}
-		a.Filename = name
+		a.Filename = cleanAttachmentName(raw)
 		switch {
 		case isPDF(a.ContentType, raw):
 			a.Format = "pdf"
@@ -272,7 +286,7 @@ func (h *Headless) digest(key, raw string, pin bool) string {
 	var info os.FileInfo
 	if leaf, stored := strings.CutPrefix(raw, "storage:"); stored {
 		// Reject dot segments before walking the cleaned relative path.
-		if key == "." || leaf == "." || !fs.ValidPath(filepath.ToSlash(leaf)) {
+		if !fs.ValidPath(filepath.ToSlash(leaf)) {
 			return ""
 		}
 		for {
@@ -342,7 +356,7 @@ func (h *Headless) Annotations(ctx context.Context, key, attachment string, limi
 		return nil, sql.ErrNoRows
 	}
 	var exists int
-	if err := h.db.QueryRowContext(ctx, "SELECT 1"+attachmentFrom+" LIMIT 1", key, attachment).Scan(&exists); err != nil {
+	if err := h.db.QueryRowContext(ctx, "SELECT 1"+attachmentFrom+" LIMIT 1", key, attachment, h.libraryID).Scan(&exists); err != nil {
 		return nil, err
 	}
 	records := []Record{}
@@ -355,9 +369,9 @@ func (h *Headless) Annotations(ctx context.Context, key, attachment string, limi
  nullif(ann.color,''),coalesce(i.dateModified,''),coalesce(ann.position,'')
  FROM selected s JOIN itemAnnotations ann ON ann.parentItemID=s.itemID
  JOIN items i ON i.itemID=ann.itemID
- WHERE i.libraryID=1 AND ann.type IN (1,2,3,4,5)
+ WHERE i.libraryID=?3 AND ann.type IN (1,2,3,4,5)
  AND NOT EXISTS(SELECT 1 FROM deletedItems WHERE itemID=i.itemID)
- ORDER BY s.key,ann.sortIndex,i.key LIMIT ?3`, key, attachment, limit)
+ ORDER BY s.key,ann.sortIndex,i.key LIMIT ?4`, key, attachment, h.libraryID, limit)
 	if err != nil {
 		return nil, err
 	}

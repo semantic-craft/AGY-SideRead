@@ -287,27 +287,20 @@ func navList(parent *html.Node) []navPoint {
 }
 
 func (p *publication) prepareNavigation(ctx context.Context, nav, ncx string) {
-	p.titles = map[string]string{}
-	id := 0
 	var convert func(string, []navPoint, int) []TOCNode
 	convert = func(base string, points []navPoint, level int) []TOCNode {
 		nodes := make([]TOCNode, 0, len(points))
 		for _, point := range points {
 			href, fragment := resolveArchiveHref(base, point.Content.Src)
 			title := strings.Join(strings.Fields(point.Title), " ")
-			if len(point.Children) == 0 && (href == "" || title == "") {
+			children := convert(base, point.Children, level+1)
+			if len(children) == 0 && (href == "" || title == "") {
 				continue
 			}
 			if title == "" {
 				title = displayHref(href)
 			}
-			node := TOCNode{ID: "toc-" + strconv.Itoa(id), Title: title, Href: href, Fragment: fragment, Level: level}
-			id++
-			if href != "" && p.titles[href] == "" {
-				p.titles[href] = title
-			}
-			node.Children = convert(base, point.Children, level+1)
-			nodes = append(nodes, node)
+			nodes = append(nodes, TOCNode{Title: title, Href: href, Fragment: fragment, Level: level, Children: children})
 		}
 		return nodes
 	}
@@ -322,6 +315,23 @@ func (p *publication) prepareNavigation(ctx context.Context, nav, ncx string) {
 	if len(p.info.TOC) == 0 && ncx != "" && p.readXML(ctx, ncx, &toc) == nil {
 		p.info.TOC = convert(ncx, toc.Points, 1)
 	}
+
+	// Assign IDs and pick the first title for each href in reading order.
+	p.titles = map[string]string{}
+	id := 0
+	var index func([]TOCNode)
+	index = func(nodes []TOCNode) {
+		for i := range nodes {
+			n := &nodes[i]
+			n.ID = "toc-" + strconv.Itoa(id)
+			id++
+			if n.Href != "" && p.titles[n.Href] == "" {
+				p.titles[n.Href] = n.Title
+			}
+			index(n.Children)
+		}
+	}
+	index(p.info.TOC)
 }
 
 func displayHref(href string) string {

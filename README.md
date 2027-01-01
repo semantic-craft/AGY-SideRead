@@ -122,10 +122,10 @@ Install the AGY-SideRead plugin from https://github.com/semantic-craft/AGY-SideR
 
 Both plugins use the same embedded reader. See the [UI modules](./ui/src/README.md) for text selection, folds and cards.
 
-- **EPUB and Markdown** use Readium and Goldmark respectively. They share HTML cleanup and block numbering. The shelf and reader use one embedded page.
+- SideRead reads **EPUB** packages with Go’s `archive/zip` and `encoding/xml` and parses **Markdown** with Goldmark. They share HTML cleanup and block numbering. The shelf and reader use one embedded page.
 - **Zotero** highlights, comments and area selections appear as read-only cards. Clone a card to edit your own copy.
 - **PDF** supports original pages and reflow. The original page uses line and character positions for selection. Switch to reflow if line positions are missing. Built-in PDFium renders pages. Optional `darkline` adds cross-page reflow and offline OCR, with Vision available on macOS. See the [PDF module](./internal/pdf/README.md).
-- **Inline note drafts** stay in the current pane for reflowed PDFs, EPUBs and Markdown. You can leave several drafts on one page. Return to reopen the most recent one, or click a draft marker beside another passage. Closing a book tab keeps drafts. Closing or reloading the whole pane clears them. Save or pin a note to keep it on this device. If an excerpt no longer matches, copy or discard the unlocated draft.
+- **Inline note drafts** are saved locally by passage for reflowed PDFs, EPUBs and Markdown. You can leave several drafts on one page. Return to reopen the most recent one, or click a draft marker beside another passage. If an excerpt no longer matches, copy or discard the unlocated draft.
 
 <details>
 <summary>Selections, floating cards, bookmarks and the workbench</summary>
@@ -181,7 +181,7 @@ flowchart LR
 
 ## MCP tools
 
-The plugins share six model tools and nineteen pane tools. Only Codex adds local link creation and resolution.
+The plugins share 6 model tools and 20 pane tools. Only Codex adds local link creation and resolution.
 
 | Feature | Caller | Purpose |
 | --- | --- | --- |
@@ -221,6 +221,7 @@ Results flagged as untrusted carry `UntrustedDocumentBanner` and `_meta.untruste
 | `sideread_app_save_progress` | Persist current chapter or page href, `blockId`, offset ratio, and overall completion percentage. |
 | `sideread_app_save_prefs` | Persist theme mode, font family, font size, and line height preferences. |
 | `sideread_app_list_highlights` | List document or chapter highlights with byte-budgeted pagination. |
+| `sideread_app_note_drafts` | List, save or delete local inline note drafts for a document. |
 | `sideread_app_upsert_card` | Create or update a local active-reading card with role, color, multi-anchors, group assignment, sort order, and pin geometry. |
 | `sideread_app_delete_card` | Delete a local card by ID while rejecting mutations to `zotero-readonly` annotations. |
 | `sideread_app_list_cards` | List cards for a document, chapter, or global pin layer, merging read-only Zotero PDF annotations automatically. |
@@ -257,6 +258,8 @@ agy-sideread act delete-card --card-id '<id>' --confirm-token 'cfm1.<hex>' --jso
 | `snapshot` | Return a compact `<= 64 KiB` document snapshot (`--doc`, `--markdown`, or `--pdf`). |
 | `query <action>` | Run `toc`, `chapter`, `search`, `cards`, or `outline` queries (`--doc`, `--chapter`, `--spine`, `--block-start`, `--block-limit`, `--query`, `--scope`, `--role`, `--color`, `--group`, `--pinned`, `--mode`, `--card-ids`, `--quote`, `--note`, `--limit`, `--offset`). |
 | `act <action>` | Run `upsert-card`, `delete-card`, `save-progress`, or `update-state` (`--input -\|<json>`, `--doc`, `--card-id`, `--confirm-token`). |
+| `query export-references` | Export Codex citation links from `--markdown` or repeated `--url` arguments to a new manifest at `--output`. |
+| `act import-references` | Preview the manifest with `--input -`. Repeat with the preview token in `--confirm-token` to add local mappings. |
 
 ### Deterministic exit codes
 
@@ -265,10 +268,20 @@ agy-sideread act delete-card --card-id '<id>' --confirm-token 'cfm1.<hex>' --jso
 | `0` | Success. |
 | `2` | Invalid usage, unknown subcommand, malformed JSON, or invalid input. |
 | `3` | Document, card, or file not found. |
-| `4` | Policy denied (`--allowed-roots` or `zotero-readonly` card) or `delete-card` confirmation required (`confirmation_required` printed to stdout). |
+| `4` | Policy denied (`--allowed-roots` or `zotero-readonly` card) or confirmation required for `delete-card` or `import-references` (`confirmation_required` printed to stdout). |
 | `5` | Storage, SQLite, Zotero, or unexpected I/O error. |
 
-With `--json`, errors are emitted as `{"error":"...","code":N}` on `stderr` so `stdout` remains clean for JSON parsers (except `delete-card` step 1, which writes its structured confirmation payload to `stdout` with exit code `4`).
+With `--json`, errors are emitted as `{"error":"...","code":N}` on `stderr` so `stdout` remains clean for JSON parsers (confirmation previews write JSON to `stdout` and exit with code `4`).
+
+## Read-only Zotero CLI (`--headless-json`)
+
+`agy-sideread --headless-json` reads one v1 JSON request from stdin and writes one JSON response to stdout. Check `ok` and `error` even when the process exits with code `0`. Set `ZOTERO_DATA_DIR` to the directory containing `zotero.sqlite` (default `~/Zotero`).
+
+```bash
+echo '{"v":1,"libraryId":"personal","action":"resolve","query":"Darwin"}' | agy-sideread --headless-json
+```
+
+Use the returned keys for `toc`, `search`, `read` or `annotations`. For the next read, pass `nextLocator` unchanged as `locator`, including any `charOffset` within a PDF page or EPUB block.
 
 ## Configuration
 
@@ -304,7 +317,7 @@ AGY_SIDEREAD_REAL_ZOTERO_TEST=1 go test -race -count=1 ./internal/zotero ./inter
 ## Acknowledgments
 
 - Server-parsed chapter pipeline inspired by [cynicalight/NeoRead](https://github.com/cynicalight/NeoRead). Dual-engine `reader.flow/1` structured PDF reflow, Oklab semantic PDF night rendering, zoomed viewport tiles, and offline OCR draw on [anomalyco/darkline](https://github.com/anomalyco/darkline). Active-reading multi-anchor cards, Quick-Look Pin Layer, dog-ear bookmarks, and Highlight Squeeze draw on active-reading systems research including LiquidText.
-- Built with [klippa-app/go-pdfium](https://github.com/klippa-app/go-pdfium), [readium/go-toolkit](https://github.com/readium/go-toolkit), [yuin/goldmark](https://github.com/yuin/goldmark), [modernc.org/sqlite](https://pkg.go.dev/modernc.org/sqlite), [modelcontextprotocol/go-sdk](https://github.com/modelcontextprotocol/go-sdk), and [@modelcontextprotocol/ext-apps](https://github.com/modelcontextprotocol/ext-apps).
+- Built with [klippa-app/go-pdfium](https://github.com/klippa-app/go-pdfium), [yuin/goldmark](https://github.com/yuin/goldmark), [modernc.org/sqlite](https://pkg.go.dev/modernc.org/sqlite), [modelcontextprotocol/go-sdk](https://github.com/modelcontextprotocol/go-sdk), and [@modelcontextprotocol/ext-apps](https://github.com/modelcontextprotocol/ext-apps).
 
 ## License
 

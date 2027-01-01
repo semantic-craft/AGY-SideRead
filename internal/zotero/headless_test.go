@@ -12,21 +12,19 @@ import (
 
 func headlessAttachment(t *testing.T, path string) *Headless {
 	t.Helper()
-	db, err := sql.Open("sqlite", ":memory:")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { db.Close() })
-	_, err = db.Exec(`
-		CREATE TABLE items(itemID INTEGER, key TEXT, libraryID INTEGER);
-		CREATE TABLE itemAttachments(itemID INTEGER, parentItemID INTEGER, contentType TEXT, path TEXT);
-		CREATE TABLE deletedItems(itemID INTEGER);
-		INSERT INTO items VALUES(1,'KEYA',1);
+	db, dir := attachmentDB(t)
+	_, err := db.Exec(`
+		INSERT INTO items VALUES(1,'KEYA',1,1,'');
 		INSERT INTO itemAttachments VALUES(1,NULL,'application/pdf',?)`, path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &Headless{dir: t.TempDir(), stage: t.TempDir(), db: db}
+	h, err := OpenHeadless(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { h.Close() })
+	return h
 }
 
 func TestHeadlessWindowsFilename(t *testing.T) {
@@ -85,5 +83,47 @@ func TestHeadlessStoredSymlinks(t *testing.T) {
 				t.Errorf("document = %q, err = %v", path, err)
 			}
 		})
+	}
+}
+
+func TestHeadlessPersonalLibrary(t *testing.T) {
+	db, dir := attachmentDB(t)
+	_, err := db.Exec(`
+		CREATE TABLE libraries(libraryID INTEGER PRIMARY KEY, type TEXT);
+		INSERT INTO libraries VALUES(1,'group'),(42,'user');
+		INSERT INTO items VALUES(1,'BOOK',1,1,''),(2,'BOOK',42,1,''),(3,'MARK',42,2,''),(4,'OTHER',1,2,'');
+		INSERT INTO itemAttachments VALUES(1,NULL,'application/pdf','storage:group.pdf'),(2,NULL,'application/pdf','storage:personal.pdf');
+		CREATE TABLE itemAnnotations(itemID INTEGER,parentItemID INTEGER,type INTEGER,text TEXT,comment TEXT,color TEXT,pageLabel TEXT,sortIndex TEXT,position TEXT);
+		INSERT INTO itemAnnotations VALUES(3,2,1,'Personal',NULL,NULL,NULL,'a','{}'),(4,2,1,'Group',NULL,NULL,NULL,'b','{}');`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := OpenHeadless(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	items, err := h.Resolve(t.Context(), "BOOK", "", "", 10)
+	if err != nil || len(items) != 1 || len(items[0].Attachments) != 1 || items[0].Attachments[0].Filename != "personal.pdf" {
+		t.Errorf("items=%+v err=%v", items, err)
+	}
+	records, err := h.Annotations(t.Context(), "BOOK", "BOOK", 10)
+	if err != nil || len(records) != 1 || records[0].Key != "MARK" {
+		t.Errorf("records=%+v err=%v", records, err)
+	}
+}
+
+func TestHeadlessMissingPersonalLibrary(t *testing.T) {
+	db, dir := attachmentDB(t)
+	if _, err := db.Exec(`CREATE TABLE libraries(libraryID INTEGER, type TEXT);
+		INSERT INTO libraries VALUES(1,'group')`); err != nil {
+		t.Fatal(err)
+	}
+	h, err := OpenHeadless(t.Context(), dir)
+	if h != nil {
+		h.Close()
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("expected missing personal library, got %v", err)
 	}
 }

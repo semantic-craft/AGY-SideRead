@@ -122,10 +122,10 @@ cd AGY-SideRead
 
 两套插件使用同一个内嵌阅读器。要查找 PDF 选文、折叠或摘录卡的实现，请看[界面模块](./ui/src/README.md)。
 
-- **EPUB 与 Markdown** 分别用 Readium 和 Goldmark 解析。两者共用正文清理和段落编号，书架和阅读器共用一个内嵌页面。
+- **EPUB** 用 Go 标准库 `archive/zip` 和 `encoding/xml` 读取压缩包和元数据，**Markdown** 用 Goldmark 解析。两者共用正文清理和段落编号，书架和阅读器共用一个内嵌页面。
 - **Zotero** 的高亮、笔记和框选区域会以只读卡片显示。需要补充感想时，先克隆成本地卡片。
 - **PDF** 支持原版页和流式重排。原版页按行和字符位置还原选区，缺少行坐标时请切到重排选文。内置 PDFium 负责页面渲染，可选的 `darkline` 提供跨页重排和离线 OCR。macOS 也可使用 Vision。详见 [PDF 模块](./internal/pdf/README.md)。
-- **边注草稿**按选段保留，适用于 PDF 流式重排、EPUB 和 Markdown。回到原页时会展开最近编辑的一条，点段旁的「草稿」可继续写其他感想。关闭单本书的标签会保留草稿，关闭或重载整个面板会清空草稿。要长期保留，请保存或钉住。原文发生变化时，可复制或放弃未定位的草稿。
+- **边注草稿**按选段保存在本机，适用于 PDF 流式重排、EPUB 和 Markdown。回到原页时会展开最近编辑的一条，点段旁的「草稿」可继续写其他感想。原文发生变化时，可复制或放弃未定位的草稿。
 
 <details>
 <summary>标注、悬浮卡、书签和编排台的使用方法</summary>
@@ -181,7 +181,7 @@ flowchart LR
 
 ## MCP 工具接口
 
-两端共用 6 个模型工具和 19 个侧栏工具。Codex 另有引文链接的生成和解析。
+两端共用 6 个模型工具和 20 个侧栏工具。Codex 另有引文链接的生成和解析。
 
 | 功能 | 调用方 | 用途 |
 | --- | --- | --- |
@@ -221,6 +221,7 @@ flowchart LR
 | `sideread_app_save_progress` | 持久化当前章节或页码、`blockId`、段内偏移比例与全书百分比。 |
 | `sideread_app_save_prefs` | 持久化主题模式、字体族、字号与行高设置。 |
 | `sideread_app_list_highlights` | 按字节预算分页拉取整书或单章划线列表。 |
+| `sideread_app_note_drafts` | 按文档列出、保存或删除本地边注草稿。 |
 | `sideread_app_upsert_card` | 新增或更新主动阅读卡片，保存角色、颜色、多处文本或 PDF 框选锚点、分组排序与悬浮几何状态。 |
 | `sideread_app_delete_card` | 按 ID 删除本地主动阅读卡片，拒绝修改只读 Zotero 原生标注。 |
 | `sideread_app_list_cards` | 分页拉取整书、单章或跨书全局钉住的卡片列表，自动合并 Zotero PDF 只读标注投影。 |
@@ -257,6 +258,8 @@ agy-sideread act delete-card --card-id '<id>' --confirm-token 'cfm1.<hex>' --jso
 | `snapshot` | 获取 `<= 64 KiB` 紧凑文档快照（`--doc`、`--markdown` 或 `--pdf`）。 |
 | `query <action>` | 执行 `toc`、`chapter`、`search`、`cards` 或 `outline` 查询（`--doc`、`--chapter`、`--spine`、`--block-start`、`--block-limit`、`--query`、`--scope`、`--role`、`--color`、`--group`、`--pinned`、`--mode`、`--card-ids`、`--quote`、`--note`、`--limit`、`--offset`）。 |
 | `act <action>` | 执行 `upsert-card`、`delete-card`、`save-progress` 或 `update-state`（`--input -\|<json>`、`--doc`、`--card-id`、`--confirm-token`）。 |
+| `query export-references` | 从 `--markdown` 指定的文件或多个 `--url` 参数提取 Codex 引文链接，在 `--output` 指定的位置新建清单。 |
+| `act import-references` | 用 `--input -` 读取清单并预检，再次执行时用 `--confirm-token` 传入预检返回的令牌，添加本地映射。 |
 
 ### 确定性退出码
 
@@ -265,10 +268,20 @@ agy-sideread act delete-card --card-id '<id>' --confirm-token 'cfm1.<hex>' --jso
 | `0` | 执行成功。 |
 | `2` | 用法错误、未知子命令、非法 JSON 或输入参数不合法。 |
 | `3` | 目标文档、卡片或文件不存在。 |
-| `4` | 策略拒绝（`--allowed-roots` 越界或 `zotero-readonly` 只读标注）或 `delete-card` 需要两步确认（确认 JSON 输出到 `stdout`）。 |
+| `4` | 策略拒绝（`--allowed-roots` 越界或 `zotero-readonly` 只读标注）或 `delete-card`、`import-references` 需要确认（确认 JSON 输出到 `stdout`）。 |
 | `5` | 存储、SQLite、Zotero 或其他意外 I/O 错误。 |
 
-启用 `--json` 时，普通错误会以 `{"error":"...","code":N}` 写入 `stderr` 以保持 `stdout` 干净（`delete-card` 第一步除外，其结构化确认结果输出到 `stdout` 并返回退出码 `4`）。
+启用 `--json` 时，普通错误会以 `{"error":"...","code":N}` 写入 `stderr` 以保持 `stdout` 干净（需要确认时，预检结果输出到 `stdout`，退出码为 `4`）。
+
+## 只读 Zotero CLI（`--headless-json`）
+
+`agy-sideread --headless-json` 从标准输入读取一个 v1 JSON 请求，向标准输出写入一个 JSON 响应。即使退出码为 `0`，也要检查 `ok` 和 `error`。用 `ZOTERO_DATA_DIR` 指定包含 `zotero.sqlite` 的目录，默认是 `~/Zotero`。
+
+```bash
+echo '{"v":1,"libraryId":"personal","action":"resolve","query":"Darwin"}' | agy-sideread --headless-json
+```
+
+用返回的条目键和附件键调用 `toc`、`search`、`read` 或 `annotations`。续读时把 `nextLocator` 原样传给下一次请求的 `locator`，保留 PDF 页内或 EPUB 块内的 `charOffset`。
 
 ## 配置项
 
@@ -304,7 +317,7 @@ AGY_SIDEREAD_REAL_ZOTERO_TEST=1 go test -race -count=1 ./internal/zotero ./inter
 ## 致谢
 
 - 服务端章节解析管线受 [cynicalight/NeoRead](https://github.com/cynicalight/NeoRead) 启发；双擎 `reader.flow/1` 结构化 PDF 流式重排、Oklab 语义级 PDF 夜间渲染、高分缩放视口瓦片与离线 OCR 管线吸收并协同了 [anomalyco/darkline](https://github.com/anomalyco/darkline) 的设计；主动阅读卡片、悬浮摘录、折角书签与段落压缩机制参考了 LiquidText 等活跃阅读与超文本文献系统研究。
-- 核心依赖包括 [klippa-app/go-pdfium](https://github.com/klippa-app/go-pdfium)、[readium/go-toolkit](https://github.com/readium/go-toolkit)、[yuin/goldmark](https://github.com/yuin/goldmark)、[modernc.org/sqlite](https://pkg.go.dev/modernc.org/sqlite)、[modelcontextprotocol/go-sdk](https://github.com/modelcontextprotocol/go-sdk) 与 [@modelcontextprotocol/ext-apps](https://github.com/modelcontextprotocol/ext-apps)。
+- 核心依赖包括 [klippa-app/go-pdfium](https://github.com/klippa-app/go-pdfium)、[yuin/goldmark](https://github.com/yuin/goldmark)、[modernc.org/sqlite](https://pkg.go.dev/modernc.org/sqlite)、[modelcontextprotocol/go-sdk](https://github.com/modelcontextprotocol/go-sdk) 与 [@modelcontextprotocol/ext-apps](https://github.com/modelcontextprotocol/ext-apps)。
 
 ## 许可协议
 

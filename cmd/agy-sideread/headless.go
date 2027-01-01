@@ -37,6 +37,7 @@ type locator struct {
 	BlockLimit *int   `json:"blockLimit,omitempty"`
 	StartLine  *int   `json:"startLine,omitempty"`
 	EndLine    *int   `json:"endLine,omitempty"`
+	CharOffset *int   `json:"charOffset,omitempty"`
 }
 
 type headlessError struct {
@@ -164,9 +165,12 @@ func (r *headlessRequest) prepare() bool {
 		return len(r.Terms) > 0
 	case "read":
 		l := r.Locator
+		if l.CharOffset != nil && *l.CharOffset < 0 {
+			return false
+		}
 		switch l.Kind {
 		case "line":
-			return l.PageIndex == nil && l.SpineHref == "" && l.BlockStart == nil && l.BlockLimit == nil &&
+			return l.CharOffset == nil && l.PageIndex == nil && l.SpineHref == "" && l.BlockStart == nil && l.BlockLimit == nil &&
 				l.StartLine != nil && *l.StartLine > 0 && (l.EndLine == nil || *l.EndLine >= *l.StartLine)
 		case "page":
 			return l.StartLine == nil && l.EndLine == nil && l.SpineHref == "" && l.BlockStart == nil && l.BlockLimit == nil &&

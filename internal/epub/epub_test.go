@@ -177,7 +177,9 @@ func TestNestedEPUBNavigationAndCover(t *testing.T) {
 	}{
 		{"EPUB2", "2.0", "", "", "NCX chapter", 17},
 		{"EPUB3", "3.0", `<nav epub:type="landmarks toc"><ol><li><span>Part</span><ol>
-			<li><a href="../Text/one%20%2520.xhtml#sec%201">Nav <em>chapter</em></a></li></ol></li></ol></nav>`, "foo cover-image", "Nav chapter", 23},
+			<li><a href="../Text/one%20%2520.xhtml#sec%201">Nav <em>chapter</em></a></li>
+			<li><span>Empty</span><ol><li><span>Sub</span></li></ol></li></ol></li>
+			<li><span>External</span><ol><li><a href="https://example.org/">Site</a></li></ol></li></ol></nav>`, "foo cover-image", "Nav chapter", 23},
 		{"NCX fallback", "3.0", `<nav epub:type="landmarks"><ol><li><a href="wrong">Wrong</a></li></ol></nav>`, "", "NCX chapter", 17},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

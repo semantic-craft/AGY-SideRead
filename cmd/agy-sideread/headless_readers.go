@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"agy-sideread/internal/epub"
 	"agy-sideread/internal/markdown"
@@ -78,15 +79,44 @@ func (r headlessRequest) markdown(doc documentHeader, path string) (any, *headle
 
 func flattenTOC(doc documentHeader, nodes []epub.TOCNode, locate func(epub.TOCNode) locator) tocResult {
 	toc := tocResult{doc, []tocEntry{}}
-	var walk func([]epub.TOCNode, *string)
-	walk = func(nodes []epub.TOCNode, parent *string) {
+	var walk func([]epub.TOCNode, *string, int)
+	walk = func(nodes []epub.TOCNode, parent *string, level int) {
 		for _, n := range nodes {
-			toc.TOC = append(toc.TOC, tocEntry{n.ID, parent, n.Title, n.Level, locate(n)})
-			walk(n.Children, &n.ID)
+			target := locate(n)
+			if target.Kind == "spine" && target.SpineHref == "" {
+				walk(n.Children, parent, level)
+				continue
+			}
+			toc.TOC = append(toc.TOC, tocEntry{n.ID, parent, n.Title, level, target})
+			walk(n.Children, &n.ID, level+1)
 		}
 	}
-	walk(nodes, nil)
+	walk(nodes, nil, 1)
 	return toc
+}
+
+// Only the first page or block can be split. If a later block doesn't fit,
+// window stops at a block boundary and the next read starts at offset zero.
+func (r headlessRequest) readWindow(result *readResult, parts []string) (int, *int, *headlessError) {
+	offset := 0
+	if r.Locator.CharOffset != nil {
+		offset = *r.Locator.CharOffset
+	}
+	if offset > 0 {
+		if len(parts) == 0 {
+			return 0, nil, invalid
+		}
+		runes := []rune(parts[0])
+		if offset >= len(runes) {
+			return 0, nil, invalid
+		}
+		parts[0] = string(runes[offset:])
+	}
+	consumed := result.window(parts, r.MaxChars)
+	if result.Truncated && consumed == 1 && len(result.Text) < len(parts[0]) {
+		return consumed, new(offset + utf8.RuneCountInString(result.Text)), nil
+	}
+	return consumed, nil, nil
 }
 
 func (r headlessRequest) pdf(ctx context.Context, doc documentHeader, path string) (any, *headlessError) {
@@ -140,8 +170,13 @@ func (r headlessRequest) pdf(ctx context.Context, doc documentHeader, path strin
 					}
 				}
 			}
-			result.window([]string{text}, r.MaxChars)
-			if i+1 < info.PageCount {
+			_, nextOffset, failure := r.readWindow(&result, []string{text})
+			if failure != nil {
+				return nil, failure
+			}
+			if nextOffset != nil {
+				result.NextLocator = &locator{Kind: "page", PageIndex: &i, CharOffset: nextOffset}
+			} else if i+1 < info.PageCount {
 				result.NextLocator = &locator{Kind: "page", PageIndex: new(i + 1)}
 			}
 			return result, nil
@@ -221,11 +256,17 @@ func (r headlessRequest) epub(ctx context.Context, doc documentHeader, path stri
 			parts[j] = ch.Blocks[start+j].Text
 		}
 		result := readResult{documentHeader: doc, Footnotes: []footnote{}, SpineHref: &s.Href, BlockStart: &start, TotalBlocks: new(len(ch.Blocks))}
-		next := start + result.window(parts, r.MaxChars)
+		consumed, nextOffset, failure := r.readWindow(&result, parts)
+		if failure != nil {
+			return nil, failure
+		}
+		next := start + consumed
 		if next > start {
 			result.BlockEnd = new(next - 1)
 		}
-		if next < len(ch.Blocks) {
+		if nextOffset != nil {
+			result.NextLocator = &locator{Kind: "spine", SpineHref: s.Href, BlockStart: &start, BlockLimit: &limit, CharOffset: nextOffset}
+		} else if next < len(ch.Blocks) {
 			result.NextLocator = &locator{Kind: "spine", SpineHref: s.Href, BlockStart: &next, BlockLimit: &limit}
 		} else if i+1 < len(info.Spine) {
 			result.NextLocator = &locator{Kind: "spine", SpineHref: info.Spine[i+1].Href, BlockStart: new(0), BlockLimit: &limit}
