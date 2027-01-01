@@ -1,6 +1,6 @@
 {
   "name": "sideread",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "Read and annotate local books beside a Codex conversation. Search one PDF edition and cite verifiable passages.",
   "license": "LicenseRef-Semantic-Craft-No-Claude-1.0",
   "skills": "./skills/",
