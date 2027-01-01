@@ -140,17 +140,17 @@ func readBooks(ctx context.Context, db *sql.DB, dir string) ([]bookRow, error) {
 }
 
 func attachmentPath(dir, key, raw string, linkedDir *string) string {
-	if key == "." || raw == "." {
+	if filepath.Clean(key) == "." || filepath.Clean(raw) == "." {
 		return ""
 	}
 	if leaf, ok := strings.CutPrefix(raw, "storage:"); ok {
-		if leaf != "." && filepath.IsLocal(leaf) && filepath.Base(key) == key && filepath.IsLocal(key) {
+		if filepath.Clean(leaf) != "." && filepath.IsLocal(leaf) && filepath.Base(key) == key && filepath.IsLocal(key) {
 			return filepath.Join(dir, "storage", key, leaf)
 		}
 		return ""
 	}
 	if leaf, ok := strings.CutPrefix(raw, "attachments:"); ok {
-		if leaf != "." && linkedDir != nil && *linkedDir != "" && filepath.IsLocal(leaf) {
+		if filepath.Clean(leaf) != "." && linkedDir != nil && *linkedDir != "" && filepath.IsLocal(leaf) {
 			return filepath.Join(*linkedDir, leaf)
 		}
 		return ""

@@ -111,6 +111,7 @@ func TestAttachmentPathRejectsDot(t *testing.T) {
 	dir := t.TempDir()
 	for _, tc := range []struct{ key, raw string }{
 		{".", "storage:book.pdf"}, {"KEY", "storage:."}, {"KEY", "attachments:."}, {"KEY", "."},
+		{"./.", "attachments:book.pdf"}, {"KEY", "storage:./."}, {"KEY", "attachments:./."}, {"KEY", "./."},
 	} {
 		if path := attachmentPath(dir, tc.key, tc.raw, &dir); path != "" {
 			t.Errorf("attachmentPath(%q, %q) = %q", tc.key, tc.raw, path)

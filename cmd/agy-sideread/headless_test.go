@@ -135,7 +135,7 @@ func sampleEPUB(t *testing.T, chapter string) []byte {
 			<li><span>External</span><ol><li><a href="https://example.org/">Site</a></li></ol></li>
 			<li><a href="one.xhtml">Opening</a><ol><li><a href="one.xhtml#part">Details</a></li></ol></li></ol></nav>`,
 		"O/one.xhtml":   chapter,
-		"O/notes.xhtml": `<aside epub:type="footnote" id="n">Explanation</aside>`,
+		"O/notes.xhtml": `<aside epub:type="footnote" id="n">Explanation</aside><aside epub:type="footnote" id="n2">Second note</aside>`,
 	} {
 		f, err := w.Create(file)
 		if err != nil {
@@ -447,6 +447,45 @@ func TestHeadlessDenseReads(t *testing.T) {
 				t.Fatalf("reassembled text differs: got %d bytes, want %d", got.Len(), len(tc.want))
 			}
 		})
+	}
+}
+
+func TestHeadlessEPUBContinuationFootnotes(t *testing.T) {
+	dir := headlessFixture(t)
+	chunk := strings.Repeat("读", 500)
+	body := "<p>" + chunk + chunk + `<a epub:type="noteref" href="notes.xhtml#n">1</a></p><p>End<a epub:type="noteref" href="notes.xhtml#n2">2</a></p>`
+	if err := os.WriteFile(filepath.Join(dir, "storage/EP/book.epub"), sampleEPUB(t, body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	const request = book + `"attachmentKey":"EP","action":"read","maxChars":500,"locator":`
+	loc := &locator{Kind: "spine", SpineHref: "O/one.xhtml", BlockStart: new(0)}
+	for i, want := range []struct {
+		offset *int
+		text   string
+		notes  []footnote
+	}{
+		{nil, chunk, []footnote{{"1", "Explanation", true}}},
+		{new(500), chunk, []footnote{}},
+		{new(1000), "1\nEnd2", []footnote{{"2", "Second note", true}}},
+	} {
+		if loc == nil || loc.BlockStart == nil || *loc.BlockStart != 0 || !reflect.DeepEqual(loc.CharOffset, want.offset) {
+			t.Fatalf("chunk %d: unexpected locator %+v", i, loc)
+		}
+		raw, err := json.Marshal(loc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		read := requestData[readResult](t, request+string(raw)+"}")
+		if read.Text != want.text {
+			t.Errorf("chunk %d: text=%q, want %q", i, read.Text, want.text)
+		}
+		if !reflect.DeepEqual(read.Footnotes, want.notes) {
+			t.Errorf("chunk %d: footnotes=%+v, want %+v", i, read.Footnotes, want.notes)
+		}
+		loc = read.NextLocator
+	}
+	if loc != nil {
+		t.Fatalf("unexpected locator after end of spine: %+v", loc)
 	}
 }
 

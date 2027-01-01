@@ -271,9 +271,13 @@ func (r headlessRequest) epub(ctx context.Context, doc documentHeader, path stri
 		} else if i+1 < len(info.Spine) {
 			result.NextLocator = &locator{Kind: "spine", SpineHref: info.Spine[i+1].Href, BlockStart: new(0), BlockLimit: &limit}
 		}
+		noteStart := start
+		if l.CharOffset != nil && *l.CharOffset > 0 {
+			noteStart = start + 1
+		}
 		targets := map[string]map[string]string{}
 		for _, ref := range ch.Notes {
-			if ref.Block < start || ref.Block >= next {
+			if ref.Block < noteStart || ref.Block >= next {
 				continue
 			}
 			if _, ok := targets[ref.Href]; !ok {
